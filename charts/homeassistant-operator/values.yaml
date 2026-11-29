@@ -138,3 +138,57 @@ webhook:
   # webhook is unavailable — during an operator rollout, for instance. Use `Fail`
   # to reject invalid resources strictly.
   failurePolicy: Ignore
+
+metrics:
+  # -- Serve the operator's own metrics endpoint (including the stable
+  # `homeassistant_operator_resource_condition` gauge derived from CR conditions).
+  # Disabled by default, preserving existing installs. When enabled the endpoint is
+  # HTTPS and authenticated/authorized by default; do not disable TLS or auth on a
+  # network where untrusted clients can reach it.
+  enabled: false
+  # -- Address the metrics server binds to inside the operator container.
+  bindAddress: ":8443"
+  # -- Container port that must match bindAddress.
+  port: 8443
+  # -- Serve HTTPS (true) and require Kubernetes authn/authz for every scrape.
+  # Setting this to false exposes plaintext, unauthenticated metrics; only do that
+  # behind a trusted local network policy.
+  secure: true
+  tls:
+    # -- Existing Secret (same namespace) with `tls.crt` and `tls.key`. Leave empty
+    # to let controller-runtime generate an in-memory self-signed certificate —
+    # convenient for development, not a production trust anchor. Prefer this Secret
+    # or `certManager.enabled` in production.
+    secretName: ""
+    # -- Mount path for the serving certificate inside the operator container.
+    certPath: /tmp/k8s-metrics-server/metrics-certs
+  certManager:
+    # -- Issue the metrics serving certificate with cert-manager. Requires
+    # cert-manager (including its CRDs) to be installed. Ignored when
+    # `metrics.tls.secretName` is set.
+    enabled: false
+  service:
+    # -- Render a Service in front of the metrics endpoint.
+    enabled: true
+    # -- Service type for the metrics endpoint.
+    type: ClusterIP
+    # -- Extra annotations for the metrics Service, e.g. for a cloud load balancer.
+    annotations: {}
+  serviceMonitor:
+    # -- Render a Prometheus Operator ServiceMonitor. Requires the
+    # `monitoring.coreos.com` CRDs; the operator does not install Prometheus.
+    enabled: false
+    # -- Extra labels for the ServiceMonitor so an existing Prometheus selects it.
+    labels: {}
+    # -- Scrape interval.
+    interval: 30s
+    # -- Scrape timeout; keep it below the interval.
+    scrapeTimeout: 10s
+    # -- Skip TLS verification when scraping. The default self-signed certificate
+    # has no stable CA; set this to false and provide a trusted certificate for
+    # production.
+    insecureSkipVerify: true
+  networkPolicy:
+    # -- Restrict ingress to the metrics port to namespaces labeled
+    # `metrics: enabled`. Egress is not restricted (see metricsNetworkPolicy).
+    enabled: true

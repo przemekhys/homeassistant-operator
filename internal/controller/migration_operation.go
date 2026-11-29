@@ -97,6 +97,10 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 		if meta.SetStatusCondition(&migration.Status.Conditions, metav1.Condition{Type: "Progressing", Status: metav1.ConditionUnknown, ObservedGeneration: migration.Generation, Reason: reason, Message: "legacy operation cannot start a new execution; resolve any prior external action before a new migration"}) {
 			changed = true
 		}
+		if applyMigrationConditions(&migration.Status.Conditions, migration.Generation, phase, reason,
+			"legacy operation cannot start a new execution; resolve any prior external action before a new migration") {
+			changed = true
+		}
 		if changed {
 			if err := r.Status().Update(ctx, migration); err != nil {
 				return ctrl.Result{}, err
@@ -111,6 +115,10 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 			Type: "Progressing", Status: metav1.ConditionFalse, ObservedGeneration: migration.Generation,
 			Reason: "ExecutionInputsInvalid", Message: "migration execution inputs or an accepted request are invalid",
 		}) {
+			changed = true
+		}
+		if applyMigrationConditions(&migration.Status.Conditions, migration.Generation, "Blocked", "ExecutionInputsInvalid",
+			"migration execution inputs or an accepted request are invalid") {
 			changed = true
 		}
 		if changed {
@@ -217,6 +225,7 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 								}
 								migration.Status.Phase = "Unknown"
 								meta.SetStatusCondition(&migration.Status.Conditions, metav1.Condition{Type: "Progressing", Status: metav1.ConditionUnknown, ObservedGeneration: migration.Generation, Reason: "AttemptStartOutcomeUnknown", Message: "execution attempt creation could not be confirmed"})
+								applyMigrationConditions(&migration.Status.Conditions, migration.Generation, "Unknown", "AttemptStartOutcomeUnknown", "execution attempt creation could not be confirmed")
 								if err := r.Status().Update(ctx, migration); err != nil {
 									return ctrl.Result{}, err
 								}
@@ -251,6 +260,9 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 			}
 		}
 		if meta.SetStatusCondition(&migration.Status.Conditions, metav1.Condition{Type: "Progressing", Status: metav1.ConditionUnknown, ObservedGeneration: migration.Generation, Reason: reason, Message: message}) {
+			changed = true
+		}
+		if applyMigrationConditions(&migration.Status.Conditions, migration.Generation, phase, reason, message) {
 			changed = true
 		}
 		if changed {
@@ -364,6 +376,10 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 		Type: "Progressing", Status: metav1.ConditionUnknown, ObservedGeneration: migration.Generation,
 		Reason: reason, Message: "migration is waiting for a durable approval or implementation evidence",
 	}) {
+		changed = true
+	}
+	if applyMigrationConditions(&migration.Status.Conditions, migration.Generation, phase, reason,
+		"migration is waiting for a durable approval or implementation evidence") {
 		changed = true
 	}
 	if changed {

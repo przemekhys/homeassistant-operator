@@ -31,11 +31,12 @@ func (r *HomeAssistantIntegrationReconciler) observeImportedIntegration(
 		Message:            "Integration adoption is blocked until its complete configuration can be verified",
 		ObservedGeneration: integration.Generation,
 	})
-	if meta.SetStatusCondition(&integration.Status.Conditions, metav1.Condition{
-		Type: conditionTypeReady, Status: metav1.ConditionFalse, Reason: reason,
-		Message:            "Imported integration is read-only; normal synchronisation is disabled",
-		ObservedGeneration: integration.Generation,
-	}) {
+	if setReadyTransition(&integration.Status.Conditions, metav1.ConditionFalse,
+		reason, "Imported integration is read-only; normal synchronisation is disabled", integration.Generation) {
+		changed = true
+	}
+	if setReconcilingTransition(&integration.Status.Conditions, false,
+		"Imported integration is read-only; normal synchronisation is disabled", integration.Generation) {
 		changed = true
 	}
 	if changed {

@@ -1501,17 +1501,23 @@ func (r *HomeAssistantReconciler) updateStatusFailed(
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
+	evaluatedGeneration := ha.Generation
 	if err := r.updateHAStatusWithRetry(ctx, ha, func(h *hav1.HomeAssistant) bool {
+		if h.Generation != evaluatedGeneration {
+			return false
+		}
 		h.Status.Phase = hav1.PhaseFailed
 		h.Status.Ready = false
-		h.Status.ObservedGeneration = h.Generation
+		h.Status.ObservedGeneration = evaluatedGeneration
 		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{
 			Type:               conditionTypeReady,
 			Status:             metav1.ConditionFalse,
 			Reason:             "ReconciliationFailed",
 			Message:            reconcileErr.Error(),
-			ObservedGeneration: h.Generation,
+			ObservedGeneration: evaluatedGeneration,
 		})
+		setReconcilingTransition(&h.Status.Conditions, false,
+			reconcileErr.Error(), evaluatedGeneration)
 		return true
 	}); err != nil {
 		log.Error(err, "Failed to update HomeAssistant status")
@@ -1568,10 +1574,18 @@ func (r *HomeAssistantReconciler) updateStatusFromStatefulSet(
 	// publishing it under the newer generation and let the next reconcile
 	// (triggered by the spec change) recompute it correctly instead.
 	schedulingEvaluatedGeneration := ha.Generation
+	// Everything below was computed from the spec/children observed at
+	// evaluatedGeneration. A conflict-triggered re-fetch may return a newer
+	// generation; publishing this evaluation under it would falsely confirm a
+	// spec that was never reconciled.
+	evaluatedGeneration := ha.Generation
 
 	if err := r.updateHAStatusWithRetry(ctx, ha, func(h *hav1.HomeAssistant) bool {
+		if h.Generation != evaluatedGeneration {
+			return false
+		}
 		h.Status.Version = version
-		h.Status.ObservedGeneration = h.Generation
+		h.Status.ObservedGeneration = evaluatedGeneration
 
 		// Check if StatefulSet is ready
 		if stsReady {
@@ -1583,25 +1597,29 @@ func (r *HomeAssistantReconciler) updateStatusFromStatefulSet(
 				Status:             metav1.ConditionTrue,
 				Reason:             "StatefulSetReady",
 				Message:            "Home Assistant is running",
-				ObservedGeneration: h.Generation,
+				ObservedGeneration: evaluatedGeneration,
 			})
+			setReconcilingTransition(&h.Status.Conditions, false,
+				"Home Assistant is running", evaluatedGeneration)
 		} else {
 			h.Status.Phase = hav1.PhasePending
 			h.Status.Ready = false
 
+			message := fmt.Sprintf(
+				"Waiting for StatefulSet to be ready (%d/%d)",
+				sts.Status.ReadyReplicas, sts.Status.Replicas,
+			)
 			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{
-				Type:   conditionTypeReady,
-				Status: metav1.ConditionFalse,
-				Reason: "StatefulSetNotReady",
-				Message: fmt.Sprintf(
-					"Waiting for StatefulSet to be ready (%d/%d)",
-					sts.Status.ReadyReplicas, sts.Status.Replicas,
-				),
-				ObservedGeneration: h.Generation,
+				Type:               conditionTypeReady,
+				Status:             metav1.ConditionFalse,
+				Reason:             "StatefulSetNotReady",
+				Message:            message,
+				ObservedGeneration: evaluatedGeneration,
 			})
+			setReconcilingTransition(&h.Status.Conditions, true, message, evaluatedGeneration)
 		}
 
-		devicesCondition.ObservedGeneration = h.Generation
+		devicesCondition.ObservedGeneration = evaluatedGeneration
 		meta.SetStatusCondition(&h.Status.Conditions, devicesCondition)
 
 		if h.Generation == schedulingEvaluatedGeneration {

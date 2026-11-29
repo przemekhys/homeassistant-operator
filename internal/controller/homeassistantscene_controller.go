@@ -187,6 +187,8 @@ func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.R
 			Reason:             reasonTokenNotAvailable,
 			Message:            errMsgTokenNotAvailable,
 		})
+		setReconcilingTransition(&scene.Status.Conditions, true,
+			errMsgTokenNotAvailable, scene.Generation)
 		if statusErr := r.Status().Update(ctx, scene); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -211,6 +213,8 @@ func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.R
 			Message:            fmt.Sprintf("Failed to POST scene via HA API: %v", err),
 			ObservedGeneration: scene.Generation,
 		})
+		setReconcilingTransition(&scene.Status.Conditions, false,
+			fmt.Sprintf("Failed to POST scene via HA API: %v", err), scene.Generation)
 		if statusErr := r.Status().Update(ctx, scene); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -246,6 +250,8 @@ func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.R
 		Message:            "Scene successfully generated and loaded",
 		ObservedGeneration: scene.Generation,
 	})
+	setReconcilingTransition(&scene.Status.Conditions, false,
+		"Scene successfully generated and loaded", scene.Generation)
 
 	if err := r.Status().Update(ctx, scene); err != nil {
 		log.Error(err, "Failed to update HomeAssistantScene status")

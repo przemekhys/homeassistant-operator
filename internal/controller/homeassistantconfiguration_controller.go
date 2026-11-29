@@ -194,6 +194,8 @@ func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, re
 			Message:            fmt.Sprintf("Failed to build configuration content: %v", err),
 			ObservedGeneration: config.Generation,
 		})
+		setReconcilingTransition(&config.Status.Conditions, false,
+			fmt.Sprintf("Failed to build configuration content: %v", err), config.Generation)
 		if statusErr := r.Status().Update(ctx, config); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -271,6 +273,8 @@ func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, re
 			Message:            fmt.Sprintf("Failed to create/update ConfigMap: %v", err),
 			ObservedGeneration: config.Generation,
 		})
+		setReconcilingTransition(&config.Status.Conditions, false,
+			fmt.Sprintf("Failed to create/update ConfigMap: %v", err), config.Generation)
 		if statusErr := r.Status().Update(ctx, config); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -289,6 +293,7 @@ func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, re
 				Message:            err.Error(),
 				ObservedGeneration: config.Generation,
 			})
+			setReconcilingTransition(&config.Status.Conditions, false, err.Error(), config.Generation)
 			_ = r.Status().Update(ctx, config)
 			return ctrl.Result{}, err
 		}
@@ -306,6 +311,8 @@ func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, re
 		Message:            "Configuration successfully generated as ConfigMap",
 		ObservedGeneration: config.Generation,
 	})
+	setReconcilingTransition(&config.Status.Conditions, false,
+		"Configuration successfully generated as ConfigMap", config.Generation)
 
 	// Deliver the http: configuration through the Home Assistant API when it is
 	// available. Runs last and never aborts the reconcile: a transient failure

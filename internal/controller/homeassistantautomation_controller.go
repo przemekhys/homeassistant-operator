@@ -205,6 +205,8 @@ func (r *HomeAssistantAutomationReconciler) Reconcile(ctx context.Context, req c
 			Reason:             reasonTokenNotAvailable,
 			Message:            errMsgTokenNotAvailable,
 		})
+		setReconcilingTransition(&automation.Status.Conditions, true,
+			errMsgTokenNotAvailable, automation.Generation)
 		if statusErr := r.Status().Update(ctx, automation); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -228,6 +230,8 @@ func (r *HomeAssistantAutomationReconciler) Reconcile(ctx context.Context, req c
 			Message:            fmt.Sprintf("Failed to POST automation via HA API: %v", err),
 			ObservedGeneration: automation.Generation,
 		})
+		setReconcilingTransition(&automation.Status.Conditions, false,
+			fmt.Sprintf("Failed to POST automation via HA API: %v", err), automation.Generation)
 		if statusErr := r.Status().Update(ctx, automation); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -263,6 +267,8 @@ func (r *HomeAssistantAutomationReconciler) Reconcile(ctx context.Context, req c
 		Message:            "Automation successfully generated and loaded",
 		ObservedGeneration: automation.Generation,
 	})
+	setReconcilingTransition(&automation.Status.Conditions, false,
+		"Automation successfully generated and loaded", automation.Generation)
 
 	if err := r.Status().Update(ctx, automation); err != nil {
 		log.Error(err, "Failed to update HomeAssistantAutomation status")

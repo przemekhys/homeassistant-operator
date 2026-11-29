@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -206,8 +207,11 @@ var _ = Describe("HomeAssistantArea Controller", func() {
 
 			updated := &hav1.HomeAssistantArea{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: area.Name, Namespace: ns}, updated)).To(Succeed())
-			Expect(updated.Status.Conditions).To(HaveLen(1))
-			Expect(updated.Status.Conditions[0].Reason).To(Equal("HANotReady"))
+			Expect(updated.Status.Conditions).To(HaveLen(2))
+			readyCondition := meta.FindStatusCondition(updated.Status.Conditions, conditionTypeReady)
+			Expect(readyCondition).NotTo(BeNil())
+			Expect(readyCondition.Reason).To(Equal("HANotReady"))
+			Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, conditionTypeReconciling)).To(BeTrue())
 		})
 	})
 
@@ -269,9 +273,12 @@ var _ = Describe("HomeAssistantArea Controller", func() {
 			updated := &hav1.HomeAssistantArea{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: area.Name, Namespace: ns}, updated)).To(Succeed())
 			Expect(updated.Status.AreaID).To(Equal("new-area-id"))
-			Expect(updated.Status.Conditions).To(HaveLen(1))
-			Expect(updated.Status.Conditions[0].Status).To(Equal(metav1.ConditionTrue))
-			Expect(updated.Status.Conditions[0].Reason).To(Equal("AreaReady"))
+			Expect(updated.Status.Conditions).To(HaveLen(2))
+			readyCondition := meta.FindStatusCondition(updated.Status.Conditions, conditionTypeReady)
+			Expect(readyCondition).NotTo(BeNil())
+			Expect(readyCondition.Status).To(Equal(metav1.ConditionTrue))
+			Expect(readyCondition.Reason).To(Equal("AreaReady"))
+			Expect(meta.IsStatusConditionFalse(updated.Status.Conditions, conditionTypeReconciling)).To(BeTrue())
 		})
 	})
 
@@ -325,8 +332,11 @@ var _ = Describe("HomeAssistantArea Controller", func() {
 
 			updated := &hav1.HomeAssistantArea{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: area.Name, Namespace: ns}, updated)).To(Succeed())
-			Expect(updated.Status.Conditions).To(HaveLen(1))
-			Expect(updated.Status.Conditions[0].Reason).To(Equal("FloorNotFound"))
+			Expect(updated.Status.Conditions).To(HaveLen(2))
+			readyCondition := meta.FindStatusCondition(updated.Status.Conditions, conditionTypeReady)
+			Expect(readyCondition).NotTo(BeNil())
+			Expect(readyCondition.Reason).To(Equal("FloorNotFound"))
+			Expect(meta.IsStatusConditionTrue(updated.Status.Conditions, conditionTypeReconciling)).To(BeTrue())
 		})
 	})
 

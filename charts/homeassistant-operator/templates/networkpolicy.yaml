@@ -1,4 +1,4 @@
-{{- if .Values.metricsNetworkPolicy.enabled }}
+{{- if or .Values.metricsNetworkPolicy.enabled (and .Values.metrics.enabled .Values.metrics.networkPolicy.enabled) }}
 # Restricts ingress to the operator's /metrics endpoint to Pods running in
 # namespaces labeled "metrics: enabled". Only Ingress is restricted here —
 # Egress is intentionally left unrestricted (see values.yaml comment).
@@ -22,7 +22,7 @@ spec:
             matchLabels:
               metrics: enabled
       ports:
-        - port: 8443
+        - port: {{ .Values.metrics.port }}
           protocol: TCP
 {{- end }}
 {{- if and .Values.metricsNetworkPolicy.enabled .Values.webhook.enabled }}

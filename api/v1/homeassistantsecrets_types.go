@@ -66,6 +66,8 @@ type HomeAssistantReference struct {
 type HomeAssistantSecretsStatus struct {
 	// Conditions represent the latest available observations of the HomeAssistantSecrets state
 	// +kubebuilder:validation:Optional
+	// +listType=map
+	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
 	// SecretsHash is the SHA256 hash of the generated secrets.yaml content.

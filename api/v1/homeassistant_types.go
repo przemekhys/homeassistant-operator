@@ -775,6 +775,8 @@ type HomeAssistantStatus struct {
 
 	// Conditions represent the latest available observations of the HomeAssistant state
 	// +optional
+	// +listType=map
+	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
 	// Version is the currently deployed Home Assistant version

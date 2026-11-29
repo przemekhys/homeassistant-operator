@@ -122,6 +122,8 @@ type HomeAssistantScriptSpec struct {
 type HomeAssistantScriptStatus struct {
 	// Conditions represent the latest available observations of the HomeAssistantScript state
 	// +optional
+	// +listType=map
+	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
 	// ScriptHash is the SHA256 hash of the current script configuration
