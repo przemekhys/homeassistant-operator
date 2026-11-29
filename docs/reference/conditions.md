@@ -382,14 +382,17 @@ itself.
 
 To load the same rules into a standalone Prometheus:
 
-1. Copy or mount the file where the Prometheus process can read it:
+1. Copy or mount the file where the Prometheus process can read it, under a
+   filename of its own so no existing rule file is overwritten:
    ```sh
-   sudo install -m 0644 config/observability/alerts.yaml /etc/prometheus/alerts.yaml
+   sudo install -m 0644 config/observability/alerts.yaml /etc/prometheus/homeassistant-operator-alerts.yaml
    ```
-2. Add it to the Prometheus configuration:
+2. Add that path to `rule_files`. Keep every existing `rule_files` entry and
+   add the operator file alongside them:
    ```yaml
    rule_files:
-     - /etc/prometheus/alerts.yaml
+     - /etc/prometheus/alerts.yml   # keep your existing entries
+     - /etc/prometheus/homeassistant-operator-alerts.yaml
    ```
 3. Validate the configuration and start or reload Prometheus:
    ```sh
