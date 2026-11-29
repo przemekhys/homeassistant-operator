@@ -1,0 +1,273 @@
+suite: metrics listener, service and discovery
+templates:
+  - deployment.yaml
+  - metrics-service.yaml
+  - servicemonitor.yaml
+  - metrics-rbac.yaml
+  - metrics-certificate.yaml
+  - networkpolicy.yaml
+tests:
+  - it: renders no metrics listener or Service by default
+    template: metrics-service.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders a secure HTTPS Service when enabled
+    set:
+      metrics.enabled: true
+    template: metrics-service.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Service
+      - equal:
+          path: spec.ports[0].name
+          value: https
+      - equal:
+          path: spec.ports[0].port
+          value: 8443
+      - equal:
+          path: spec.ports[0].targetPort
+          value: metrics
+
+  - it: reserves room for the metrics suffix when the fullname is long
+    set:
+      metrics.enabled: true
+      fullnameOverride: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    template: metrics-service.yaml
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: "^a{47}-metrics-service$"
+
+  - it: renders an HTTP Service only when TLS is explicitly disabled
+    set:
+      metrics.enabled: true
+      metrics.secure: false
+    template: metrics-service.yaml
+    asserts:
+      - equal:
+          path: spec.ports[0].name
+          value: http
+
+  - it: passes the listener flags and container port to the manager
+    set:
+      metrics.enabled: true
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-bind-address=:8443
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-secure=true
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: metrics
+            containerPort: 8443
+            protocol: TCP
+
+  - it: keeps the listener absent when metrics are disabled
+    template: deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-bind-address=:8443
+      - notContains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: metrics
+            containerPort: 8443
+            protocol: TCP
+
+  - it: mounts an existing TLS Secret and passes the certificate path
+    set:
+      metrics.enabled: true
+      metrics.tls.secretName: operator-metrics-tls
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-cert-path=/tmp/k8s-metrics-server/metrics-certs
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: metrics-certs
+            mountPath: /tmp/k8s-metrics-server/metrics-certs
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: metrics-certs
+            secret:
+              secretName: operator-metrics-tls
+
+  - it: does not mount metrics certificates when secure serving is disabled
+    set:
+      metrics.enabled: true
+      metrics.secure: false
+      metrics.certManager.enabled: true
+    template: deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-cert-path=/tmp/k8s-metrics-server/metrics-certs
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: metrics-certs
+            mountPath: /tmp/k8s-metrics-server/metrics-certs
+            readOnly: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: metrics-certs
+            secret:
+              secretName: RELEASE-NAME-homeassistant-operator-metrics-server-cert
+
+  - it: requests a cert-manager Certificate when enabled
+    set:
+      metrics.enabled: true
+      metrics.certManager.enabled: true
+    template: metrics-certificate.yaml
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: Issuer
+        documentIndex: 0
+      - isKind:
+          of: Certificate
+        documentIndex: 1
+      - equal:
+          path: spec.secretName
+          value: RELEASE-NAME-homeassistant-operator-metrics-server-cert
+        documentIndex: 1
+      - equal:
+          path: spec.dnsNames[0]
+          value: RELEASE-NAME-homeassistant-operator-metrics-service
+        documentIndex: 1
+
+  - it: does not render a cert-manager Certificate when a Secret is supplied
+    set:
+      metrics.enabled: true
+      metrics.certManager.enabled: true
+      metrics.tls.secretName: operator-metrics-tls
+    template: metrics-certificate.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: grants TokenReview and SubjectAccessReview for secured scraping
+    set:
+      metrics.enabled: true
+    template: metrics-rbac.yaml
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: ClusterRole
+        documentIndex: 0
+      - equal:
+          path: rules[0].nonResourceURLs[0]
+          value: /metrics
+        documentIndex: 0
+      - isKind:
+          of: ClusterRole
+        documentIndex: 1
+      - equal:
+          path: rules[0].resources[0]
+          value: tokenreviews
+        documentIndex: 1
+      - equal:
+          path: rules[1].resources[0]
+          value: subjectaccessreviews
+        documentIndex: 1
+
+  - it: keeps only the reader role when authentication is disabled
+    set:
+      metrics.enabled: true
+      metrics.secure: false
+    template: metrics-rbac.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: rules[0].nonResourceURLs[0]
+          value: /metrics
+
+  - it: renders a ServiceMonitor only when enabled
+    set:
+      metrics.enabled: true
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.labels:
+        release: kube-prometheus-stack
+    template: servicemonitor.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ServiceMonitor
+      - equal:
+          path: spec.endpoints[0].scheme
+          value: https
+      - equal:
+          path: spec.endpoints[0].port
+          value: https
+      - equal:
+          path: spec.endpoints[0].bearerTokenFile
+          value: /var/run/secrets/kubernetes.io/serviceaccount/token
+      - equal:
+          path: spec.endpoints[0].honorLabels
+          value: true
+      - equal:
+          path: spec.endpoints[0].tlsConfig.serverName
+          value: RELEASE-NAME-homeassistant-operator-metrics-service.NAMESPACE.svc
+      - equal:
+          path: metadata.labels.release
+          value: kube-prometheus-stack
+
+  - it: omits the ServiceMonitor by default
+    set:
+      metrics.enabled: true
+    template: servicemonitor.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: restricts metrics ingress and keeps the default webhook reachable
+    set:
+      metrics.enabled: true
+    template: networkpolicy.yaml
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: spec.ingress[0].from[0].namespaceSelector.matchLabels.metrics
+          value: enabled
+        documentIndex: 0
+      - equal:
+          path: spec.ingress[0].ports[0].port
+          value: 8443
+        documentIndex: 0
+      - equal:
+          path: spec.ingress[0].from[0].namespaceSelector.matchLabels.webhook
+          value: enabled
+        documentIndex: 1
+      - equal:
+          path: spec.ingress[0].ports[0].port
+          value: 9443
+        documentIndex: 1
+
+  - it: allows disabling the metrics NetworkPolicy independently
+    set:
+      metrics.enabled: true
+      metrics.networkPolicy.enabled: false
+      webhook.enabled: false
+    template: networkpolicy.yaml
+    asserts:
+      - hasDocuments:
+          count: 0

@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -257,7 +256,7 @@ func (r *HomeAssistantAreaReconciler) haClientFor(ha *hav1.HomeAssistant) *hacli
 	return newHAClientForHA(ha, r.NewHAClient)
 }
 
-// setCondition updates the Ready condition and status
+// setCondition updates the Ready/Reconciling conditions and status
 func (r *HomeAssistantAreaReconciler) setCondition(
 	ctx context.Context,
 	area *hav1.HomeAssistantArea,
@@ -265,21 +264,22 @@ func (r *HomeAssistantAreaReconciler) setCondition(
 	reason, message string,
 	requeueAfter time.Duration,
 ) (ctrl.Result, error) {
-	meta.SetStatusCondition(&area.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeReady,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: area.Generation,
-	})
-	area.Status.ObservedGeneration = area.Generation
+	evaluatedGeneration := area.Generation
+	area.Status.ObservedGeneration = evaluatedGeneration
 	if status == metav1.ConditionFalse {
 		area.Status.LastError = message
 	} else {
 		area.Status.LastError = ""
 	}
+	setReadyTransition(&area.Status.Conditions, status, reason, message, evaluatedGeneration)
+	reconciling := status != metav1.ConditionTrue && isWaitingReason(reason)
+	setReconcilingTransition(&area.Status.Conditions, reconciling, message, evaluatedGeneration)
+	desired := area.Status.DeepCopy()
 
-	if err := r.Status().Update(ctx, area); err != nil {
+	if err := updateStatusWithConflictRetry(ctx, r.Client, area, evaluatedGeneration, func() bool {
+		area.Status = *desired
+		return true
+	}); err != nil {
 		return ctrl.Result{}, err
 	}
 	if requeueAfter > 0 {

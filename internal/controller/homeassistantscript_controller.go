@@ -190,6 +190,8 @@ func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.
 			Reason:             reasonTokenNotAvailable,
 			Message:            errMsgTokenNotAvailable,
 		})
+		setReconcilingTransition(&script.Status.Conditions, true,
+			errMsgTokenNotAvailable, script.Generation)
 		if statusErr := r.Status().Update(ctx, script); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -214,6 +216,8 @@ func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.
 			Message:            fmt.Sprintf("Failed to POST script via HA API: %v", err),
 			ObservedGeneration: script.Generation,
 		})
+		setReconcilingTransition(&script.Status.Conditions, false,
+			fmt.Sprintf("Failed to POST script via HA API: %v", err), script.Generation)
 		if statusErr := r.Status().Update(ctx, script); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -248,6 +252,8 @@ func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.
 		Message:            "Script successfully generated and loaded",
 		ObservedGeneration: script.Generation,
 	})
+	setReconcilingTransition(&script.Status.Conditions, false,
+		"Script successfully generated and loaded", script.Generation)
 
 	if err := r.Status().Update(ctx, script); err != nil {
 		log.Error(err, "Failed to update HomeAssistantScript status")

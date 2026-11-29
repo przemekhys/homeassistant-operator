@@ -11,7 +11,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -146,16 +145,21 @@ func (r *HomeAssistantDashboardReconciler) Reconcile(ctx context.Context, req ct
 			}
 		}
 	}
+	evaluatedGeneration := dashboard.Generation
 	dashboard.Status.DashboardID = existing.ID
 	dashboard.Status.URLPath = path
 	dashboard.Status.SourceHash = hash
 	dashboard.Status.LastError = ""
-	dashboard.Status.ObservedGeneration = dashboard.Generation
-	meta.SetStatusCondition(&dashboard.Status.Conditions, metav1.Condition{
-		Type: conditionTypeReady, Status: metav1.ConditionTrue, Reason: "DashboardConfigured",
-		Message: "Dashboard is configured", ObservedGeneration: dashboard.Generation,
+	dashboard.Status.ObservedGeneration = evaluatedGeneration
+	setReadyTransition(&dashboard.Status.Conditions, metav1.ConditionTrue,
+		"DashboardConfigured", "Dashboard is configured", evaluatedGeneration)
+	setReconcilingTransition(&dashboard.Status.Conditions, false,
+		"Dashboard is configured", evaluatedGeneration)
+	desired := dashboard.Status.DeepCopy()
+	return ctrl.Result{}, updateStatusWithConflictRetry(ctx, r.Client, dashboard, evaluatedGeneration, func() bool {
+		dashboard.Status = *desired
+		return true
 	})
-	return ctrl.Result{}, r.Status().Update(ctx, dashboard)
 }
 
 func (r *HomeAssistantDashboardReconciler) haClientFor(ha *hav1.HomeAssistant) *haclient.Client {
@@ -225,13 +229,18 @@ func dashboardConfigsEqual(desired, actual json.RawMessage) (bool, error) {
 func (r *HomeAssistantDashboardReconciler) failed(
 	ctx context.Context, dashboard *hav1alpha1.HomeAssistantDashboard, reason, message string,
 ) (ctrl.Result, error) {
+	evaluatedGeneration := dashboard.Generation
 	dashboard.Status.LastError = message
-	dashboard.Status.ObservedGeneration = dashboard.Generation
-	meta.SetStatusCondition(&dashboard.Status.Conditions, metav1.Condition{
-		Type: conditionTypeReady, Status: metav1.ConditionFalse, Reason: reason,
-		Message: message, ObservedGeneration: dashboard.Generation,
-	})
-	if err := r.Status().Update(ctx, dashboard); err != nil {
+	dashboard.Status.ObservedGeneration = evaluatedGeneration
+	setReadyTransition(&dashboard.Status.Conditions,
+		metav1.ConditionFalse, reason, message, evaluatedGeneration)
+	setReconcilingTransition(&dashboard.Status.Conditions, isWaitingReason(reason),
+		message, evaluatedGeneration)
+	desired := dashboard.Status.DeepCopy()
+	if err := updateStatusWithConflictRetry(ctx, r.Client, dashboard, evaluatedGeneration, func() bool {
+		dashboard.Status = *desired
+		return true
+	}); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: dashboardRetry}, nil

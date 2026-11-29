@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Resource condition state and metrics:** every managed CR now reports a
+  consistent `Ready` condition plus `Reconciling`/`Degraded` where the lifecycle
+  distinguishes them, with a stable reason, message and the generation actually
+  evaluated. `HomeAssistantMigration` gains a phase-derived `Ready`.
+  - New gauges `homeassistant_operator_resource_condition{kind,namespace,name,condition,status}`
+    (one-hot `true`/`false`/`unknown`, three series per condition) and
+    `homeassistant_operator_resource_observer_synced`, derived from the manager
+    cache — no API reads per scrape, no log parsing and no CRD-specific
+    `kube-state-metrics` configuration.
+  - Optional Helm metrics listener/Service/ServiceMonitor (`metrics.*`), secure
+    by default (HTTPS + TokenReview/SubjectAccessReview), with TLS Secret or
+    cert-manager support and a `metrics: enabled` NetworkPolicy.
+  - Portable Prometheus alert rules and a Grafana dashboard in
+    `config/observability/`, plus an expanded
+    [conditions reference](docs/reference/conditions.md).
+  - CRD `status.conditions` are now rendered as `x-kubernetes-list-type: map`
+    keyed by `type` for every managed kind.
+
 - **Native Home Assistant backups:** scheduled and one-shot backups, status
   observations, and retention of encryption keys in a Kubernetes Secret.
 

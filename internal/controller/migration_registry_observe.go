@@ -138,16 +138,16 @@ func updateMigrationRegistryStatus(obj client.Object, identity migrationIdentity
 	if reason == "Adopted" {
 		readyMessage = "Read-only adoption verified; ordinary synchronization remains disabled"
 	}
-	if meta.SetStatusCondition(
+	if setReadyTransition(
 		conditions,
-		metav1.Condition{
-			Type:               conditionTypeReady,
-			Status:             metav1.ConditionFalse,
-			Reason:             reason,
-			Message:            readyMessage,
-			ObservedGeneration: obj.GetGeneration(),
-		},
+		metav1.ConditionFalse,
+		reason,
+		readyMessage,
+		obj.GetGeneration(),
 	) {
+		changed = true
+	}
+	if setReconcilingTransition(conditions, false, readyMessage, obj.GetGeneration()) {
 		changed = true
 	}
 	return changed, true

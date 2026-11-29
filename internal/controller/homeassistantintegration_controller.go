@@ -648,17 +648,18 @@ func (r *HomeAssistantIntegrationReconciler) setReadyCondition(
 	reason, message, configHash string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
+	evaluatedGeneration := integration.Generation
 	integration.Status.ConfigHash = configHash
-	integration.Status.ObservedGeneration = integration.Generation
+	integration.Status.ObservedGeneration = evaluatedGeneration
 	integration.Status.LastError = ""
-	meta.SetStatusCondition(&integration.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeReady,
-		Status:             metav1.ConditionTrue,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: integration.Generation,
-	})
-	if err := r.Status().Update(ctx, integration); err != nil {
+	setReadyTransition(&integration.Status.Conditions,
+		metav1.ConditionTrue, reason, message, evaluatedGeneration)
+	setReconcilingTransition(&integration.Status.Conditions, false, message, evaluatedGeneration)
+	desired := integration.Status.DeepCopy()
+	if err := updateStatusWithConflictRetry(ctx, r.Client, integration, evaluatedGeneration, func() bool {
+		integration.Status = *desired
+		return true
+	}); err != nil {
 		log.Error(err, "Failed to update integration status")
 		return ctrl.Result{}, err
 	}
@@ -673,16 +674,17 @@ func (r *HomeAssistantIntegrationReconciler) setFailedCondition(
 	requeueAfter time.Duration,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
-	integration.Status.ObservedGeneration = integration.Generation
+	evaluatedGeneration := integration.Generation
+	integration.Status.ObservedGeneration = evaluatedGeneration
 	integration.Status.LastError = message
-	meta.SetStatusCondition(&integration.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeReady,
-		Status:             metav1.ConditionFalse,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: integration.Generation,
-	})
-	if err := r.Status().Update(ctx, integration); err != nil {
+	setReadyTransition(&integration.Status.Conditions,
+		metav1.ConditionFalse, reason, message, evaluatedGeneration)
+	setReconcilingTransition(&integration.Status.Conditions, isWaitingReason(reason), message, evaluatedGeneration)
+	desired := integration.Status.DeepCopy()
+	if err := updateStatusWithConflictRetry(ctx, r.Client, integration, evaluatedGeneration, func() bool {
+		integration.Status = *desired
+		return true
+	}); err != nil {
 		log.Error(err, "Failed to update integration status")
 		return ctrl.Result{}, err
 	}

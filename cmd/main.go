@@ -338,6 +338,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Condition metrics are derived from the manager cache on every replica,
+	// independently of leader election; they are never read from the API on scrape.
+	if err := controller.SetupResourceConditionMetrics(mgr); err != nil {
+		setupLog.Error(err, "unable to set up resource condition metrics")
+		os.Exit(1)
+	}
+
 	if err := (&controller.HomeAssistantReconciler{
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),

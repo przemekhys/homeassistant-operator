@@ -18,6 +18,7 @@ package controller
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
@@ -50,10 +51,21 @@ var (
 		},
 		[]string{"component"},
 	)
+
+	// resourceConditions publishes status conditions from the synchronized cache.
+	// It is registered once and wired to the manager cache in SetupResourceConditionMetrics.
+	resourceConditions = newResourceConditionObserver()
 )
+
+// SetupResourceConditionMetrics wires the condition observer to the manager cache
+// and starts it on every replica. It never reads the API server during a scrape.
+func SetupResourceConditionMetrics(mgr ctrl.Manager) error {
+	resourceConditions.setReader(mgr.GetCache())
+	return mgr.Add(resourceConditions)
+}
 
 func init() {
 	metrics.Registry.MustRegister(
-		reloadTotal, reloadDuration, reloadRetriesTotal,
+		reloadTotal, reloadDuration, reloadRetriesTotal, resourceConditions,
 	)
 }

@@ -1,0 +1,102 @@
+# Prometheus alerting rules for Home Assistant operator resource conditions.
+#
+# This file is a portable Prometheus rule file (not a Kubernetes CRD), so it can
+# be loaded directly by Prometheus or wrapped in a PrometheusRule for the
+# Prometheus Operator. See docs/reference/conditions.md for both installation
+# paths.
+#
+# Source of truth is the operator's own gauge, derived from status.conditions:
+#   homeassistant_operator_resource_condition{kind,namespace,name,condition,status}
+#   homeassistant_operator_resource_observer_synced
+#
+# No log parsing and no kube-state-metrics CRD exporter is required. Replicas are
+# deduplicated with `max by`: if any replica observes a problem, the alert fires.
+# For a "healthy" view use `min by` (see the dashboard) so one replica reporting
+# False/Unknown can never be overridden by another replica reporting True.
+groups:
+  - name: homeassistant-operator.resource-conditions
+    rules:
+        - alert: HomeAssistantResourceNotReady
+          expr: |
+            max by (kind, namespace, name) (
+              homeassistant_operator_resource_condition{condition="Ready",status="false"} == 1
+            ) == 1
+          for: 10m
+          labels:
+            severity: warning
+            category: resource-not-ready
+          annotations:
+            summary: "{{ $labels.kind }} {{ $labels.namespace }}/{{ $labels.name }} is not Ready"
+            description: >-
+              The resource has reported Ready=False for 10 minutes. Read
+              `status.conditions` for the stable reason and message. A resource
+              that is still reconciling normally clears this alert on the next
+              successful evaluation.
+
+        - alert: HomeAssistantResourceReadyUnknown
+          expr: |
+            max by (kind, namespace, name) (
+              homeassistant_operator_resource_condition{condition="Ready",status="unknown"} == 1
+            ) == 1
+          for: 10m
+          labels:
+            severity: warning
+            category: resource-ready-unknown
+          annotations:
+            summary: "{{ $labels.kind }} {{ $labels.namespace }}/{{ $labels.name }} has an unconfirmed state"
+            description: >-
+              Ready=Unknown means the operator has not confirmed the current
+              generation, or an external outcome is uncertain. This is not proof
+              of failure, but it must not be treated as healthy. Check whether the
+              CR was changed recently and whether its status write succeeded.
+
+        - alert: HomeAssistantResourceDegraded
+          expr: |
+            max by (kind, namespace, name) (
+              homeassistant_operator_resource_condition{condition="Degraded",status="true"} == 1
+            ) == 1
+          for: 10m
+          labels:
+            severity: warning
+            category: resource-degraded
+          annotations:
+            summary: "{{ $labels.kind }} {{ $labels.namespace }}/{{ $labels.name }} is degraded"
+            description: >-
+              The resource has reported Degraded=True for 10 minutes. Degraded is
+              reported only where the lifecycle distinguishes an impairment (for
+              example credential health on HomeAssistant or a blocked migration);
+              waiting alone does not set it.
+
+        - alert: HomeAssistantOperatorTelemetryUnavailable
+          expr: |
+            min(homeassistant_operator_resource_observer_synced) == 0
+            or
+            absent(homeassistant_operator_resource_observer_synced)
+          for: 10m
+          labels:
+            severity: warning
+            category: telemetry-unavailable
+          annotations:
+            summary: "Home Assistant operator condition telemetry is unavailable"
+            description: >-
+              The operator cannot confirm a complete condition snapshot, or no
+              scrape is arriving at all. Resource-level alerts may be missing.
+              Do not interpret missing series as healthy resources. Check the
+              operator pod, the metrics Service/ServiceMonitor and RBAC.
+
+        - alert: HomeAssistantResourceReconcilingStuck
+          expr: |
+            max by (kind, namespace, name) (
+              homeassistant_operator_resource_condition{condition="Reconciling",status="true"} == 1
+            ) == 1
+          for: 30m
+          labels:
+            severity: info
+            category: resource-reconciling
+          annotations:
+            summary: "{{ $labels.kind }} {{ $labels.namespace }}/{{ $labels.name }} is still reconciling"
+            description: >-
+              Reconciling=True for 30 minutes is informational, not a failure.
+              It points at a slow dependency or a missing prerequisite. Inspect
+              status.conditions and the referenced Home Assistant before
+              escalating.

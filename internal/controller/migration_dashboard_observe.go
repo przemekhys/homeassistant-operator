@@ -87,16 +87,17 @@ func (r *HomeAssistantDashboardReconciler) observeImportedDashboard(
 	) {
 		changed = true
 	}
-	if meta.SetStatusCondition(
+	if setReadyTransition(
 		&dashboard.Status.Conditions,
-		metav1.Condition{
-			Type:               conditionTypeReady,
-			Status:             metav1.ConditionFalse,
-			Reason:             reason,
-			Message:            "Imported resource is read-only; normal synchronization is disabled",
-			ObservedGeneration: dashboard.Generation,
-		},
+		metav1.ConditionFalse,
+		reason,
+		"Imported resource is read-only; normal synchronization is disabled",
+		dashboard.Generation,
 	) {
+		changed = true
+	}
+	if setReconcilingTransition(&dashboard.Status.Conditions, false,
+		"Imported resource is read-only; normal synchronization is disabled", dashboard.Generation) {
 		changed = true
 	}
 	if changed {

@@ -23,6 +23,21 @@ Reasons that appear on more than one resource mean the same thing everywhere:
 | `HANotReady` / `HomeAssistantNotReady` | The referenced Home Assistant is not serving yet. Transient. |
 | `ReconciliationFailed` | A genuine failure while reconciling. The `message` carries the detail. |
 
+## `Reconciling` and `Degraded`
+
+Every managed kind reports `Ready`. Where the lifecycle can distinguish them,
+the operator also reports:
+
+| Condition | Meaning |
+|-----------|---------|
+| `Reconciling=True` | The controller is actively working or waiting for a dependency (Home Assistant, token, another CR, approval). It is **not** a failure and clears to `False` on success. Reason is the stable `Reconciling` while active, `AsExpected` when idle. |
+| `Degraded=True` | An impairment that needs attention, only where the resource model distinguishes one: credential health on `HomeAssistant`, a failed repository install, or a blocked migration. Waiting alone never sets it. |
+
+`Ready=False` with a waiting reason (`HANotReady`, `TokenNotAvailable`,
+`DependencyPending`, …) is paired with `Reconciling=True`. A hard failure is
+`Ready=False` with `Reconciling=False` and a specific `reason`. `Unknown` is
+reserved for unconfirmed state and is never treated as success.
+
 ## HomeAssistant
 
 ### `Ready`
@@ -200,7 +215,8 @@ Both conditions are set on all three resources.
 | Reason | Meaning |
 |--------|---------|
 | `AutomationGenerated` / `SceneGenerated` / `ScriptGenerated` | Accepted by Home Assistant |
-| `InvalidAutomation` / `InvalidScene` / `InvalidScript` | Home Assistant rejected the definition |
+| `InvalidAutomation` / `InvalidScript` | Home Assistant rejected the definition |
+| `HANotReady` | Waiting for the referenced Home Assistant |
 | `TokenNotAvailable` | Waiting for the API token |
 | `ReconciliationFailed` | See `message` |
 
@@ -264,3 +280,159 @@ Stable (`v1`). `status.phase` carries the same information in a single field:
 | `TargetConflict` | Another resource already installs the same target into this instance |
 | `ActivationTimeout` | Files were written but the extension did not become active in time |
 | `HomeAssistantNotReady` | Waiting for Home Assistant |
+
+## HomeAssistantDashboard
+
+`v1alpha1`. Dashboard configuration is stored in Home Assistant and identified
+by `status.dashboardID` / `status.urlPath`; `status.sourceHash` detects drift.
+
+### `Ready`
+
+| Reason | Meaning |
+|--------|---------|
+| `DashboardConfigured` | The storage-mode dashboard exists and its config matches the desired content |
+| `SourceInvalid` | `spec.inline` or the referenced ConfigMap key is not valid dashboard YAML |
+| `HomeAssistantNotFound` | The referenced Home Assistant does not exist. Transient. |
+| `TokenNotAvailable` | Waiting for the API token. Transient. |
+| `HomeAssistantUnavailable` | Listing or reading dashboards failed. Retried. |
+| `DashboardPathConflict` | Another dashboard already uses the requested `urlPath` |
+| `DashboardNotFound` | A previously managed dashboard was deleted outside the operator |
+| `DashboardNotStorageManaged` | The dashboard is not in storage mode, so the operator must not overwrite it |
+| `DashboardWriteFailed` | Creating/updating the dashboard or saving its config failed; see `message` |
+
+Imported (`ha.homeassistant.io/migration-imported`) dashboards also carry
+`MigrationAdoption` and stay `Ready=False` because normal synchronization is
+disabled while adoption is read-only.
+
+## HomeAssistantMigration
+
+`v1alpha1`. Migration deliberately publishes both the existing `Progressing`
+condition and the standard trio. `Ready` is derived from `status.phase`, never
+from the mere existence of a receipt.
+
+### `Ready`, `Reconciling`, `Degraded`
+
+| `status.phase` | `Ready` | `Reconciling` | `Degraded` | Meaning |
+|----------------|---------|---------------|------------|---------|
+| `Completed` + `MigrationVerified` | `True` | `False` | `False` | Every stage was verified and both manual approvals bound the current digests |
+| `AwaitingBackupApproval`, `AwaitingRestoreApproval`, `AwaitingSourceStop`, `AwaitingResumeApproval`, `AwaitingManualCutover`, `AwaitingVerification`, `BackupReady`, `ReadyToExecute`, `BackupInProgress`, `RestoreInProgress` | `False` | `True` | `False` | Normal progress or waiting; not a failure |
+| `Blocked` | `False` | `False` | `True` | Inputs, approvals, evidence or isolation are invalid/unavailable; see `reason` |
+| `Blocked` + `CancellationInProgress` | `False` | `True` | `False` | New work is blocked; local workers are still stopping |
+| `Unknown` | `Unknown` | `False` | `False` | The external outcome cannot be confirmed. Never success. |
+| anything else | `Unknown` | `False` | `False` | Unclassified phase; treated conservatively |
+
+`Progressing` keeps its existing meaning and reasons (`AwaitingBackupApproval`,
+`BackupExecutorUnavailable`, `OutcomeUnknown`, …). `Ready=Unknown` never means
+failure, and `Ready=True` is emitted only for `Completed`/`MigrationVerified`.
+Cancellation and abort set `Ready=False` with `Degraded=True` unless the stop is
+still in progress.
+
+### Migration adoption conditions
+
+Imported resources (`HomeAssistantAutomation`, `HomeAssistantScene`,
+`HomeAssistantScript`, `HomeAssistantFloor`, `HomeAssistantArea`,
+`HomeAssistantLabel`, `HomeAssistantDashboard`, `HomeAssistantIntegration`) get a
+`MigrationAdoption` condition from the read-only observer. It is independent of
+`Ready`: adoption may be `Adopted` while `Ready=False` remains correct, because
+ordinary synchronization is intentionally disabled for imported objects.
+`ReloadReady` and other ordinary conditions are preserved.
+
+## Metrics reference
+
+| Metric | Type | Labels | Meaning |
+|--------|------|--------|---------|
+| `homeassistant_operator_resource_condition` | gauge | `kind`, `namespace`, `name`, `condition`, `status` | One-hot value of a stored condition. `status` is `true`, `false` or `unknown`; exactly three series exist per reported condition. |
+| `homeassistant_operator_resource_observer_synced` | gauge | — | `1` only after a complete snapshot of all 13 managed kinds was observed from the cache; otherwise `0`. |
+
+Contract details:
+
+- Values come from `status.conditions` in the manager cache, not from controller
+  return values and never from log parsing. A scrape performs no API reads.
+- A missing `Ready`, or `Ready.observedGeneration` lower than
+  `metadata.generation`, is exposed as a synthetic `Ready` with value
+  `unknown` (the other two values are `0`). No other condition type is invented.
+- `reason`, `message`, UID and generation are not labels. Messages are unbounded
+  and may contain sensitive detail; use `status.conditions` for them.
+- Deleted resources disappear after the next snapshot; a re-created resource
+  with the same name is rebuilt from its current conditions. A restart starts
+  with an empty snapshot and rebuilds it, so it cannot serve pre-restart series.
+- Every replica publishes the same contract from its own cache, independently
+  of leader election. Cardinality is linear in resources × reported condition
+  types (at most three series per condition per resource per replica).
+- `WATCH_NAMESPACES` scopes all series exactly like the operator's cache; no
+  series are produced for namespaces outside the configured scope.
+- Missing telemetry is not healthy. Use `homeassistant_operator_resource_observer_synced`
+  and the endpoint's scrape status to distinguish "no data" from "all ready".
+
+### Installing alerts and the dashboard
+
+The rules in `config/observability/alerts.yaml` are a portable Prometheus rule
+file. Load it directly:
+
+```sh
+promtool check rules config/observability/alerts.yaml
+promtool test rules config/observability/alerts_test.yaml
+```
+
+For the Prometheus Operator, wrap the same `groups:` in a `PrometheusRule`
+object in the monitoring namespace and let the existing Prometheus select it.
+Import `config/observability/dashboard.json` into Grafana and select the
+Prometheus datasource; the `kind` and `namespace` filters query the gauge
+itself.
+
+To load the same rules into a standalone Prometheus:
+
+1. Copy or mount the file where the Prometheus process can read it, under a
+   filename of its own so no existing rule file is overwritten:
+   ```sh
+   sudo install -m 0644 config/observability/alerts.yaml /etc/prometheus/homeassistant-operator-alerts.yaml
+   ```
+2. Add that path to `rule_files`. Keep every existing `rule_files` entry and
+   add the operator file alongside them:
+   ```yaml
+   rule_files:
+     - /etc/prometheus/alerts.yml   # keep your existing entries
+     - /etc/prometheus/homeassistant-operator-alerts.yaml
+   ```
+3. Validate the configuration and start or reload Prometheus:
+   ```sh
+   promtool check config /etc/prometheus/prometheus.yml
+   curl -fsS -X POST http://localhost:9090/-/reload
+   ```
+   Reload over HTTP requires `--web.enable-lifecycle`; otherwise restart the
+   Prometheus process after changing the file.
+
+Defaults and tuning:
+
+- `Ready=False` and `Ready=Unknown` alert after 10 minutes; `Degraded=True`
+  after 10 minutes; `Reconciling=True` is informational after 30 minutes.
+- `for` windows damp normal reconciliation. They are starting values, not SLOs;
+  tune them per cluster without changing the metric contract.
+- Queries use `max by (kind, namespace, name, …)` to surface a problem reported
+  by any replica, and `min by` for the "ready" view so one replica reporting
+  `False`/`Unknown` cannot be overridden by another reporting `True`.
+- Missing scrape (`absent(...)`) or `observer_synced == 0` raises a separate
+  telemetry alert. Never silence it to make the fleet look green.
+- No CRD-specific `kube-state-metrics` configuration and no log parsing is
+  required. The rules and dashboard depend only on the operator metrics above.
+
+### Helm exposure
+
+`metrics.enabled=true` renders the listener, a Service and (optionally)
+`metrics.serviceMonitor.enabled=true` a ServiceMonitor. Secure defaults:
+
+- `metrics.secure=true` serves HTTPS and authorizes scrapes with
+  `TokenReview`/`SubjectAccessReview`; the chart renders the narrowly scoped RBAC
+  and does not weaken TLS or auth by default. It also renders the
+  `<release>-homeassistant-operator-metrics-reader` ClusterRole; bind your
+  scraper's ServiceAccount to it.
+- Provide `metrics.tls.secretName` (a Secret with `tls.crt`/`tls.key`) or
+  `metrics.certManager.enabled=true` for a production certificate. Leaving both
+  empty uses controller-runtime's in-memory self-signed certificate, which is
+  suitable for development only.
+- `metrics.networkPolicy.enabled=true` restricts ingress to namespaces labeled
+  `metrics: enabled`, matching the Kustomize overlay.
+- The chart documents `replicaCount: 1` and does not claim multi-replica support.
+  When more than one replica runs, each publishes its own snapshot; the alert
+  rules and dashboard conservatively aggregate them, but this is not a statement
+  of supported HA topology.
