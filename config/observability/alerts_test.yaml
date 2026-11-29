@@ -24,8 +24,7 @@ tests:
               name: kitchen
             exp_annotations:
               summary: "HomeAssistantLabel default/kitchen is not Ready"
-              description: "The resource has reported Ready=False for 10 minutes. Read `status.conditions` for the stable reason and message, then follow the runbook. A resource that is still reconciling normally clears this alert on the next successful evaluation."
-              runbook_url: "https://github.com/przemekhys/homeassistant-operator/blob/main/docs/runbooks/resource-conditions.md#readyfalse"
+              description: "The resource has reported Ready=False for 10 minutes. Read `status.conditions` for the stable reason and message. A resource that is still reconciling normally clears this alert on the next successful evaluation."
 
   - name: Ready=False recovery resolves the alert
     interval: 1m
@@ -46,8 +45,7 @@ tests:
               name: kitchen
             exp_annotations:
               summary: "HomeAssistantLabel default/kitchen is not Ready"
-              description: "The resource has reported Ready=False for 10 minutes. Read `status.conditions` for the stable reason and message, then follow the runbook. A resource that is still reconciling normally clears this alert on the next successful evaluation."
-              runbook_url: "https://github.com/przemekhys/homeassistant-operator/blob/main/docs/runbooks/resource-conditions.md#readyfalse"
+              description: "The resource has reported Ready=False for 10 minutes. Read `status.conditions` for the stable reason and message. A resource that is still reconciling normally clears this alert on the next successful evaluation."
       - eval_time: 20m
         alertname: HomeAssistantResourceNotReady
         exp_alerts: []
@@ -70,7 +68,6 @@ tests:
             exp_annotations:
               summary: "HomeAssistantDashboard default/main has an unconfirmed state"
               description: "Ready=Unknown means the operator has not confirmed the current generation, or an external outcome is uncertain. This is not proof of failure, but it must not be treated as healthy. Check whether the CR was changed recently and whether its status write succeeded."
-              runbook_url: "https://github.com/przemekhys/homeassistant-operator/blob/main/docs/runbooks/resource-conditions.md#readyunknown"
       - eval_time: 10m
         alertname: HomeAssistantResourceNotReady
         exp_alerts: []
@@ -95,7 +92,6 @@ tests:
             exp_annotations:
               summary: "HomeAssistantMigration default/move is degraded"
               description: "The resource has reported Degraded=True for 10 minutes. Degraded is reported only where the lifecycle distinguishes an impairment (for example credential health on HomeAssistant or a blocked migration); waiting alone does not set it."
-              runbook_url: "https://github.com/przemekhys/homeassistant-operator/blob/main/docs/runbooks/resource-conditions.md#degraded"
       - eval_time: 10m
         alertname: HomeAssistantResourceNotReady
         exp_alerts: []
@@ -123,7 +119,6 @@ tests:
             exp_annotations:
               summary: "HomeAssistantScene default/evening is still reconciling"
               description: "Reconciling=True for 30 minutes is informational, not a failure. It points at a slow dependency or a missing prerequisite. Inspect status.conditions and the referenced Home Assistant before escalating."
-              runbook_url: "https://github.com/przemekhys/homeassistant-operator/blob/main/docs/runbooks/resource-conditions.md#reconciling"
 
   - name: divergent replicas never hide a problem
     interval: 1m
@@ -144,8 +139,7 @@ tests:
               name: garage
             exp_annotations:
               summary: "HomeAssistantArea default/garage is not Ready"
-              description: "The resource has reported Ready=False for 10 minutes. Read `status.conditions` for the stable reason and message, then follow the runbook. A resource that is still reconciling normally clears this alert on the next successful evaluation."
-              runbook_url: "https://github.com/przemekhys/homeassistant-operator/blob/main/docs/runbooks/resource-conditions.md#readyfalse"
+              description: "The resource has reported Ready=False for 10 minutes. Read `status.conditions` for the stable reason and message. A resource that is still reconciling normally clears this alert on the next successful evaluation."
 
   - name: telemetry unsynchronized fires a dedicated alert
     interval: 1m
@@ -162,7 +156,6 @@ tests:
             exp_annotations:
               summary: "Home Assistant operator condition telemetry is unavailable"
               description: "The operator cannot confirm a complete condition snapshot, or no scrape is arriving at all. Resource-level alerts may be missing. Do not interpret missing series as healthy resources. Check the operator pod, the metrics Service/ServiceMonitor and RBAC."
-              runbook_url: "https://github.com/przemekhys/homeassistant-operator/blob/main/docs/runbooks/resource-conditions.md#telemetry-unavailable"
 
   - name: missing scrape data fires the telemetry alert
     interval: 1m
@@ -177,7 +170,6 @@ tests:
             exp_annotations:
               summary: "Home Assistant operator condition telemetry is unavailable"
               description: "The operator cannot confirm a complete condition snapshot, or no scrape is arriving at all. Resource-level alerts may be missing. Do not interpret missing series as healthy resources. Check the operator pod, the metrics Service/ServiceMonitor and RBAC."
-              runbook_url: "https://github.com/przemekhys/homeassistant-operator/blob/main/docs/runbooks/resource-conditions.md#telemetry-unavailable"
 
   - name: a recreated resource resolves the old alert
     interval: 1m
@@ -196,8 +188,7 @@ tests:
               name: old
             exp_annotations:
               summary: "HomeAssistantLabel default/old is not Ready"
-              description: "The resource has reported Ready=False for 10 minutes. Read `status.conditions` for the stable reason and message, then follow the runbook. A resource that is still reconciling normally clears this alert on the next successful evaluation."
-              runbook_url: "https://github.com/przemekhys/homeassistant-operator/blob/main/docs/runbooks/resource-conditions.md#readyfalse"
+              description: "The resource has reported Ready=False for 10 minutes. Read `status.conditions` for the stable reason and message. A resource that is still reconciling normally clears this alert on the next successful evaluation."
       - eval_time: 20m
         alertname: HomeAssistantResourceNotReady
         exp_alerts: []

@@ -23,8 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     by default (HTTPS + TokenReview/SubjectAccessReview), with TLS Secret or
     cert-manager support and a `metrics: enabled` NetworkPolicy.
   - Portable Prometheus alert rules and a Grafana dashboard in
-    `config/observability/`, plus `docs/runbooks/resource-conditions.md` and an
-    expanded [conditions reference](docs/reference/conditions.md).
+    `config/observability/`, plus an expanded
+    [conditions reference](docs/reference/conditions.md).
   - CRD `status.conditions` are now rendered as `x-kubernetes-list-type: map`
     keyed by `type` for every managed kind.
 
