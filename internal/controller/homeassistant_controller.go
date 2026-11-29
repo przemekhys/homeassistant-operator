@@ -235,6 +235,8 @@ func (r *HomeAssistantReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 				Reason:             "WaitingForConfiguration",
 				Message:            "Waiting for HomeAssistantConfiguration to be created",
 			})
+			setReconcilingTransition(&h.Status.Conditions, true,
+				"Waiting for HomeAssistantConfiguration to be created", h.Generation)
 			return true
 		}); err != nil {
 			log.Error(err, "Failed to update status")

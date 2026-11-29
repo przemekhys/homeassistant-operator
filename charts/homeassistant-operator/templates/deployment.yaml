@@ -43,7 +43,7 @@ spec:
             {{- if .Values.metrics.enabled }}
             - --metrics-bind-address={{ .Values.metrics.bindAddress }}
             - --metrics-secure={{ .Values.metrics.secure }}
-            {{- if or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled }}
+            {{- if and .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled) }}
             - --metrics-cert-path={{ .Values.metrics.tls.certPath }}
             {{- end }}
             {{- end }}
@@ -120,9 +120,9 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.webhook.enabled (and .Values.metrics.enabled (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled)) }}
+          {{- if or .Values.webhook.enabled (and .Values.metrics.enabled .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled)) }}
           volumeMounts:
-            {{- if and .Values.metrics.enabled (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled) }}
+            {{- if and .Values.metrics.enabled .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled) }}
             - name: metrics-certs
               mountPath: {{ .Values.metrics.tls.certPath }}
               readOnly: true
@@ -133,9 +133,9 @@ spec:
               readOnly: true
             {{- end }}
           {{- end }}
-      {{- if or .Values.webhook.enabled (and .Values.metrics.enabled (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled)) }}
+      {{- if or .Values.webhook.enabled (and .Values.metrics.enabled .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled)) }}
       volumes:
-        {{- if and .Values.metrics.enabled (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled) }}
+        {{- if and .Values.metrics.enabled .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled) }}
         - name: metrics-certs
           secret:
             secretName: {{ include "homeassistant-operator.metricsCertSecretName" . }}

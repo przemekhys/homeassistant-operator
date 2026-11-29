@@ -112,12 +112,12 @@ func TestStatusWriteFailureIsReported(t *testing.T) {
 // TestWaitingReasonIsNotDegraded distinguishes dependency waiting from a real
 // failure for the metrics/alerts contract.
 func TestWaitingReasonIsNotDegraded(t *testing.T) {
-	for _, reason := range []string{"HANotReady", "TokenNotAvailable", "FloorNotFound", "DependencyPending"} {
+	for _, reason := range []string{"HANotReady", "HomeAssistantNotReady", "HomeAssistantNotFound", "TokenNotAvailable", "FloorNotFound", "DependencyPending"} {
 		if !isWaitingReason(reason) {
 			t.Fatalf("%q must be classified as waiting", reason)
 		}
 	}
-	for _, reason := range []string{"LabelFailed", "ReconciliationFailed", "InvalidConfiguration"} {
+	for _, reason := range []string{"LabelFailed", "DashboardWriteFailed", "ReconciliationFailed", "InvalidConfiguration"} {
 		if isWaitingReason(reason) {
 			t.Fatalf("%q must not be classified as waiting", reason)
 		}

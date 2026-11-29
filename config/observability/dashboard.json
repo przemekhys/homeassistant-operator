@@ -71,7 +71,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "count((min by (kind, namespace, name) (homeassistant_operator_resource_condition{condition=\"Ready\",status=\"true\",kind=~\"$kind\",namespace=~\"$namespace\"} == 1)) == 1) or vector(0)",
+          "expr": "count((min by (kind, namespace, name) (homeassistant_operator_resource_condition{condition=\"Ready\",status=\"true\",kind=~\"$kind\",namespace=~\"$namespace\"})) == 1) or vector(0)",
           "instant": true,
           "legendFormat": "ready",
           "refId": "A"
@@ -315,7 +315,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "min by (kind, namespace, name) (homeassistant_operator_resource_condition{condition=\"Ready\",status=\"true\",kind=~\"$kind\",namespace=~\"$namespace\"} == 1) == 1",
+          "expr": "min by (kind, namespace, name) (homeassistant_operator_resource_condition{condition=\"Ready\",status=\"true\",kind=~\"$kind\",namespace=~\"$namespace\"}) == 1",
           "format": "table",
           "instant": true,
           "refId": "A"

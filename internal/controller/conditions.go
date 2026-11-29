@@ -141,7 +141,7 @@ func updateStatusWithConflictRetry(
 // surfaced as Reconciling=True, never as Degraded.
 func isWaitingReason(reason string) bool {
 	switch reason {
-	case "HANotReady", "HomeAssistantNotReady", "TokenNotAvailable", "DependencyPending",
+	case "HANotReady", "HomeAssistantNotReady", "HomeAssistantNotFound", "TokenNotAvailable", "DependencyPending",
 		"Pending", "WaitingForConfiguration", "WaitingForHomeAssistant", "FloorNotFound",
 		"TargetUnavailable", "TokenUnavailable", "Reconciling":
 		return true

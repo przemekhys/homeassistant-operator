@@ -19,6 +19,10 @@ spec:
     - path: /metrics
       port: {{ ternary "https" "http" .Values.metrics.secure }}
       scheme: {{ ternary "https" "http" .Values.metrics.secure }}
+      # Keep the scraped resource labels, especially `namespace` (the CR's
+      # namespace) instead of the Service's namespace. Without honorLabels the
+      # target namespace overwrites it and dashboard grouping breaks.
+      honorLabels: true
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout }}
       {{- if .Values.metrics.secure }}
@@ -28,5 +32,6 @@ spec:
       # provide metrics.tls.secretName with a trusted certificate.
       tlsConfig:
         insecureSkipVerify: {{ .Values.metrics.serviceMonitor.insecureSkipVerify }}
+        serverName: {{ include "homeassistant-operator.metricsServiceName" . }}.{{ .Release.Namespace }}.svc
       {{- end }}
 {{- end }}

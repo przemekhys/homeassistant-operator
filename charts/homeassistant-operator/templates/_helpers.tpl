@@ -97,7 +97,7 @@ concatenation.
 {{- end }}
 
 {{- define "homeassistant-operator.metricsServiceName" -}}
-{{- printf "%s-metrics-service" (include "homeassistant-operator.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- printf "%s-metrics-service" (include "homeassistant-operator.fullname" . | trunc 47 | trimSuffix "-") }}
 {{- end }}
 
 {{- define "homeassistant-operator.metricsCertSecretName" -}}

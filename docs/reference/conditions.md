@@ -215,7 +215,8 @@ Both conditions are set on all three resources.
 | Reason | Meaning |
 |--------|---------|
 | `AutomationGenerated` / `SceneGenerated` / `ScriptGenerated` | Accepted by Home Assistant |
-| `InvalidAutomation` / `InvalidScene` / `InvalidScript` | Home Assistant rejected the definition |
+| `InvalidAutomation` / `InvalidScript` | Home Assistant rejected the definition |
+| `HANotReady` | Waiting for the referenced Home Assistant |
 | `TokenNotAvailable` | Waiting for the API token |
 | `ReconciliationFailed` | See `message` |
 
@@ -378,6 +379,25 @@ object in the monitoring namespace and let the existing Prometheus select it.
 Import `config/observability/dashboard.json` into Grafana and select the
 Prometheus datasource; the `kind` and `namespace` filters query the gauge
 itself.
+
+To load the same rules into a standalone Prometheus:
+
+1. Copy or mount the file where the Prometheus process can read it:
+   ```sh
+   sudo install -m 0644 config/observability/alerts.yaml /etc/prometheus/alerts.yaml
+   ```
+2. Add it to the Prometheus configuration:
+   ```yaml
+   rule_files:
+     - /etc/prometheus/alerts.yaml
+   ```
+3. Validate the configuration and start or reload Prometheus:
+   ```sh
+   promtool check config /etc/prometheus/prometheus.yml
+   curl -fsS -X POST http://localhost:9090/-/reload
+   ```
+   Reload over HTTP requires `--web.enable-lifecycle`; otherwise restart the
+   Prometheus process after changing the file.
 
 Defaults and tuning:
 

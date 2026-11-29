@@ -144,3 +144,46 @@ func valuesOf(values map[string]string) []string {
 	}
 	return out
 }
+
+// TestReadyQueriesAggregateBeforeThreshold is a regression test for the ordering
+// that matters: `== 1` must apply after `min by`, otherwise a replica reporting
+// True is counted even when another replica reports False or Unknown.
+func TestReadyQueriesAggregateBeforeThreshold(t *testing.T) {
+	dashboard := loadDashboard(t)
+	for _, title := range []string{"Ready", "Ready resources"} {
+		var expr string
+		for _, panel := range dashboard.Panels {
+			if panel.Title != title {
+				continue
+			}
+			for _, target := range panel.Targets {
+				expr = target.Expr
+			}
+		}
+		if expr == "" {
+			t.Fatalf("panel %q has no query", title)
+		}
+		assertThresholdAfterMin(t, title, expr)
+	}
+}
+
+func assertThresholdAfterMin(t *testing.T, title, expr string) {
+	t.Helper()
+	prefix := "min by (kind, namespace, name) ("
+	start := strings.Index(expr, prefix)
+	if start < 0 {
+		t.Fatalf("%s does not aggregate replicas with min by: %s", title, expr)
+	}
+	rest := expr[start+len(prefix):]
+	closeParen := strings.Index(rest, ")")
+	if closeParen < 0 {
+		t.Fatalf("%s has an unbalanced min by expression: %s", title, expr)
+	}
+	if strings.Contains(rest[:closeParen], "== 1") {
+		t.Fatalf("%s applies == 1 inside min by; divergent replicas are filtered before aggregation: %s", title, expr)
+	}
+	after := strings.TrimLeft(rest[closeParen+1:], ") ")
+	if !strings.HasPrefix(after, "== 1") {
+		t.Fatalf("%s must compare the aggregated value with == 1: %s", title, expr)
+	}
+}

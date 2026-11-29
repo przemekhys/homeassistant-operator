@@ -17,6 +17,7 @@ limitations under the License.
 package e2e
 
 import (
+	"bytes"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -84,11 +85,11 @@ func metricsScrape(token string) (string, error) {
 	port := listener.Addr().(*net.TCPAddr).Port
 	_ = listener.Close()
 
-	var output strings.Builder
+	var stdout, stderr bytes.Buffer
 	cmd := exec.Command("kubectl", "-n", operatorNamespace, "port-forward",
 		"svc/"+metricsService, fmt.Sprintf("%d:8443", port))
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
@@ -129,7 +130,12 @@ func metricsScrape(token string) (string, error) {
 		}
 		return string(body), nil
 	}
-	return "", fmt.Errorf("metrics endpoint unavailable: %v (port-forward output: %s)", lastErr, output.String())
+	// Stop the port-forward and wait for its output-copy goroutines before
+	// reading the captured diagnostics.
+	_ = cmd.Process.Kill()
+	_, _ = cmd.Process.Wait()
+	return "", fmt.Errorf("metrics endpoint unavailable: %v (port-forward stdout: %s, stderr: %s)",
+		lastErr, stdout.String(), stderr.String())
 }
 
 func metricLines(scrape, needle string) []string {
