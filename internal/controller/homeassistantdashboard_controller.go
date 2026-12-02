@@ -48,6 +48,13 @@ type HomeAssistantDashboardReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
 
 func (r *HomeAssistantDashboardReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantDashboard, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantDashboardReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, _ = reconcileLogger(ctx, "HomeAssistantDashboard", "HomeAssistantDashboard", req)
 	dashboard := &hav1alpha1.HomeAssistantDashboard{}
 	if err := r.Get(ctx, req.NamespacedName, dashboard); err != nil {

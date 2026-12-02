@@ -1,0 +1,231 @@
+# Metrics
+
+*Reference — every metric the operator exposes, its labels and what it means. Look things up here; it does not teach.*
+
+The operator serves Prometheus/OpenMetrics data from its metrics endpoint. When
+the chart's `metrics.enabled` is true the endpoint is `/metrics` on the metrics
+Service, HTTPS and authenticated by default. See
+[Monitor the operator](../how-to/monitor-operator.md) for the scrape setup.
+
+Metric names and label values are a compatibility contract. New labels or values
+are additive; renaming or removing a family is a breaking change.
+
+## Standard controller-runtime metrics
+
+The operator keeps controller-runtime's own families unchanged. They are not
+duplicated here beyond the ones used in the common queries:
+
+| Metric | Type | Labels | Meaning |
+|--------|------|--------|---------|
+| `controller_runtime_reconcile_total` | counter | `controller`, `result` | Finished reconciles by result |
+| `controller_runtime_reconcile_errors_total` | counter | `controller` | Reconciles that returned an error |
+| `controller_runtime_reconcile_time_seconds` | histogram | `controller` | Whole `Reconcile` duration |
+| `controller_runtime_max_concurrent_reconciles` | gauge | `controller` | Worker limit |
+| `controller_runtime_active_workers` | gauge | `controller` | Active workers |
+| `workqueue_*` | counter/gauge/histogram | `name`, `controller`, … | Work queue depth, adds and wait time |
+| `leader_election_master_status` | gauge | `name` | Whether this replica is the leader |
+| `go_*`, `process_*` | various | — | Go runtime and process metrics |
+
+`controller` is the reconciler name used at registration, for example
+`homeassistantautomation` or `homeassistantconfiguration`.
+
+## Domain metrics
+
+### Reconcile
+
+| Metric | Type | Labels | Values |
+|--------|------|--------|--------|
+| `homeassistant_operator_reconcile_total` | counter | `controller`, `result` | `success`, `error`, `requeue`, `requeue_after` |
+| `homeassistant_operator_reconcile_duration_seconds` | histogram | `controller` | Seconds |
+
+`result` is classified exactly like `controller_runtime_reconcile_total` for the
+same pass: an error wins over a requeue, `requeue_after` wins over `requeue`, and
+anything else is `success`. A requeue is the operator's normal waiting path, not
+a failure.
+
+### Home Assistant API and WebSocket
+
+| Metric | Type | Labels | Values |
+|--------|------|--------|--------|
+| `homeassistant_operator_ha_api_requests_total` | counter | `controller`, `operation`, `result`, `status_class` | see below |
+| `homeassistant_operator_ha_api_request_duration_seconds` | histogram | `controller`, `operation` | Seconds |
+
+`result`:
+
+| Value | Meaning |
+|-------|---------|
+| `success` | A 2xx/3xx response, or the expected unauthenticated `401` health probe |
+| `failure` | A 4xx/5xx response, a transport/TLS error, or a timeout |
+| `canceled` | The context canceled the request before a result |
+
+`status_class`:
+
+| Value | Meaning |
+|-------|---------|
+| `2xx`, `3xx`, `4xx`, `5xx` | HTTP status class |
+| `network` | Dial, TLS or connection failure with no HTTP response |
+| `timeout` | A deadline or timeout expired |
+| `other` | WebSocket success, cancellation, or an unusual result with no HTTP class |
+
+The health-check exception is narrow: a `GET /api/` without an `Authorization`
+header that returns `401` is `result="success"` with `status_class="4xx"`. The
+same response to a token-bearing probe is a failure. No other path treats 401 as
+success.
+
+`controller` is the reconciler that owns the call. Calls made without a reconcile
+context, and diagnostic calls, use `controller="unknown"`.
+
+`operation` is a closed set:
+
+| Request or command | `operation` |
+|--------------------|-------------|
+| `GET /api/` | `health` |
+| `/auth/*` | `auth` |
+| `/api/onboarding/backup/*` | `migration` |
+| `/api/onboarding/*` | `bootstrap` |
+| `/api/backup/*` | `backup` |
+| `/api/services/*/*reload*` | `reload` |
+| `/api/services/homeassistant/check_config` | `config_validate` |
+| other `/api/services/*` | `service_call` |
+| `/api/config/config_entries/flow*` | `config_flow` |
+| `/api/config/config_entries/*` | `config_read`, `config_write` or `config_delete` by method |
+| `/api/config/*` | `config_read`, `config_write` or `config_delete` by method |
+| `/api/file_upload` | `file_upload` |
+| WebSocket area/label/floor/entity/device registry | `registry` |
+| WebSocket `http/config*`, `lovelace/*`, other `config/*` | `config_read` or `config_write` |
+| WebSocket `backup/*` | `backup` |
+| WebSocket `auth/*` | `auth` |
+| Any other WebSocket command | `websocket` |
+| No match | `other` |
+
+Matching order puts `migration` before `bootstrap`, `config_flow` before the
+generic config families, and `reload`/`config_validate` before `service_call`.
+
+### Reload
+
+| Metric | Type | Labels | Values |
+|--------|------|--------|--------|
+| `homeassistant_reload_total` | counter | `component`, `result` | `success`, `failed`, `skipped` |
+| `homeassistant_reload_duration_seconds` | histogram | `component` | Seconds |
+| `homeassistant_reload_retries_total` | counter | `component` | Extra attempts above the first |
+
+`component` is `core_config`, `automation`, `scene`, `script` or `other`. Today
+only `core_config` is emitted: the real hot-reload path for the core
+configuration. The other values are reserved for future real reloads.
+
+A restart is not a reload. Falling back to a restart produces no reload sample;
+the restart is visible in conditions, pod state and the Home Assistant call
+metrics. Automations, scenes and scripts are written through the config API and
+do not reload Home Assistant.
+
+### Home Assistant readiness
+
+| Metric | Type | Labels | Values |
+|--------|------|--------|--------|
+| `homeassistant_operator_homeassistant_ready` | gauge | `namespace`, `name` | `1` ready, `0` not ready |
+
+The value is a projection of the `HomeAssistant` resource's `Ready` condition for
+its current generation. `Ready=True` is `1`, `Ready=False` is `0`. A missing
+condition, `Ready=Unknown`, a condition older than the current generation, or a
+deleted resource publishes **no series**. No series means unknown, not healthy.
+
+This gauge is not a live probe. It is derived from the manager cache and does not
+call Home Assistant on scrape.
+
+### Managed resources
+
+| Metric | Type | Labels | Values |
+|--------|------|--------|--------|
+| `homeassistant_operator_managed_resources` | gauge | `kind` | `>= 0` |
+
+`kind` is one of `HomeAssistant`, `HomeAssistantConfiguration`,
+`HomeAssistantSecrets`, `HomeAssistantAutomation`, `HomeAssistantScene`,
+`HomeAssistantScript`, `HomeAssistantIntegration`, `HomeAssistantFloor`,
+`HomeAssistantArea`, `HomeAssistantLabel`, `HomeAssistantCommunityRepository`,
+`HomeAssistantDashboard` or `HomeAssistantMigration`.
+
+A complete snapshot publishes a series for every kind, including zero on an empty
+fleet. If any kind cannot be listed, the whole snapshot is cleared, the gauge has
+no series and `homeassistant_operator_resource_observer_synced` is `0`.
+
+### Resource conditions
+
+| Metric | Type | Labels | Values |
+|--------|------|--------|--------|
+| `homeassistant_operator_resource_condition` | gauge | `kind`, `namespace`, `name`, `condition`, `status` | `true`, `false`, `unknown`; one-hot |
+| `homeassistant_operator_resource_observer_synced` | gauge | — | `1` complete snapshot, `0` untrusted |
+
+Each condition publishes three series (one per status value) so comparisons are
+simple: `status="true"` is `1` when the condition is true and `0` otherwise. A
+missing or stale `Ready` is published as `status="unknown"`, never as `true`.
+
+## Cardinality
+
+| Family | Upper bound | Grows with resource count? |
+|--------|-------------|----------------------------|
+| `homeassistant_operator_reconcile_total` | 13 controllers × 4 results | No |
+| `homeassistant_operator_reconcile_duration_seconds` | 13 | No |
+| `homeassistant_operator_ha_api_requests_total` | 13 × 16 operations × 3 results × 7 classes | No |
+| `homeassistant_operator_ha_api_request_duration_seconds` | 13 × 16 | No |
+| `homeassistant_reload_total` | 5 components × 3 results | No |
+| `homeassistant_reload_duration_seconds` | 5 | No |
+| `homeassistant_reload_retries_total` | 5 | No |
+| `homeassistant_operator_homeassistant_ready` | Number of instances | Yes, deliberately |
+| `homeassistant_operator_managed_resources` | 13 | No |
+| `homeassistant_operator_resource_condition` | Resources × conditions × 3 | Yes, existing contract |
+
+No domain metric uses a resource UID, URL, host, path, error text, message, pod,
+instance or replica as a label. The only identity labels are `kind`,
+`namespace` and `name`, and they appear only on the per-resource gauges.
+
+## Common queries
+
+```promql
+# Reconcile results per controller
+sum by (controller, result) (rate(homeassistant_operator_reconcile_total[5m]))
+
+# Reconcile error ratio per controller
+sum by (controller) (rate(homeassistant_operator_reconcile_total{result="error"}[10m]))
+  /
+sum by (controller) (rate(homeassistant_operator_reconcile_total[10m]))
+
+# Home Assistant calls per operation
+sum by (controller, operation) (rate(homeassistant_operator_ha_api_requests_total[5m]))
+
+# Share of calls failing with 5xx, network or timeout
+sum by (controller) (
+  rate(homeassistant_operator_ha_api_requests_total{
+    result="failure",status_class=~"5xx|network|timeout"
+  }[5m])
+)
+  /
+sum by (controller) (rate(homeassistant_operator_ha_api_requests_total[5m]))
+
+# p95 Home Assistant call duration
+histogram_quantile(0.95,
+  sum by (le, controller, operation) (
+    rate(homeassistant_operator_ha_api_request_duration_seconds_bucket[5m])
+  )
+)
+
+# Home Assistant instances the operator reports as not ready
+max by (namespace, name) (homeassistant_operator_homeassistant_ready) == 0
+
+# Managed resources per kind
+sum by (kind) (homeassistant_operator_managed_resources)
+
+# A snapshot that cannot be trusted
+min(homeassistant_operator_resource_observer_synced) == 0
+```
+
+## Missing data
+
+- An absent series is unknown, not healthy.
+- `homeassistant_operator_resource_observer_synced == 0` means every
+  cache-derived series (conditions, readiness and counts) is withheld.
+- A counter or histogram is per process. A restart resets it, and each replica
+  reports its own.
+- With more than one replica, aggregate with `sum by`/`max by`/`min by` and never
+  group by `pod` or `instance`; otherwise one target produces several alerts.
+- `homeassistant_reload_*` is emitted only for a real hot reload. A missing series
+  after a restart fallback is expected.

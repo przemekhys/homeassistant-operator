@@ -35,11 +35,11 @@ func NewClient(baseURL string) *Client {
 		baseURL: strings.TrimSuffix(baseURL, "/"),
 		httpClient: &http.Client{
 			Timeout: defaultTimeout,
-			Transport: &http.Transport{
+			Transport: instrumentTransport(&http.Transport{
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 20 * time.Second,
 				ExpectContinueTimeout: 1 * time.Second,
-			},
+			}),
 		},
 	}
 }
@@ -500,7 +500,10 @@ func (c *Client) LoginWithCredentials(
 
 // wsAuthConnect opens a WebSocket connection to HA and performs the auth handshake.
 // The caller is responsible for closing the returned connection.
-func (c *Client) wsAuthConnect(ctx context.Context, token string) (*websocket.Conn, error) {
+func (c *Client) wsAuthConnect(ctx context.Context, token string) (conn *websocket.Conn, err error) {
+	start := time.Now()
+	defer func() { observeWebSocketOperation(ctx, operationAuth, start, err) }()
+
 	wsURL := strings.Replace(c.baseURL, "http://", "ws://", 1)
 	wsURL = strings.Replace(wsURL, "https://", "wss://", 1)
 	wsURL += "/api/websocket"

@@ -58,6 +58,13 @@ type HomeAssistantFloorReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
 
 func (r *HomeAssistantFloorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantFloor, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantFloorReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, _ = reconcileLogger(ctx, "HomeAssistantFloor", "HomeAssistantFloor", req)
 
 	floor := &hav1.HomeAssistantFloor{}

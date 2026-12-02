@@ -125,6 +125,13 @@ type HomeAssistantCommunityRepositoryReconciler struct {
 func (r *HomeAssistantCommunityRepositoryReconciler) Reconcile(
 	ctx context.Context, req ctrl.Request,
 ) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantCommunityRepository, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantCommunityRepositoryReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, _ = reconcileLogger(ctx, "HomeAssistantCommunityRepository", "HomeAssistantCommunityRepository", req)
 
 	repo := &hav1.HomeAssistantCommunityRepository{}

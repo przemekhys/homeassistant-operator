@@ -286,6 +286,31 @@ docs-verify: helm-verify-docs docs-build ## Pre-PR gate for docs: generated-refe
 	./hack/verify-docs-selfcontained.sh
 	./hack/verify-docs-shell.sh
 
+## --- Observability gates ---------------------------------------------------------
+
+# renovate: datasource=docker depName=prom/prometheus
+PROMETHEUS_VERSION ?= v3.5.0
+PROMTOOL_IMAGE ?= prom/prometheus:$(PROMETHEUS_VERSION)
+PROMTOOL ?= $(shell command -v promtool 2>/dev/null)
+
+.PHONY: verify-prometheus-rules
+verify-prometheus-rules: ## Validate and test the portable Prometheus alert rules (promtool local or pinned container).
+	@if [ -n "$(PROMTOOL)" ]; then \
+		echo "Using local promtool: $(PROMTOOL)"; \
+		"$(PROMTOOL)" check rules config/observability/alerts.yaml; \
+		"$(PROMTOOL)" test rules config/observability/alerts_test.yaml; \
+	else \
+		echo "promtool not found; using $(PROMTOOL_IMAGE)"; \
+		$(CONTAINER_TOOL) run --rm -w /rules -v "$(CURDIR)/config/observability:/rules:ro" \
+			--entrypoint promtool $(PROMTOOL_IMAGE) check rules alerts.yaml; \
+		$(CONTAINER_TOOL) run --rm -w /rules -v "$(CURDIR)/config/observability:/rules:ro" \
+			--entrypoint promtool $(PROMTOOL_IMAGE) test rules alerts_test.yaml; \
+	fi
+
+.PHONY: test-observability-integration
+test-observability-integration: ## Run the build-tagged observability integration test (fake HA + log + metric + promtool).
+	go test -tags=observability_integration ./test/observability/... -count=1
+
 .PHONY: docs-api
 docs-api: crd-ref-docs ## Regenerate docs/reference/api.md from Go types
 	$(CRD_REF_DOCS) \

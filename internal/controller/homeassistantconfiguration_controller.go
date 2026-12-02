@@ -143,6 +143,13 @@ type HomeAssistantConfigurationReconciler struct {
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantConfiguration, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, log := reconcileLogger(ctx, "HomeAssistantConfiguration", "HomeAssistantConfiguration", req)
 
 	// Fetch the HomeAssistantConfiguration instance
@@ -672,8 +679,18 @@ func (r *HomeAssistantConfigurationReconciler) buildHomeAssistantURL(ha *hav1.Ho
 // to wait for the file to be synced to the pod before hot-reload will work correctly
 func (r *HomeAssistantConfigurationReconciler) performHotReload(
 	ctx context.Context, haURL, token string,
-) error {
+) (err error) {
 	log := logf.FromContext(ctx)
+
+	start := time.Now()
+	attempts := 0
+	defer func() {
+		outcome := reloadResultFailed
+		if err == nil {
+			outcome = reloadResultSuccess
+		}
+		observeReload(reloadComponentCoreConfig, outcome, time.Since(start), attempts)
+	}()
 
 	haClient := haclient.NewClient(haURL)
 
@@ -686,6 +703,7 @@ func (r *HomeAssistantConfigurationReconciler) performHotReload(
 
 	var lastErr error
 	for attempt := 0; attempt < maxRetries; attempt++ {
+		attempts = attempt + 1
 		if attempt > 0 {
 			log.V(1).Info("Config not ready yet (waiting for kubelet sync)",
 				"attempt", attempt+1,

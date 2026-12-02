@@ -184,10 +184,23 @@ metrics:
     interval: 30s
     # -- Scrape timeout; keep it below the interval.
     scrapeTimeout: 10s
-    # -- Skip TLS verification when scraping. The default self-signed certificate
-    # has no stable CA; set this to false and provide a trusted certificate for
-    # production.
-    insecureSkipVerify: true
+    authorization:
+      # -- File inside the Prometheus pod that contains the bearer token used to
+      # authenticate the scrape. Prometheus Operator expects this path to be
+      # mounted by the Prometheus deployment (the ServiceAccount token by default).
+      # It replaces the deprecated `bearerTokenFile` field.
+      credentialsFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    # -- Existing Secret (same namespace as the ServiceMonitor) containing the CA
+    # bundle that signed the metrics serving certificate. Required when
+    # `metrics.secure=true` and `insecureSkipVerify=false`; leave empty only for
+    # a self-signed development certificate accepted explicitly below.
+    caSecretName: ""
+    # -- Key inside `caSecretName` that holds the CA certificate.
+    caKey: ca.crt
+    # -- Skip TLS verification when scraping. Keep false in production and point
+    # `caSecretName` at the issuing CA. Set true only for the default in-memory
+    # self-signed development certificate.
+    insecureSkipVerify: false
   networkPolicy:
     # -- Restrict ingress to the metrics port to namespaces labeled
     # `metrics: enabled`. Egress is not restricted (see metricsNetworkPolicy).

@@ -26,11 +26,18 @@ spec:
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout }}
       {{- if .Values.metrics.secure }}
-      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
-      # The default controller-runtime certificate is self-signed and has no
-      # stable CA for Prometheus; either accept that trade-off explicitly or
-      # provide metrics.tls.secretName with a trusted certificate.
+      authorization:
+        credentialsFile: {{ .Values.metrics.serviceMonitor.authorization.credentialsFile }}
+      # Trust the certificate explicitly. The default controller-runtime
+      # certificate is self-signed; either set caSecretName to the issuing CA or
+      # opt into insecureSkipVerify for development.
       tlsConfig:
+        {{- if .Values.metrics.serviceMonitor.caSecretName }}
+        ca:
+          secret:
+            name: {{ .Values.metrics.serviceMonitor.caSecretName }}
+            key: {{ .Values.metrics.serviceMonitor.caKey }}
+        {{- end }}
         insecureSkipVerify: {{ .Values.metrics.serviceMonitor.insecureSkipVerify }}
         serverName: {{ include "homeassistant-operator.metricsServiceName" . }}.{{ .Release.Namespace }}.svc
       {{- end }}

@@ -86,8 +86,15 @@ func (r *HomeAssistantIntegrationReconciler) haClientFor(ha *hav1.HomeAssistant)
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop.
-// nolint:gocyclo // Integration lifecycle branches reflect Home Assistant flow states.
 func (r *HomeAssistantIntegrationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantIntegration, start, result, err)
+	return result, err
+}
+
+//nolint:gocyclo // Integration lifecycle branches reflect Home Assistant flow states.
+func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, _ = reconcileLogger(ctx, "HomeAssistantIntegration", "HomeAssistantIntegration", req)
 
 	integration := &hav1.HomeAssistantIntegration{}
