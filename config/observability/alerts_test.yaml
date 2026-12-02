@@ -282,7 +282,7 @@ tests:
               controller: homeassistantautomation
             exp_annotations:
               summary: "homeassistantautomation is failing to call Home Assistant"
-              description: "More than half of Home Assistant API calls for this controller failed with 5xx, network or timeout for 10 minutes. 4xx authentication and validation responses are deliberately excluded; inspect the API series by operation and status_class."
+              description: "More than half of Home Assistant API and command calls for this controller failed with 5xx, network or timeout for 10 minutes. Authentication-handshake samples are excluded so a successful handshake cannot mask a failed command. 4xx authentication and validation responses are deliberately excluded; inspect the API series by operation and status_class."
 
   - name: Home Assistant 4xx responses never fire the API failing alert
     interval: 1m
@@ -315,7 +315,7 @@ tests:
               controller: homeassistantautomation
             exp_annotations:
               summary: "homeassistantautomation is failing to call Home Assistant"
-              description: "More than half of Home Assistant API calls for this controller failed with 5xx, network or timeout for 10 minutes. 4xx authentication and validation responses are deliberately excluded; inspect the API series by operation and status_class."
+              description: "More than half of Home Assistant API and command calls for this controller failed with 5xx, network or timeout for 10 minutes. Authentication-handshake samples are excluded so a successful handshake cannot mask a failed command. 4xx authentication and validation responses are deliberately excluded; inspect the API series by operation and status_class."
       - eval_time: 40m
         alertname: HomeAssistantOperatorHomeAssistantAPIFailing
         exp_alerts: []
@@ -423,4 +423,35 @@ tests:
               description: "A Home Assistant reload has been failing for 10 minutes. A restart strategy is not a reload and is reported through conditions instead."
       - eval_time: 40m
         alertname: HomeAssistantOperatorReloadFailing
+        exp_alerts: []
+
+  - name: authentication successes cannot mask command failures
+    interval: 1m
+    input_series:
+      - series: 'homeassistant_operator_ha_api_requests_total{controller="homeassistantautomation",operation="auth",result="success",status_class="2xx"}'
+        values: '0+10x30'
+      - series: 'homeassistant_operator_ha_api_requests_total{controller="homeassistantautomation",operation="config_write",result="failure",status_class="5xx"}'
+        values: '0+3x30'
+      - series: 'homeassistant_operator_ha_api_requests_total{controller="homeassistantautomation",operation="config_write",result="success",status_class="2xx"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HomeAssistantOperatorHomeAssistantAPIFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              category: ha-api-failing
+              controller: homeassistantautomation
+            exp_annotations:
+              summary: "homeassistantautomation is failing to call Home Assistant"
+              description: "More than half of Home Assistant API and command calls for this controller failed with 5xx, network or timeout for 10 minutes. Authentication-handshake samples are excluded so a successful handshake cannot mask a failed command. 4xx authentication and validation responses are deliberately excluded; inspect the API series by operation and status_class."
+
+  - name: authentication handshake samples alone never fire the command alert
+    interval: 1m
+    input_series:
+      - series: 'homeassistant_operator_ha_api_requests_total{controller="homeassistantautomation",operation="auth",result="failure",status_class="5xx"}'
+        values: '0+5x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HomeAssistantOperatorHomeAssistantAPIFailing
         exp_alerts: []

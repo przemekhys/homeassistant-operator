@@ -159,7 +159,7 @@ func TestFailureProducesLogMetricAndExactlyOneAlert(t *testing.T) {
 		t.Fatal("expected the failed HA call to requeue or error")
 	}
 
-	if !strings.Contains(logs.String(), automationController) {
+	if !strings.Contains(logs.String(), "HomeAssistantAutomation") {
 		t.Fatalf("structured log is missing the controller: %s", logs.String())
 	}
 	if !strings.Contains(logs.String(), `"operation"`) || !strings.Contains(logs.String(), `"event"`) {
@@ -214,7 +214,7 @@ func writeAndRunPromtool(t *testing.T, failure, success observedSeries) {
 	successSeries := observedSeries{labels: successLabels}
 
 	summary := fmt.Sprintf("%s is failing to call Home Assistant", failure.labels["controller"])
-	description := "More than half of Home Assistant API calls for this controller failed with 5xx, network or timeout for 10 minutes. 4xx authentication and validation responses are deliberately excluded; inspect the API series by operation and status_class."
+	description := "More than half of Home Assistant API and command calls for this controller failed with 5xx, network or timeout for 10 minutes. Authentication-handshake samples are excluded so a successful handshake cannot mask a failed command. 4xx authentication and validation responses are deliberately excluded; inspect the API series by operation and status_class."
 
 	test := map[string]any{
 		"rule_files":          []string{"alerts.yaml"},
@@ -239,10 +239,15 @@ func writeAndRunPromtool(t *testing.T, failure, success observedSeries) {
 				"name":     "observed recovery clears the alert",
 				"interval": "1m",
 				"input_series": []any{
-					map[string]any{"series": failure.prometheusSeries(), "values": "0+1x15 15x25"},
-					map[string]any{"series": successSeries.prometheusSeries(), "values": "0+2x40"},
+					map[string]any{"series": failure.prometheusSeries(), "values": "0+3x30 90x10"},
+					map[string]any{"series": successSeries.prometheusSeries(), "values": "0+1x40"},
 				},
 				"alert_rule_test": []any{
+					map[string]any{
+						"eval_time":  "30m",
+						"alertname":  "HomeAssistantOperatorHomeAssistantAPIFailing",
+						"exp_alerts": []any{expectedAlert(failure.labels["controller"], summary, description)},
+					},
 					map[string]any{
 						"eval_time":  "40m",
 						"alertname":  "HomeAssistantOperatorHomeAssistantAPIFailing",

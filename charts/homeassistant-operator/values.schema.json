@@ -124,13 +124,7 @@
             "labels": { "type": "object" },
             "interval": { "type": "string" },
             "scrapeTimeout": { "type": "string" },
-            "authorization": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "credentialsFile": { "type": "string", "minLength": 1 }
-              }
-            },
+            "bearerTokenFile": { "type": "string", "minLength": 1 },
             "caSecretName": { "type": "string" },
             "caKey": { "type": "string", "minLength": 1 },
             "insecureSkipVerify": { "type": "boolean" }

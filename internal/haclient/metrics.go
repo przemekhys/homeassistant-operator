@@ -99,6 +99,33 @@ func classifyWebSocketResult(ctx context.Context, err error) (string, string) {
 		isTimeout(err) {
 		return resultFailure, statusClassTimeout
 	}
+	// Application-level WebSocket errors (rejected credentials, protocol
+	// responses) are failures but not transport failures. Classifying them as
+	// `network` would let a rejected token feed the API-failure alert.
+	var haErr *Error
+	if errors.As(err, &haErr) {
+		switch haErr.Type {
+		case ErrorTypeAuth, ErrorTypeLoginNoUser, ErrorTypeOnboardingDone,
+			ErrorTypeInvalidResponse, ErrorTypeOutcomeUnknown:
+			if haErr.Err != nil {
+				return resultFailure, statusClassNetwork
+			}
+			return resultFailure, statusClassOther
+		case ErrorTypeBanned:
+			if haErr.StatusCode > 0 {
+				return resultFailure, statusClassForCode(haErr.StatusCode)
+			}
+			return resultFailure, statusClass4xx
+		case ErrorTypeHTTP:
+			if haErr.StatusCode > 0 {
+				return resultFailure, statusClassForCode(haErr.StatusCode)
+			}
+			if haErr.Err != nil {
+				return resultFailure, statusClassNetwork
+			}
+			return resultFailure, statusClassOther
+		}
+	}
 	return resultFailure, statusClassNetwork
 }
 

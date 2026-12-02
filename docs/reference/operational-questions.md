@@ -266,7 +266,7 @@ dashboard table (the `kind` filter selects the resource type).
 | REC-1 | available | Shared method. `Ready=True` with reason `Installed` means the exact ref is installed and activated. `status.phase` carries the same information. | `Ready=False` with `Reconciling=True` is progress, not failure; `phase=Failed` is the failure. |
 | REC-2 | available | Shared method. Installation and materialization polling happen inside the call. | The measured value includes waiting for a pod rollout during integration materialization. |
 | API-1 | available | Shared method counts Home Assistant activation reloads and polls. | The repository download goes to GitHub, not Home Assistant, so it is not in this counter. |
-| API-2 | available | Shared method plus the condition reasons. A `network` class can be either GitHub or Home Assistant; the reason separates the stages. | The two networks are not distinguishable from the metric alone. |
+| API-2 | available | Shared method plus the condition reasons. A `network` class means a transport failure on a Home Assistant call; the condition reason distinguishes the stage. | GitHub download failures are not counted in this metric. |
 | API-3 | available | Shared method for Home Assistant calls. | The GitHub download is not timed by this histogram. |
 | DEG-1 | available | `Degraded=True` exactly when `status.phase=Failed`, and the 10-minute degradation alert fires. `Reconciling=True` distinguishes progress. | Degraded is a phase mirror, so read `reason` for the cause. |
 | READY-1 | partial | Shared method. `status.installingSince` marks when installation started; `installedVersion` confirms which ref succeeded. | `installingSince` is not the CR-change time, and it is reset on a new attempt. |
@@ -432,7 +432,7 @@ appeared. Therefore:
 | Situation | What you can conclude |
 |-----------|-----------------------|
 | Initial creation, no further edits, `Ready=True`, `observedGeneration == generation` | Elapsed time is `Ready.lastTransitionTime − metadata.creationTimestamp`. This is the only complete measurement available from the operator alone. |
-| A later edit, `Ready=True`, `observedGeneration == generation` | You have the end. The start must come from a record outside the operator (for example the Git commit that produced the change, or a Kubernetes audit entry). |
+| A later edit, `Ready=True`, `observedGeneration == generation` | The operator records neither when this generation appeared nor a new `Ready` transition if `Ready` stayed `True`, so `Ready.lastTransitionTime` may predate the edit. Use an external record for both the start and end of the interval (for example the Git commit that produced the change and a timestamped audit or deployment record); the condition alone is not a complete measurement. |
 | `Ready=True` but `observedGeneration < metadata.generation` | The condition describes an older generation. There is **no** completed measurement, even though the status looks green. |
 | The generation was replaced by another change before `Ready=True` | No completed measurement for the superseded generation; a later `Ready=True` does not belong to it. |
 | The object was deleted, or never became ready | No completed measurement. `Ready=False` or a missing object is not a slow success. |
@@ -539,10 +539,10 @@ histogram_quantile(0.95,
 )
 
 # Home Assistant instances the operator reports as not ready
-max by (namespace, name) (homeassistant_operator_homeassistant_ready) == 0
+min by (namespace, name) (homeassistant_operator_homeassistant_ready) == 0
 
 # Managed resources per kind, including zero for a synced empty fleet
-sum by (kind) (homeassistant_operator_managed_resources)
+max by (kind) (homeassistant_operator_managed_resources)
 ```
 
 ### Logs

@@ -209,10 +209,10 @@ histogram_quantile(0.95,
 )
 
 # Home Assistant instances the operator reports as not ready
-max by (namespace, name) (homeassistant_operator_homeassistant_ready) == 0
+min by (namespace, name) (homeassistant_operator_homeassistant_ready) == 0
 
 # Managed resources per kind
-sum by (kind) (homeassistant_operator_managed_resources)
+max by (kind) (homeassistant_operator_managed_resources)
 
 # A snapshot that cannot be trusted
 min(homeassistant_operator_resource_observer_synced) == 0

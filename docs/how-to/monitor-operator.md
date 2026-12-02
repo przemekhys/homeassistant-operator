@@ -13,23 +13,26 @@ Set `metrics.enabled=true`. The defaults serve HTTPS on port `8443`, render a
 `ClusterIP` Service and require authentication:
 
 ```sh
-VERSION=1.4.0
+CHART=./charts/homeassistant-operator
 NAMESPACE=homeassistant-operator-system
 helm upgrade --install homeassistant-operator \
-  oci://ghcr.io/przemekhys/charts/homeassistant-operator \
-  --version "$VERSION" \
+  "$CHART" \
   --namespace "$NAMESPACE" \
   --set metrics.enabled=true \
   --set metrics.secure=true
 ```
+
+The metrics values and flags in this guide are part of the current chart in this
+repository. Until they are in a published chart release, the examples install
+the local chart. After the release, replace `$CHART` with
+`oci://ghcr.io/przemekhys/charts/homeassistant-operator` and pass `--version`.
 
 For a production certificate, provide an existing Secret with `tls.crt` and
 `tls.key`:
 
 ```sh
 helm upgrade --install homeassistant-operator \
-  oci://ghcr.io/przemekhys/charts/homeassistant-operator \
-  --version "$VERSION" \
+  "$CHART" \
   --namespace "$NAMESPACE" \
   --set metrics.enabled=true \
   --set metrics.tls.secretName=operator-metrics-tls
@@ -43,8 +46,7 @@ A plaintext endpoint is for a trusted local network only:
 
 ```sh
 helm upgrade --install homeassistant-operator \
-  oci://ghcr.io/przemekhys/charts/homeassistant-operator \
-  --version "$VERSION" \
+  "$CHART" \
   --namespace "$NAMESPACE" \
   --set metrics.enabled=true \
   --set metrics.secure=false
@@ -76,11 +78,20 @@ token, so use the ServiceAccount token and skip verification only for this
 development check:
 
 ```sh
-TOKEN=$(kubectl create token homeassistant-operator -n "$NAMESPACE")
+kubectl create serviceaccount metrics-scraper -n "$NAMESPACE"
+kubectl create clusterrolebinding metrics-scraper-read \
+  --clusterrole=homeassistant-operator-metrics-reader \
+  --serviceaccount="$NAMESPACE:metrics-scraper"
+TOKEN=$(kubectl create token metrics-scraper -n "$NAMESPACE")
 curl --insecure \
   -H "Authorization: Bearer $TOKEN" \
   https://127.0.0.1:8443/metrics
 ```
+
+The reader role is named after the release; adjust
+`homeassistant-operator-metrics-reader` if you installed under a different
+release name. Create the binding before requesting the token so the first
+request is authorized. Skip the `create` commands if the objects already exist.
 
 An empty or unchanged output is not proof that the endpoint is healthy; check
 the HTTP status and the `homeassistant_operator_resource_observer_synced` series.
@@ -137,17 +148,28 @@ the base installation does not require Prometheus Operator CRDs.
 
 ```sh
 helm upgrade --install homeassistant-operator \
-  oci://ghcr.io/przemekhys/charts/homeassistant-operator \
-  --version "$VERSION" \
+  "$CHART" \
   --namespace "$NAMESPACE" \
   --set metrics.enabled=true \
   --set metrics.serviceMonitor.enabled=true \
+  --set metrics.tls.secretName=operator-metrics-tls \
   --set metrics.serviceMonitor.caSecretName=operator-metrics-ca \
   --set-string metrics.serviceMonitor.labels.release=kube-prometheus-stack
 ```
 
-The endpoint uses `authorization.credentialsFile` (the ServiceAccount token path
-by default) instead of the deprecated `bearerTokenFile`. When
+Both Secrets must exist in the release namespace: `operator-metrics-tls` with
+`tls.crt` and `tls.key`, and `operator-metrics-ca` with the CA that signed that
+certificate under the configured `metrics.serviceMonitor.caKey` (default
+`ca.crt`). Do not point `caSecretName` at an unrelated CA, or the scrape fails
+verification. Alternatively, set `metrics.certManager.enabled=true` and leave
+`metrics.tls.secretName` empty; cert-manager issues the serving certificate and
+`caSecretName` must select the CA that signed it.
+
+The endpoint uses the supported file-based `bearerTokenFile` field, pointing at
+the mounted ServiceAccount token by default. Prometheus Operator's
+`ServiceMonitor` endpoint uses `SafeAuthorization`, which does not accept
+`credentialsFile`; if the token is stored in a Secret, use
+`authorization.credentials` with a Secret selector instead. When
 `metrics.serviceMonitor.caSecretName` is set, the rendered `tlsConfig.ca.secret`
 selects that Secret and key (`metrics.serviceMonitor.caKey`, default `ca.crt`).
 Keep `metrics.serviceMonitor.insecureSkipVerify=false` in production.

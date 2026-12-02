@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Optional Helm metrics listener/Service/ServiceMonitor (`metrics.*`), secure
     by default (HTTPS + TokenReview/SubjectAccessReview), with TLS Secret or
     cert-manager support and a `metrics: enabled` NetworkPolicy. The
-    `ServiceMonitor` uses `authorization.credentialsFile`, an optional CA Secret
+    `ServiceMonitor` uses the supported file-based `bearerTokenFile`, an optional CA Secret
     and `insecureSkipVerify=false` by default.
   - Portable Prometheus alert rules (reconcile errors, Home Assistant API
     failures, not-ready instance, reload failures) and a Grafana dashboard in

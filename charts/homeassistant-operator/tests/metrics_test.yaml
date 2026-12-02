@@ -218,7 +218,7 @@ tests:
           path: spec.endpoints[0].port
           value: https
       - equal:
-          path: spec.endpoints[0].authorization.credentialsFile
+          path: spec.endpoints[0].bearerTokenFile
           value: /var/run/secrets/kubernetes.io/serviceaccount/token
       - equal:
           path: spec.endpoints[0].honorLabels
@@ -250,8 +250,9 @@ tests:
       - equal:
           path: spec.endpoints[0].tlsConfig.insecureSkipVerify
           value: false
-      - notExists:
+      - equal:
           path: spec.endpoints[0].bearerTokenFile
+          value: /var/run/secrets/kubernetes.io/serviceaccount/token
 
   - it: renders plaintext ServiceMonitor without auth or TLS when metrics are insecure
     set:
@@ -265,6 +266,8 @@ tests:
           value: http
       - notExists:
           path: spec.endpoints[0].authorization
+      - notExists:
+          path: spec.endpoints[0].bearerTokenFile
       - notExists:
           path: spec.endpoints[0].tlsConfig
 

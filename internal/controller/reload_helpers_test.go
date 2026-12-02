@@ -300,7 +300,7 @@ var _ = Describe("PerformReloadWithRetry", func() {
 func TestObserveReloadUsesClosedLabelValues(t *testing.T) {
 	beforeSuccess := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultSuccess))
 	beforeFailed := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultFailed))
-	beforeSkipped := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultSkipped))
+	beforeSkipped := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentOther, reloadResultSkipped))
 
 	observeReload(reloadComponentCoreConfig, reloadResultSuccess, 10*time.Millisecond, 1)
 	observeReload(reloadComponentCoreConfig, reloadResultFailed, 20*time.Millisecond, 3)

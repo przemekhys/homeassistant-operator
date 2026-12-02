@@ -207,12 +207,12 @@ func TestControllerContextIsNormalized(t *testing.T) {
 
 func TestTimeoutClassification(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(1 * time.Second)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
 
-	client := NewClient(server.URL).WithTimeout(10 * time.Millisecond)
+	client := NewClient(server.URL).WithTimeout(100 * time.Millisecond)
 	ctx := WithController(context.Background(), "homeassistant")
 	before := countFor(t, "homeassistant", resultFailure, statusClassTimeout)
 	if err := client.CheckHealth(ctx); err == nil {
@@ -284,4 +284,32 @@ func TestClosedValueDomains(t *testing.T) {
 	check("operation", operationValues, 16)
 	check("result", resultValues, 3)
 	check("status class", statusClassValues, 7)
+}
+
+func TestClassifyWebSocketResult(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantResult string
+		wantClass  string
+	}{
+		{"success", nil, resultSuccess, statusClassOther},
+		{"canceled", context.Canceled, resultCanceled, statusClassOther},
+		{"timeout", context.DeadlineExceeded, resultFailure, statusClassTimeout},
+		{"rejected token", &Error{Type: ErrorTypeAuth, Message: "auth failed"}, resultFailure, statusClassOther},
+		{"auth transport", &Error{Type: ErrorTypeAuth, Message: "failed to send", Err: errors.New("write failed")}, resultFailure, statusClassNetwork},
+		{"banned", &Error{Type: ErrorTypeBanned, StatusCode: http.StatusForbidden}, resultFailure, statusClass4xx},
+		{"unexpected message", &Error{Type: ErrorTypeHTTP, Message: "unexpected message type"}, resultFailure, statusClassOther},
+		{"dial error", &Error{Type: ErrorTypeHTTP, Message: "failed to connect", Err: errors.New("dial failed")}, resultFailure, statusClassNetwork},
+		{"generic error", errors.New("boom"), resultFailure, statusClassNetwork},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gotResult, gotClass := classifyWebSocketResult(context.Background(), test.err)
+			if gotResult != test.wantResult || gotClass != test.wantClass {
+				t.Fatalf("classifyWebSocketResult() = (%q, %q), want (%q, %q)",
+					gotResult, gotClass, test.wantResult, test.wantClass)
+			}
+		})
+	}
 }

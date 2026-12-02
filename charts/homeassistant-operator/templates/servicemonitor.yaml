@@ -26,8 +26,11 @@ spec:
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout }}
       {{- if .Values.metrics.secure }}
-      authorization:
-        credentialsFile: {{ .Values.metrics.serviceMonitor.authorization.credentialsFile }}
+      # ServiceMonitor uses SafeAuthorization, which does not expose
+      # credentialsFile. The mounted ServiceAccount token is the supported
+      # file-based mechanism; use authorization.credentials with a Secret
+      # selector instead if the token lives in a Secret.
+      bearerTokenFile: {{ .Values.metrics.serviceMonitor.bearerTokenFile }}
       # Trust the certificate explicitly. The default controller-runtime
       # certificate is self-signed; either set caSecretName to the issuing CA or
       # opt into insecureSkipVerify for development.

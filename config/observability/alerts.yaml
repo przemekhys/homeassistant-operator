@@ -136,18 +136,22 @@ groups:
             (
               sum by (controller) (
                 rate(homeassistant_operator_ha_api_requests_total{
+                  operation!="auth",
                   result="failure",status_class=~"5xx|network|timeout"
                 }[5m])
               )
               /
               sum by (controller) (
-                rate(homeassistant_operator_ha_api_requests_total[5m])
+                rate(homeassistant_operator_ha_api_requests_total{
+                  operation!="auth"
+                }[5m])
               )
             ) > 0.5
             and on (controller)
             (
               sum by (controller) (
                 rate(homeassistant_operator_ha_api_requests_total{
+                  operation!="auth",
                   result="failure",status_class=~"5xx|network|timeout"
                 }[5m])
               )
@@ -159,10 +163,12 @@ groups:
           annotations:
             summary: "{{ $labels.controller }} is failing to call Home Assistant"
             description: >-
-              More than half of Home Assistant API calls for this controller failed
-              with 5xx, network or timeout for 10 minutes. 4xx authentication and
-              validation responses are deliberately excluded; inspect the API series
-              by operation and status_class.
+              More than half of Home Assistant API and command calls for this
+              controller failed with 5xx, network or timeout for 10 minutes.
+              Authentication-handshake samples are excluded so a successful
+              handshake cannot mask a failed command. 4xx authentication and
+              validation responses are deliberately excluded; inspect the API
+              series by operation and status_class.
 
         - alert: HomeAssistantOperatorHomeAssistantNotReady
           expr: |
