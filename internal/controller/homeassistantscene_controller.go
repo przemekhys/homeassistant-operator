@@ -74,6 +74,13 @@ func (r *HomeAssistantSceneReconciler) haClientFor(ha *hav1.HomeAssistant) *hacl
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantScene, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantSceneReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, log := reconcileLogger(ctx, "HomeAssistantScene", "HomeAssistantScene", req)
 
 	// Fetch the HomeAssistantScene instance

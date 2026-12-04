@@ -227,8 +227,86 @@ tests:
           path: spec.endpoints[0].tlsConfig.serverName
           value: RELEASE-NAME-homeassistant-operator-metrics-service.NAMESPACE.svc
       - equal:
+          path: spec.endpoints[0].tlsConfig.insecureSkipVerify
+          value: false
+      - equal:
           path: metadata.labels.release
           value: kube-prometheus-stack
+
+  - it: covers the serving certificate with an explicit CA Secret
+    set:
+      metrics.enabled: true
+      metrics.serviceMonitor.enabled: true
+      metrics.serviceMonitor.caSecretName: metrics-ca
+      metrics.serviceMonitor.caKey: root.crt
+    template: servicemonitor.yaml
+    asserts:
+      - equal:
+          path: spec.endpoints[0].tlsConfig.ca.secret.name
+          value: metrics-ca
+      - equal:
+          path: spec.endpoints[0].tlsConfig.ca.secret.key
+          value: root.crt
+      - equal:
+          path: spec.endpoints[0].tlsConfig.insecureSkipVerify
+          value: false
+      - equal:
+          path: spec.endpoints[0].bearerTokenFile
+          value: /var/run/secrets/kubernetes.io/serviceaccount/token
+
+  - it: renders plaintext ServiceMonitor without auth or TLS when metrics are insecure
+    set:
+      metrics.enabled: true
+      metrics.secure: false
+      metrics.serviceMonitor.enabled: true
+    template: servicemonitor.yaml
+    asserts:
+      - equal:
+          path: spec.endpoints[0].scheme
+          value: http
+      - notExists:
+          path: spec.endpoints[0].authorization
+      - notExists:
+          path: spec.endpoints[0].bearerTokenFile
+      - notExists:
+          path: spec.endpoints[0].tlsConfig
+
+  - it: passes user Service annotations through without prometheus.io defaults
+    set:
+      metrics.enabled: true
+      metrics.service.enabled: true
+      metrics.service.annotations:
+        example.com/scrape: "true"
+    template: metrics-service.yaml
+    asserts:
+      - equal:
+          path: metadata.annotations["example.com/scrape"]
+          value: "true"
+      - notExists:
+          path: metadata.annotations["prometheus.io/scrape"]
+      - notExists:
+          path: metadata.annotations["prometheus.io/port"]
+      - notExists:
+          path: metadata.annotations["prometheus.io/path"]
+
+  - it: omits the ServiceMonitor when the metrics Service is disabled
+    set:
+      metrics.enabled: true
+      metrics.service.enabled: false
+      metrics.serviceMonitor.enabled: true
+    template: servicemonitor.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: omits the ServiceMonitor and CRDs when metrics are disabled
+    set:
+      metrics.enabled: false
+      metrics.serviceMonitor.enabled: true
+    template: servicemonitor.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
 
   - it: omits the ServiceMonitor by default
     set:

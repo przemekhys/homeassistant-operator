@@ -19,6 +19,7 @@ import (
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	"github.com/przemekhys/homeassistant-operator/internal/haclient"
 	migrationpkg "github.com/przemekhys/homeassistant-operator/internal/migration"
 )
 
@@ -52,8 +53,19 @@ type HomeAssistantMigrationReconciler struct {
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;delete
 
-//nolint:gocyclo // Validation and lifecycle branches are intentionally fail-closed.
 func (r *HomeAssistantMigrationReconciler) Reconcile(
+	ctx context.Context,
+	req ctrl.Request,
+) (ctrl.Result, error) {
+	start := time.Now()
+	ctx = haclient.WithController(ctx, controllerNameHomeAssistantMigration)
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantMigration, start, result, err)
+	return result, err
+}
+
+//nolint:gocyclo // Validation and lifecycle branches are intentionally fail-closed.
+func (r *HomeAssistantMigrationReconciler) reconcile(
 	ctx context.Context,
 	req ctrl.Request,
 ) (ctrl.Result, error) {

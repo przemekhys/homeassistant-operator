@@ -58,6 +58,13 @@ type HomeAssistantLabelReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
 
 func (r *HomeAssistantLabelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantLabel, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantLabelReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, _ = reconcileLogger(ctx, "HomeAssistantLabel", "HomeAssistantLabel", req)
 
 	label := &hav1.HomeAssistantLabel{}

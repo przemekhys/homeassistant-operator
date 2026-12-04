@@ -59,6 +59,13 @@ type HomeAssistantAreaReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
 
 func (r *HomeAssistantAreaReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantArea, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantAreaReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, _ = reconcileLogger(ctx, "HomeAssistantArea", "HomeAssistantArea", req)
 
 	area := &hav1.HomeAssistantArea{}

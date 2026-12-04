@@ -65,6 +65,8 @@ type conditionValue struct {
 // replaced atomically so a scrape never observes a partially refreshed set.
 type resourceConditionsSnapshot struct {
 	resources map[resourceKey][]conditionValue
+	counts    map[string]int
+	readiness map[resourceKey]bool
 	synced    bool
 }
 
@@ -74,6 +76,8 @@ type resourceConditionsSnapshot struct {
 type resourceConditionObserver struct {
 	descCondition *prometheus.Desc
 	descSynced    *prometheus.Desc
+	descReady     *prometheus.Desc
+	descManaged   *prometheus.Desc
 
 	mu       sync.RWMutex
 	reader   client.Reader
@@ -94,7 +98,23 @@ func newResourceConditionObserver() *resourceConditionObserver {
 			nil,
 			nil,
 		),
-		snapshot: resourceConditionsSnapshot{resources: map[resourceKey][]conditionValue{}},
+		descReady: prometheus.NewDesc(
+			homeAssistantReadyMetricName,
+			"Projection of the HomeAssistant Ready condition for the current generation (1 ready, 0 not ready; no series when unknown).",
+			[]string{metricLabelNamespace, metricLabelName},
+			nil,
+		),
+		descManaged: prometheus.NewDesc(
+			managedResourcesMetricName,
+			"Number of managed custom resources observed per kind in the last complete snapshot.",
+			[]string{metricLabelKind},
+			nil,
+		),
+		snapshot: resourceConditionsSnapshot{
+			resources: map[resourceKey][]conditionValue{},
+			counts:    map[string]int{},
+			readiness: map[resourceKey]bool{},
+		},
 	}
 }
 
@@ -102,6 +122,8 @@ func newResourceConditionObserver() *resourceConditionObserver {
 func (o *resourceConditionObserver) Describe(ch chan<- *prometheus.Desc) {
 	ch <- o.descCondition
 	ch <- o.descSynced
+	ch <- o.descReady
+	ch <- o.descManaged
 }
 
 // Collect implements prometheus.Collector from the last complete snapshot only.
@@ -130,7 +152,22 @@ func (o *resourceConditionObserver) Collect(ch chan<- prometheus.Metric) {
 	synced := 0.0
 	if snapshot.synced {
 		synced = 1
+		for key, ready := range snapshot.readiness {
+			value := 0.0
+			if ready {
+				value = 1
+			}
+			ch <- prometheus.MustNewConstMetric(
+				o.descReady, prometheus.GaugeValue, value, key.namespace, key.name,
+			)
+		}
+		for _, kind := range managedResourceKinds {
+			ch <- prometheus.MustNewConstMetric(
+				o.descManaged, prometheus.GaugeValue, float64(snapshot.counts[kind]), kind,
+			)
+		}
 	}
+
 	ch <- prometheus.MustNewConstMetric(o.descSynced, prometheus.GaugeValue, synced)
 }
 
@@ -168,37 +205,80 @@ func (o *resourceConditionObserver) refresh(ctx context.Context) error {
 	reader := o.reader
 	o.mu.RUnlock()
 	if reader == nil {
-		o.publish(resourceConditionsSnapshot{resources: map[resourceKey][]conditionValue{}})
+		o.publish(emptyResourceConditionsSnapshot())
 		return nil
 	}
 
-	resources := map[resourceKey][]conditionValue{}
+	snapshot := emptyResourceConditionsSnapshot()
+	resources := snapshot.resources
+	counts := snapshot.counts
+	readiness := snapshot.readiness
 
 	list := func(kind string, objectList client.ObjectList, extract func() []conditionedResource) error {
 		if err := reader.List(ctx, objectList); err != nil {
 			return err
 		}
-		for _, resource := range extract() {
+		items := extract()
+		counts[kind] = len(items)
+		for _, resource := range items {
 			resources[resourceKey{kind: kind, namespace: resource.namespace, name: resource.name}] =
 				conditionValues(resource.conditions, resource.generation)
+			if kind == "HomeAssistant" {
+				if ready, known := homeAssistantReadiness(resource); known {
+					readiness[resourceKey{kind: kind, namespace: resource.namespace, name: resource.name}] = ready
+				}
+			}
 		}
 		return nil
 	}
 
 	for _, source := range managedConditionSources() {
 		if err := list(source.kind, source.list, source.extract); err != nil {
-			o.publish(resourceConditionsSnapshot{resources: map[resourceKey][]conditionValue{}})
+			o.publish(emptyResourceConditionsSnapshot())
 			return err
 		}
 	}
 
-	o.publish(resourceConditionsSnapshot{resources: resources, synced: true})
+	snapshot.synced = true
+	o.publish(snapshot)
 	return nil
+}
+
+func emptyResourceConditionsSnapshot() resourceConditionsSnapshot {
+	return resourceConditionsSnapshot{
+		resources: map[resourceKey][]conditionValue{},
+		counts:    map[string]int{},
+		readiness: map[resourceKey]bool{},
+	}
+}
+
+// homeAssistantReadiness projects the stored Ready condition for the current
+// generation. A missing, Unknown or stale condition is not published at all;
+// absence means unknown, never healthy.
+func homeAssistantReadiness(resource conditionedResource) (bool, bool) {
+	ready := findCondition(resource.conditions, conditionTypeReady)
+	if ready == nil || ready.ObservedGeneration < resource.generation {
+		return false, false
+	}
+	switch ready.Status {
+	case metav1.ConditionTrue:
+		return true, true
+	case metav1.ConditionFalse:
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func (o *resourceConditionObserver) publish(snapshot resourceConditionsSnapshot) {
 	if snapshot.resources == nil {
 		snapshot.resources = map[resourceKey][]conditionValue{}
+	}
+	if snapshot.counts == nil {
+		snapshot.counts = map[string]int{}
+	}
+	if snapshot.readiness == nil {
+		snapshot.readiness = map[resourceKey]bool{}
 	}
 	o.mu.Lock()
 	o.snapshot = snapshot

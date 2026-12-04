@@ -97,6 +97,14 @@ jobs:
       - name: Check that every shell snippet can be pasted into a shell
         run: ./hack/verify-docs-shell.sh
 
+      # The operational questions reference names every registered controller,
+      # its metric label and the metrics the operator exposes. The test reads
+      # the registrations in cmd/main.go and the metric names in
+      # internal/controller, so a controller change cannot leave the published
+      # reference silently stale. It needs no cluster and no envtest binaries.
+      - name: Check the operational questions reference against the code
+        run: go test ./internal/controller/ -run 'TestOperationalMap|TestConditionObserverCoversEveryRegisteredController' -count=1
+
   deploy:
     needs: verify
     if: github.event_name != 'pull_request'

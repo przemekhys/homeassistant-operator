@@ -61,3 +61,9 @@ jobs:
         run: |
           go mod tidy
           make test
+
+      - name: Verify Prometheus alert rules
+        run: make verify-prometheus-rules
+
+      - name: Run observability integration test
+        run: make test-observability-integration

@@ -5,10 +5,18 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
 )
 
@@ -288,3 +296,68 @@ var _ = Describe("PerformReloadWithRetry", func() {
 		})
 	})
 })
+
+func TestObserveReloadUsesClosedLabelValues(t *testing.T) {
+	beforeSuccess := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultSuccess))
+	beforeFailed := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultFailed))
+	beforeSkipped := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentOther, reloadResultSkipped))
+
+	observeReload(reloadComponentCoreConfig, reloadResultSuccess, 10*time.Millisecond, 1)
+	observeReload(reloadComponentCoreConfig, reloadResultFailed, 20*time.Millisecond, 3)
+	observeReload("unknown-component", reloadResultSkipped, 0, 1)
+
+	if got := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultSuccess)); got != beforeSuccess+1 {
+		t.Fatalf("success counter = %v, want %v", got, beforeSuccess+1)
+	}
+	if got := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultFailed)); got != beforeFailed+1 {
+		t.Fatalf("failed counter = %v, want %v", got, beforeFailed+1)
+	}
+	if got := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentOther, reloadResultSkipped)); got != beforeSkipped+1 {
+		t.Fatalf("unknown component must map to %q, got %v, want %v", reloadComponentOther, got, beforeSkipped+1)
+	}
+}
+
+func TestRestartStrategyDoesNotEmitReloadSample(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := hav1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	config := &hav1.HomeAssistantConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "default"},
+		Spec: hav1.HomeAssistantConfigurationSpec{
+			HomeAssistantRef: hav1.HomeAssistantReference{Name: "ha"},
+			Configuration:    "homeassistant:\n",
+			ReloadStrategy:   hav1.ConfigurationReloadStrategyRestart,
+		},
+	}
+	config.Status.ConfigHash = "old-hash"
+	ha := &hav1.HomeAssistant{ObjectMeta: metav1.ObjectMeta{Name: "ha", Namespace: "default"}}
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "ha" + generatedConfigmapSuffix,
+			Namespace:   "default",
+			Annotations: map[string]string{configHashAnnotationKey: "old-hash"},
+		},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(config, ha, configMap).Build()
+	reconciler := &HomeAssistantConfigurationReconciler{Client: kube, Scheme: scheme}
+
+	before := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultSuccess)) +
+		testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultFailed))
+
+	if err := reconciler.performConfigReload(
+		context.Background(), config, ha, "new-hash", "old configuration", "new configuration",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	after := testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultSuccess)) +
+		testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultFailed))
+	if after != before {
+		t.Fatalf("restart must not emit a reload sample: %v -> %v", before, after)
+	}
+}

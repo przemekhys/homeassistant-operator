@@ -100,3 +100,103 @@ groups:
               It points at a slow dependency or a missing prerequisite. Inspect
               status.conditions and the referenced Home Assistant before
               escalating.
+
+  - name: homeassistant-operator.domain
+    rules:
+        - alert: HomeAssistantOperatorReconcileErrors
+          expr: |
+            (
+              sum by (controller) (
+                rate(homeassistant_operator_reconcile_total{result="error"}[10m])
+              )
+              /
+              sum by (controller) (
+                rate(homeassistant_operator_reconcile_total[10m])
+              )
+            ) > 0.2
+            and on (controller)
+            (
+              sum by (controller) (
+                rate(homeassistant_operator_reconcile_total{result="error"}[10m])
+              )
+            ) > 0
+          for: 10m
+          labels:
+            severity: warning
+            category: reconcile-errors
+          annotations:
+            summary: "{{ $labels.controller }} reconcile error rate is high"
+            description: >-
+              More than 20% of reconciles for this controller ended in error for
+              10 minutes. Check controller logs and status.conditions; a requeue is
+              not an error.
+
+        - alert: HomeAssistantOperatorHomeAssistantAPIFailing
+          expr: |
+            (
+              sum by (controller) (
+                rate(homeassistant_operator_ha_api_requests_total{
+                  operation!="auth",
+                  result="failure",status_class=~"5xx|network|timeout"
+                }[5m])
+              )
+              /
+              sum by (controller) (
+                rate(homeassistant_operator_ha_api_requests_total{
+                  operation!="auth"
+                }[5m])
+              )
+            ) > 0.5
+            and on (controller)
+            (
+              sum by (controller) (
+                rate(homeassistant_operator_ha_api_requests_total{
+                  operation!="auth",
+                  result="failure",status_class=~"5xx|network|timeout"
+                }[5m])
+              )
+            ) > 0
+          for: 10m
+          labels:
+            severity: warning
+            category: ha-api-failing
+          annotations:
+            summary: "{{ $labels.controller }} is failing to call Home Assistant"
+            description: >-
+              More than half of Home Assistant API and command calls for this
+              controller failed with 5xx, network or timeout for 10 minutes.
+              Authentication-handshake samples are excluded so a successful
+              handshake cannot mask a failed command. 4xx authentication and
+              validation responses are deliberately excluded; inspect the API
+              series by operation and status_class.
+
+        - alert: HomeAssistantOperatorHomeAssistantNotReady
+          expr: |
+            min by (namespace, name) (
+              homeassistant_operator_homeassistant_ready
+            ) == 0
+          for: 10m
+          labels:
+            severity: warning
+            category: ha-not-ready
+          annotations:
+            summary: "HomeAssistant {{ $labels.namespace }}/{{ $labels.name }} is not ready"
+            description: >-
+              The operator has reported the Home Assistant instance as not ready for
+              10 minutes. This is a projection of the Ready condition, not a live probe.
+              Check the HomeAssistant status.conditions and pod state.
+
+        - alert: HomeAssistantOperatorReloadFailing
+          expr: |
+            sum by (component) (
+              rate(homeassistant_reload_total{result="failed"}[10m])
+            ) > 0
+          for: 10m
+          labels:
+            severity: warning
+            category: reload-failing
+          annotations:
+            summary: "HomeAssistant {{ $labels.component }} reload is failing"
+            description: >-
+              A Home Assistant reload has been failing for 10 minutes. A restart
+              strategy is not a reload and is reported through conditions instead.

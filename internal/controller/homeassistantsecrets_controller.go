@@ -71,6 +71,13 @@ type HomeAssistantSecretsReconciler struct {
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantSecrets, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantSecretsReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, log := reconcileLogger(ctx, "HomeAssistantSecrets", "HomeAssistantSecrets", req)
 
 	// Fetch the HomeAssistantSecrets instance

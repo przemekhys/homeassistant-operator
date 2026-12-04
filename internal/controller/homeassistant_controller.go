@@ -182,9 +182,15 @@ type HomeAssistantReconciler struct {
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
-//
-//nolint:gocyclo // Validation and lifecycle branches are intentionally fail-closed.
 func (r *HomeAssistantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistant, start, result, err)
+	return result, err
+}
+
+//nolint:gocyclo // Validation and lifecycle branches are intentionally fail-closed.
+func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, log := reconcileLogger(ctx, "HomeAssistant", "HomeAssistant", req)
 
 	// Fetch the HomeAssistant instance

@@ -23,11 +23,31 @@ import (
 )
 
 var (
+	// reconcileTotal counts completed reconciles by controller and result.
+	// result label: "success", "error", "requeue", "requeue_after"
+	reconcileTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: reconcileTotalMetricName,
+			Help: "Total number of completed reconciles by controller and result.",
+		},
+		[]string{"controller", "result"},
+	)
+
+	// reconcileDuration measures the whole Reconcile pass.
+	reconcileDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    reconcileDurationMetricName,
+			Help:    "Duration of the whole reconcile pass in seconds.",
+			Buckets: prometheus.DefBuckets,
+		},
+		[]string{"controller"},
+	)
+
 	// reloadTotal counts hot-reload operations by component and result.
 	// result label: "success", "failed", "skipped"
 	reloadTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "homeassistant_reload_total",
+			Name: reloadTotalMetricName,
 			Help: "Total number of Home Assistant component reload operations.",
 		},
 		[]string{"component", "result"},
@@ -36,7 +56,7 @@ var (
 	// reloadDuration measures how long each reload operation takes.
 	reloadDuration = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "homeassistant_reload_duration_seconds",
+			Name:    reloadDurationMetricName,
 			Help:    "Duration of Home Assistant component reload operations in seconds.",
 			Buckets: []float64{0.5, 1, 2, 5, 10, 15, 30},
 		},
@@ -46,7 +66,7 @@ var (
 	// reloadRetriesTotal counts extra retry attempts (attempts - 1) per component.
 	reloadRetriesTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "homeassistant_reload_retries_total",
+			Name: reloadRetriesMetricName,
 			Help: "Total number of retry attempts during Home Assistant component reload operations.",
 		},
 		[]string{"component"},
@@ -66,6 +86,7 @@ func SetupResourceConditionMetrics(mgr ctrl.Manager) error {
 
 func init() {
 	metrics.Registry.MustRegister(
+		reconcileTotal, reconcileDuration,
 		reloadTotal, reloadDuration, reloadRetriesTotal, resourceConditions,
 	)
 }
