@@ -54,15 +54,7 @@ func PerformReloadWithRetry(
 
 	// Metrics defer runs SECOND (declared first = LIFO), after Duration is set below.
 	defer func() {
-		resultLabel := result.Method
-		if resultLabel == reloadMethodHotReload {
-			resultLabel = "success"
-		}
-		reloadTotal.WithLabelValues(config.ComponentName, resultLabel).Inc()
-		reloadDuration.WithLabelValues(config.ComponentName).Observe(result.Duration.Seconds())
-		if result.Attempts > 1 {
-			reloadRetriesTotal.WithLabelValues(config.ComponentName).Add(float64(result.Attempts - 1))
-		}
+		observeReload(config.ComponentName, reloadResultValue(result.Method), result.Duration, result.Attempts)
 	}()
 
 	// Duration defer runs FIRST (declared last = LIFO).
@@ -170,6 +162,18 @@ func PerformReloadWithRetry(
 	result.Error = fmt.Errorf("hot-reload failed after %d attempts: %w", config.MaxRetries, lastErr)
 	result.Method = reloadMethodFailed
 	return result
+}
+
+// observeReload records one real reload observation. component and result are
+// normalized to the closed label domains; callers outside this file pass an
+// already-normalized result so a typo cannot create a new series.
+func observeReload(component, result string, duration time.Duration, attempts int) {
+	component = reloadComponentValue(component)
+	reloadTotal.WithLabelValues(component, result).Inc()
+	reloadDuration.WithLabelValues(component).Observe(duration.Seconds())
+	if attempts > 1 {
+		reloadRetriesTotal.WithLabelValues(component).Add(float64(attempts - 1))
+	}
 }
 
 // getStatusCode extracts HTTP status code from haclient.Error

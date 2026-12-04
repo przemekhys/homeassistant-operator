@@ -35,6 +35,12 @@ resources:
 
 # Uncomment the patches line if you enable Metrics
 patches:
+# [WEBHOOK] Mount the webhook serving certificate into the manager.
+# This strategic merge patch replaces the container's args list, so it MUST run
+# before the metrics JSON patch that prepends --metrics-bind-address below.
+- path: manager_webhook_patch.yaml
+  target:
+    kind: Deployment
 # [METRICS] The following patch will enable the metrics endpoint using HTTPS and the port :8443.
 # More info: https://book.kubebuilder.io/reference/metrics
 - path: manager_metrics_patch.yaml
@@ -48,10 +54,7 @@ patches:
 #  target:
 #    kind: Deployment
 
-# [WEBHOOK] Mount the webhook serving certificate into the manager.
-- path: manager_webhook_patch.yaml
-  target:
-    kind: Deployment
+# [WEBHOOK] Migration isolation admission registration.
 - path: migration-isolation-patch.yaml
   target:
     group: admissionregistration.k8s.io

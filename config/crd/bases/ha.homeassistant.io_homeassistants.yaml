@@ -4463,6 +4463,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               lastSelfUnban:
                 description: LastSelfUnban is the timestamp of the most recent ban-recovery
                   pod restart.

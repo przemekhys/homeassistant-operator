@@ -71,6 +71,13 @@ type HomeAssistantSecretsReconciler struct {
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantSecrets, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantSecretsReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, log := reconcileLogger(ctx, "HomeAssistantSecrets", "HomeAssistantSecrets", req)
 
 	// Fetch the HomeAssistantSecrets instance
@@ -103,6 +110,8 @@ func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl
 				Message:            fmt.Sprintf("HomeAssistant %s not found", haRef.Name),
 				ObservedGeneration: haSecrets.Generation,
 			})
+			setReconcilingTransition(&haSecrets.Status.Conditions, true,
+				fmt.Sprintf("HomeAssistant %s not found", haRef.Name), haSecrets.Generation)
 			if err := r.Status().Update(ctx, haSecrets); err != nil {
 				log.Error(err, "Failed to update status")
 			}
@@ -125,6 +134,8 @@ func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl
 			Message:            fmt.Sprintf("Failed to collect secrets: %v", err),
 			ObservedGeneration: haSecrets.Generation,
 		})
+		setReconcilingTransition(&haSecrets.Status.Conditions, false,
+			fmt.Sprintf("Failed to collect secrets: %v", err), haSecrets.Generation)
 		if statusErr := r.Status().Update(ctx, haSecrets); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -149,6 +160,8 @@ func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl
 			Message:            fmt.Sprintf("Failed to create/update generated secret: %v", err),
 			ObservedGeneration: haSecrets.Generation,
 		})
+		setReconcilingTransition(&haSecrets.Status.Conditions, false,
+			fmt.Sprintf("Failed to create/update generated secret: %v", err), haSecrets.Generation)
 		if statusErr := r.Status().Update(ctx, haSecrets); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -176,6 +189,8 @@ func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl
 		Message:            "Secrets successfully generated",
 		ObservedGeneration: haSecrets.Generation,
 	})
+	setReconcilingTransition(&haSecrets.Status.Conditions, false,
+		"Secrets successfully generated", haSecrets.Generation)
 
 	if err := r.Status().Update(ctx, haSecrets); err != nil {
 		log.Error(err, "Failed to update HomeAssistantSecrets status")

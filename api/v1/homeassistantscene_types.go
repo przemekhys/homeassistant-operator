@@ -87,6 +87,8 @@ type HomeAssistantSceneSpec struct {
 type HomeAssistantSceneStatus struct {
 	// Conditions represent the latest available observations of the HomeAssistantScene state
 	// +optional
+	// +listType=map
+	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
 	// SceneHash is the SHA256 hash of the current scene configuration

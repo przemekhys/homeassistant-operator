@@ -10,6 +10,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Resource condition state and metrics:** every managed CR now reports a
+  consistent `Ready` condition plus `Reconciling`/`Degraded` where the lifecycle
+  distinguishes them, with a stable reason, message and the generation actually
+  evaluated. `HomeAssistantMigration` gains a phase-derived `Ready`.
+  - New gauges `homeassistant_operator_resource_condition{kind,namespace,name,condition,status}`
+    (one-hot `true`/`false`/`unknown`, three series per condition) and
+    `homeassistant_operator_resource_observer_synced`, derived from the manager
+    cache — no API reads per scrape, no log parsing and no CRD-specific
+    `kube-state-metrics` configuration.
+  - New domain metrics: reconcile count/duration, Home Assistant API/WebSocket
+    rate and latency, reload results, per-instance readiness and managed-resource
+    counts per kind. Labels stay bounded (`controller`, `operation`, `result`,
+    `status_class`, `component`, `kind`) and never carry URLs, UIDs, error text
+    or replicas.
+  - Reload metrics are now emitted by the real core-configuration hot-reload
+    path; a restart fallback produces no reload sample.
+  - Optional Helm metrics listener/Service/ServiceMonitor (`metrics.*`), secure
+    by default (HTTPS + TokenReview/SubjectAccessReview), with TLS Secret or
+    cert-manager support and a `metrics: enabled` NetworkPolicy. The
+    `ServiceMonitor` uses the supported file-based `bearerTokenFile`, an optional CA Secret
+    and `insecureSkipVerify=false` by default.
+  - Portable Prometheus alert rules (reconcile errors, Home Assistant API
+    failures, not-ready instance, reload failures) and a Grafana dashboard in
+    `config/observability/`, plus new `metrics`, `monitor-operator` and expanded
+    conditions/operational-question references.
+  - `make verify-prometheus-rules` runs `promtool` locally or in the pinned
+    `prom/prometheus` container; `make test-observability-integration` forces a
+    Home Assistant failure and verifies the log, metric series and exactly one
+    alert plus recovery.
+  - CRD `status.conditions` are now rendered as `x-kubernetes-list-type: map`
+    keyed by `type` for every managed kind.
+
 - **Native Home Assistant backups:** scheduled and one-shot backups, status
   observations, and retention of encryption keys in a Kubernetes Secret.
 

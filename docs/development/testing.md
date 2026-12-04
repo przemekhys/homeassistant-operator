@@ -190,6 +190,29 @@ Eventually(func(g Gomega) {
 
 ---
 
+## Observability gates
+
+Two gates cover the metric and alert contract without a cluster:
+
+```sh
+make verify-prometheus-rules      # promtool check rules + promtool test rules
+make test-observability-integration
+```
+
+`verify-prometheus-rules` uses a local `promtool` when present, otherwise the
+pinned `prom/prometheus` container (`PROMETHEUS_VERSION`, `PROMTOOL_IMAGE`). It
+validates `config/observability/alerts.yaml` and runs the scenarios in
+`config/observability/alerts_test.yaml`, including fire, no-fire, recovery and
+two-replica deduplication.
+
+`test-observability-integration` runs the `observability_integration` build-tag
+test in `test/observability/`. It drives a reconciler against a fake Home
+Assistant that returns `500`, captures the structured log, reads the observed
+labels from the Prometheus registry and runs `promtool` on a generated rules
+test with those labels. It asserts exactly one alert for the failure and none
+after recovery. The test is excluded from `make test`; the CI test job runs both
+gates with Docker available.
+
 ## E2E Tests
 
 **Location**: `test/e2e/*_test.go` (8 files, 27 specs total)

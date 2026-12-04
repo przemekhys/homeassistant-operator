@@ -86,16 +86,17 @@ func observeImportedDefinition(
 			ObservedGeneration: obj.GetGeneration(),
 		},
 	)
-	if meta.SetStatusCondition(
+	if setReadyTransition(
 		conditions,
-		metav1.Condition{
-			Type:               conditionTypeReady,
-			Status:             metav1.ConditionFalse,
-			Reason:             result.Reason,
-			Message:            "Imported resource is read-only; normal synchronization is disabled",
-			ObservedGeneration: obj.GetGeneration(),
-		},
+		metav1.ConditionFalse,
+		result.Reason,
+		"Imported resource is read-only; normal synchronization is disabled",
+		obj.GetGeneration(),
 	) {
+		changed = true
+	}
+	if setReconcilingTransition(conditions, false,
+		"Imported resource is read-only; normal synchronization is disabled", obj.GetGeneration()) {
 		changed = true
 	}
 	if changed {

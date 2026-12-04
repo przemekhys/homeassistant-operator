@@ -3,6 +3,12 @@ kind: ClusterRole
 metadata:
   name: metrics-reader
 rules:
+# Grants read access to the /metrics non-resource URL only. Prometheus (or any
+# scraper) must be bound to this ClusterRole for a secured endpoint; the
+# operator's own ServiceAccount does not need it. With TLS and authentication
+# enabled, the scraper also needs a token/Secret as configured by the
+# ServiceMonitor (bearerTokenFile) and the metrics-auth RBAC
+# (metrics_auth_role.yaml) is bound to the operator, not to the scraper.
 - nonResourceURLs:
   - "/metrics"
   verbs:

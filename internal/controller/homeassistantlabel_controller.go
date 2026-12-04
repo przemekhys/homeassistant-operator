@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -59,6 +58,13 @@ type HomeAssistantLabelReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
 
 func (r *HomeAssistantLabelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantLabel, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantLabelReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, _ = reconcileLogger(ctx, "HomeAssistantLabel", "HomeAssistantLabel", req)
 
 	label := &hav1.HomeAssistantLabel{}
@@ -220,7 +226,7 @@ func (r *HomeAssistantLabelReconciler) haClientFor(ha *hav1.HomeAssistant) *hacl
 	return newHAClientForHA(ha, r.NewHAClient)
 }
 
-// setCondition updates the Ready condition and status
+// setCondition updates the Ready/Reconciling conditions and status.
 func (r *HomeAssistantLabelReconciler) setCondition(
 	ctx context.Context,
 	label *hav1.HomeAssistantLabel,
@@ -228,21 +234,22 @@ func (r *HomeAssistantLabelReconciler) setCondition(
 	reason, message string,
 	requeueAfter time.Duration,
 ) (ctrl.Result, error) {
-	meta.SetStatusCondition(&label.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeReady,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: label.Generation,
-	})
-	label.Status.ObservedGeneration = label.Generation
+	evaluatedGeneration := label.Generation
+	label.Status.ObservedGeneration = evaluatedGeneration
 	if status == metav1.ConditionFalse {
 		label.Status.LastError = message
 	} else {
 		label.Status.LastError = ""
 	}
+	setReadyTransition(&label.Status.Conditions, status, reason, message, evaluatedGeneration)
+	reconciling := status != metav1.ConditionTrue && isWaitingReason(reason)
+	setReconcilingTransition(&label.Status.Conditions, reconciling, message, evaluatedGeneration)
+	desired := label.Status.DeepCopy()
 
-	if err := r.Status().Update(ctx, label); err != nil {
+	if err := updateStatusWithConflictRetry(ctx, r.Client, label, evaluatedGeneration, func() bool {
+		label.Status = *desired
+		return true
+	}); err != nil {
 		return ctrl.Result{}, err
 	}
 	if requeueAfter > 0 {

@@ -125,6 +125,13 @@ type HomeAssistantCommunityRepositoryReconciler struct {
 func (r *HomeAssistantCommunityRepositoryReconciler) Reconcile(
 	ctx context.Context, req ctrl.Request,
 ) (ctrl.Result, error) {
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantCommunityRepository, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantCommunityRepositoryReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ctx, _ = reconcileLogger(ctx, "HomeAssistantCommunityRepository", "HomeAssistantCommunityRepository", req)
 
 	repo := &hav1.HomeAssistantCommunityRepository{}
@@ -801,43 +808,57 @@ func (r *HomeAssistantCommunityRepositoryReconciler) setPhase(
 	requeueAfter time.Duration,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
-	previousStatus := repo.DeepCopy().Status
-
-	repo.Status.Phase = phase
-	repo.Status.ObservedGeneration = repo.Generation
-
-	if phase == hav1.CommunityRepositoryPhaseInstalling {
-		if repo.Status.InstallingSince == nil {
-			now := metav1.Now()
-			repo.Status.InstallingSince = &now
-		}
-	} else {
-		repo.Status.InstallingSince = nil
-	}
+	evaluatedGeneration := repo.Generation
 
 	if phase == hav1.CommunityRepositoryPhaseFailed {
-		repo.Status.LastError = message
 		r.emitEvent(repo, corev1.EventTypeWarning, eventRepositoryInstallFailed, message)
-	} else {
-		repo.Status.LastError = ""
 	}
 
-	condStatus := metav1.ConditionFalse
-	if phase == hav1.CommunityRepositoryPhaseInstalled {
-		condStatus = metav1.ConditionTrue
-	}
-	meta.SetStatusCondition(&repo.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeReady,
-		Status:             condStatus,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: repo.Generation,
-	})
+	apply := func() bool {
+		previousStatus := repo.DeepCopy().Status
+		repo.Status.Phase = phase
+		repo.Status.ObservedGeneration = evaluatedGeneration
 
-	if apiequality.Semantic.DeepEqual(previousStatus, repo.Status) {
-		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+		if phase == hav1.CommunityRepositoryPhaseInstalling {
+			if repo.Status.InstallingSince == nil {
+				now := metav1.Now()
+				repo.Status.InstallingSince = &now
+			}
+		} else {
+			repo.Status.InstallingSince = nil
+		}
+
+		if phase == hav1.CommunityRepositoryPhaseFailed {
+			repo.Status.LastError = message
+		} else {
+			repo.Status.LastError = ""
+		}
+
+		condStatus := metav1.ConditionFalse
+		if phase == hav1.CommunityRepositoryPhaseInstalled {
+			condStatus = metav1.ConditionTrue
+		}
+		setReadyTransition(&repo.Status.Conditions,
+			condStatus, reason, message, evaluatedGeneration)
+
+		reconciling := phase == hav1.CommunityRepositoryPhaseValidating ||
+			phase == hav1.CommunityRepositoryPhaseInstalling ||
+			phase == hav1.CommunityRepositoryPhasePending
+		setReconcilingTransition(&repo.Status.Conditions, reconciling, message, evaluatedGeneration)
+		degraded := phase == hav1.CommunityRepositoryPhaseFailed
+		setDegradedTransition(&repo.Status.Conditions, degraded, reason, message, evaluatedGeneration)
+
+		return !apiequality.Semantic.DeepEqual(previousStatus, repo.Status)
 	}
-	if err := r.Status().Update(ctx, repo); err != nil {
+
+	// Preserve status fields computed by the caller (installedVersion, etc.) by
+	// snapshotting the complete desired status before the cache re-read.
+	apply()
+	desired := repo.Status.DeepCopy()
+	if err := updateStatusWithConflictRetry(ctx, r.Client, repo, evaluatedGeneration, func() bool {
+		repo.Status = *desired
+		return true
+	}); err != nil {
 		log.Error(err, "Failed to update community repository status")
 		return ctrl.Result{}, err
 	}

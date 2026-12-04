@@ -120,12 +120,15 @@ nav:
     - Expose with TLS: how-to/expose-with-tls.md
     - Enforce Pod Security Standards: how-to/enforce-pod-security.md
     - Verify signed releases: how-to/verify-signed-releases.md
+    - Monitor the operator: how-to/monitor-operator.md
     - Troubleshoot a problem: how-to/troubleshoot.md
   - Reference:
     - Overview: reference/index.md
     - CRD API reference: reference/api.md
     - Status conditions: reference/conditions.md
     - Events: reference/events.md
+    - Metrics: reference/metrics.md
+    - Operational questions: reference/operational-questions.md
     - Helm chart values: reference/helm-values.md
     - Compatibility: reference/compatibility.md
     - FAQ: reference/faq.md

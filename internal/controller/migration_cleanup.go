@@ -282,6 +282,9 @@ func (r *HomeAssistantMigrationReconciler) handleMigrationCancellation(
 	}) {
 		changed = true
 	}
+	if applyMigrationConditions(&migration.Status.Conditions, migration.Generation, phase, reason, message) {
+		changed = true
+	}
 	if changed {
 		if err := r.Status().Update(ctx, migration); err != nil {
 			return ctrl.Result{}, err

@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/google/uuid"
+	"github.com/przemekhys/homeassistant-operator/internal/haclient"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -23,7 +24,7 @@ func reconcileLogger(
 ) (context.Context, logr.Logger) {
 	base := logf.FromContext(ctx)
 	if base.GetSink() == nil {
-		return logf.IntoContext(ctx, base), base
+		return logf.IntoContext(haclient.WithController(ctx, controller), base), base
 	}
 	correlationID := uuid.NewString()
 	homeAssistant := ""
@@ -43,7 +44,7 @@ func reconcileLogger(
 			"correlationID", correlationID,
 		},
 	})
-	return logf.IntoContext(ctx, log), log
+	return logf.IntoContext(haclient.WithController(ctx, controller), log), log
 }
 
 // withHomeAssistant enriches the reconcile context after a dependent resource

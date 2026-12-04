@@ -32,7 +32,10 @@ func NewMigrationOnboardingClient(endpoint string, roots *x509.CertPool, serverC
 		return nil
 	}}
 	return &Client{baseURL: u.String(), httpClient: &http.Client{
-		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tlsConfig, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second},
+		Transport: instrumentTransport(&http.Transport{
+			Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tlsConfig,
+			TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second,
+		}),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
