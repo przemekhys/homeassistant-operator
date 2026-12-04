@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
@@ -141,12 +140,6 @@ func (r *HomeAssistantReconciler) migrationRestoreStartAllowed(
 	if !migrationRestorePreparationEnabled(ha) {
 		return true, nil
 	}
-	// The credential-mount admission webhook is the identity boundary that
-	// NetworkPolicy labels cannot provide. A hand-run binary and a chart install
-	// with webhooks disabled must therefore keep restore targets stopped.
-	if os.Getenv("MIGRATION_ISOLATION_ADMISSION_ENABLED") != "true" {
-		return false, nil
-	}
 	reader := r.APIReader
 	if reader == nil {
 		reader = r.Client
@@ -185,21 +178,10 @@ func (r *HomeAssistantReconciler) migrationRestoreStartAllowed(
 		if !stopped {
 			continue
 		}
-		// Check proxy credential binding exists (isolation prepared)
-		if mig.Spec.ProxyCredentialBinding == nil {
-			continue
-		}
-		// Verify proxy bundle is still valid and bound.
-		bundle := &corev1.Secret{}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: mig.Namespace, Name: mig.Spec.ProxyCredentialBinding.Bundle.Name}, bundle); err != nil ||
-			string(bundle.UID) != mig.Spec.ProxyCredentialBinding.Bundle.UID ||
-			bundle.ResourceVersion != mig.Spec.ProxyCredentialBinding.BundleResourceVersion ||
-			bundle.Immutable == nil || !*bundle.Immutable {
-			continue
-		}
-		// The restore window only needs the target running with its proxy
-		// sidecar. The upload receipt is produced by a worker that itself needs
-		// the target to run, so requiring it here would deadlock.
+		// The homelab profile relies on the trusted-cluster boundary rather than
+		// mTLS/admission credential injection. The restore window still requires
+		// exact target binding, a bound restore approval, and verified source
+		// stop; it never changes routing or starts the source.
 		return true, nil
 	}
 	return false, nil

@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Native Home Assistant backups:** scheduled and one-shot backups, status
   observations, and retention of encryption keys in a Kubernetes Secret.
 
+- **Experimental trusted-homelab migration package:** the local
+  `ha-operator-migrate` package supports scan, import, preflight, explicit
+  stage approvals, status, verification, cancellation, and manual cutover
+  recording. Migration execution is default-off and requires an administrator
+  to enable it. It never stops the source, changes routing, or performs
+  automatic rollback. The workflow is not a published release or an
+  independently tested user migration; see
+  [the migration guide](docs/how-to/migrate-existing-instance.md).
+
 ## [v1.7.0] - 2026-10-30
 
 ### Added

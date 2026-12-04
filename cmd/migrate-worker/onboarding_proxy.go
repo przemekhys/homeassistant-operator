@@ -14,6 +14,27 @@ import (
 	"github.com/przemekhys/homeassistant-operator/internal/migration"
 )
 
+func runHomelabOnboardingProxy(ctx context.Context) error {
+	handler, err := migration.NewTrustedHomelabOnboardingProxy("http://127.0.0.1:8123")
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: ":8124", Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	result := make(chan error, 1)
+	go func() { result <- srv.ListenAndServe() }()
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	case err := <-result:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return fmt.Errorf("proxy listener unavailable")
+	}
+}
+
 // The fixed mount and loopback upstream avoid passing credentials in arguments
 // or permitting a configuration-controlled proxy to arbitrary destinations.
 func runOnboardingProxy(ctx context.Context) error {

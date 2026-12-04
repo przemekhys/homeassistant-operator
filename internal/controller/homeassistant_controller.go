@@ -584,7 +584,8 @@ func (r *HomeAssistantReconciler) reconcileStatefulSet(ctx context.Context, ha *
 		// Don't fail reconciliation - just log the error
 	}
 
-	if needsUpdate(sts, desired) {
+	replicasDiffer := migrationRestorePreparationEnabled(ha) && !reflect.DeepEqual(sts.Spec.Replicas, desired.Spec.Replicas)
+	if replicasDiffer || needsUpdate(sts, desired) {
 		log.Info("Updating StatefulSet", "StatefulSet.Name", sts.Name)
 
 		// Retry with exponential backoff to handle optimistic locking conflicts
@@ -797,23 +798,9 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 
 	pvcName := fmt.Sprintf("%s-data", ha.Name)
 	restorePreparation := migrationRestorePreparationEnabled(ha)
-	// If in restore preparation mode, check if verification+resume passed
-	// to determine if we should mount configuration and additional volumes
-	if restorePreparation {
-		reader := r.APIReader
-		if reader == nil {
-			reader = r.Client
-		}
-		passed, err := migrationVerificationAndResumePassed(ctx, reader, ha)
-		if err != nil {
-			// If we can't determine, assume still in restore preparation
-			// (safe default: don't mount configs)
-		} else if passed {
-			// Verification and resume passed, allow normal config mounts
-			// but keep opt-in enabled (user must explicitly disable)
-			restorePreparation = false
-		}
-	}
+	// Resume releases managed HA resources, not ownership of restored files.
+	// Keep the migration mounts and verification sidecar while the opt-in is
+	// enabled so a reconciler restart cannot overlay recovered configuration.
 
 	// Build volume mounts
 	volumeMounts := []corev1.VolumeMount{
@@ -1059,9 +1046,58 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 		}
 	}
 	if restorePreparation {
+		if os.Getenv("MIGRATION_EXECUTION_ENABLED") == "true" {
+			operation, request, lookupErr := r.verificationTarget(ctx, ha)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			if request != nil {
+				projection, projectionErr := r.ensureVerificationProjection(ctx, operation)
+				if projectionErr != nil {
+					return nil, projectionErr
+				}
+				image := os.Getenv("MIGRATION_WORKER_IMAGE")
+				if image == "" {
+					return nil, fmt.Errorf("migration verification image unavailable")
+				}
+				no, yes := false, true
+				uid := int64(65532)
+				volumes = append(volumes, corev1.Volume{Name: "migration-verification-token", VolumeSource: corev1.VolumeSource{
+					Secret: &corev1.SecretVolumeSource{SecretName: projection},
+				}})
+				containers = append(containers, corev1.Container{
+					Name: "migration-verification-proxy", Image: image, ImagePullPolicy: corev1.PullIfNotPresent,
+					Command: []string{"/migrate-worker"}, Args: []string{"--mode", "verification-proxy"},
+					Env: []corev1.EnvVar{
+						{Name: "MIGRATION_OPERATION_UID", Value: string(operation.UID)},
+						{Name: "MIGRATION_TARGET_UID", Value: request.Target.UID},
+						{Name: "MIGRATION_UPLOAD_ID", Value: request.UploadRequestID},
+						{Name: "MIGRATION_RESTORE_ID", Value: request.RequestID},
+						{Name: "MIGRATION_VERIFICATION_SET_DIGEST", Value: request.VerificationDigest},
+					},
+					Ports:           []corev1.ContainerPort{{Name: "verification", ContainerPort: 8125, Protocol: corev1.ProtocolTCP}},
+					VolumeMounts:    []corev1.VolumeMount{{Name: "migration-verification-token", MountPath: "/var/run/migration-verification", ReadOnly: true}},
+					SecurityContext: &corev1.SecurityContext{RunAsNonRoot: &yes, RunAsUser: &uid, AllowPrivilegeEscalation: &no, ReadOnlyRootFilesystem: &yes, Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
+				})
+			}
+		}
 		serverSecret, proxyErr := r.migrationProxyServerSecret(ctx, ha)
 		if proxyErr != nil {
 			return nil, proxyErr
+		}
+		if serverSecret == "" && os.Getenv("MIGRATION_EXECUTION_ENABLED") == "true" {
+			proxyImage := os.Getenv("MIGRATION_WORKER_IMAGE")
+			if proxyImage == "" {
+				return nil, fmt.Errorf("migration proxy image unavailable")
+			}
+			no, yes := false, true
+			uid := int64(65532)
+			containers = append(containers, corev1.Container{
+				Name: "migration-onboarding-proxy", Image: proxyImage, ImagePullPolicy: corev1.PullIfNotPresent,
+				Command: []string{"/migrate-worker"}, Args: []string{"--mode", "onboarding-proxy-homelab"},
+				Ports:           []corev1.ContainerPort{{Name: "onboarding", ContainerPort: 8124, Protocol: corev1.ProtocolTCP}},
+				SecurityContext: &corev1.SecurityContext{RunAsNonRoot: &yes, RunAsUser: &uid, AllowPrivilegeEscalation: &no, ReadOnlyRootFilesystem: &yes, Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
+			})
 		}
 		if serverSecret != "" {
 			proxyImage := os.Getenv("MIGRATION_WORKER_IMAGE")
@@ -1315,6 +1351,7 @@ func (r *HomeAssistantReconciler) buildService(ha *hav1.HomeAssistant) *corev1.S
 	}
 	if migrationRestorePreparationEnabled(ha) {
 		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "migration-onboarding", Port: 8124, TargetPort: intstr.FromInt(8124), Protocol: corev1.ProtocolTCP})
+		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "migration-verification", Port: 8125, TargetPort: intstr.FromInt(8125), Protocol: corev1.ProtocolTCP})
 	}
 
 	// Set NodePort if specified

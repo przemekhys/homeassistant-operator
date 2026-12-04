@@ -26,6 +26,9 @@ import (
 // BuildOnboardingWorkerRBAC constructs the namespaced permissions of an upload
 // or restore worker. It does not create anything or prove isolation. ConfigMap
 // create cannot be limited by resourceNames and must be constrained by admission.
+// It remains a qualification primitive for the isolated worker E2E; the
+// trusted-homelab profile uses one worker ServiceAccount configured by the
+// operator.
 func BuildOnboardingWorkerRBAC(scheme *runtime.Scheme, op *ha.HomeAssistantMigration, r ha.MigrationExecutionRequest, name string) (*corev1.ServiceAccount, *rbacv1.Role, *rbacv1.RoleBinding, error) {
 	if scheme == nil || op == nil || op.Namespace == "" || op.UID == "" || op.Spec.CancelRequested ||
 		!op.DeletionTimestamp.IsZero() || migrationprotocol.AbortRequested(op) ||
@@ -48,18 +51,12 @@ func BuildOnboardingWorkerRBAC(scheme *runtime.Scheme, op *ha.HomeAssistantMigra
 	}
 	meta := metav1.ObjectMeta{Name: name, Namespace: op.Namespace}
 	rules := []rbacv1.PolicyRule{
-		// The worker claims its own one-shot POST permit in the append-only
-		// spec.executionDispatches list before it may send anything, so it needs
-		// update on exactly this migration; CRD transition rules keep that
-		// permission append-only and cannot rewrite history or approvals.
 		{APIGroups: []string{ha.GroupVersion.Group}, Resources: []string{"homeassistantmigrations"}, ResourceNames: []string{op.Name}, Verbs: []string{"get", "update"}},
 		{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, ResourceNames: []string{op.Spec.ArchiveStorage.PVCName}, Verbs: []string{"get"}},
 		{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: append([]string{r.ArchiveRef.Name}, receipts...), Verbs: []string{"get"}},
 		{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: receipts[:1], Verbs: []string{"update"}},
 		{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create"}},
 	}
-	// Only restore may read a credential, and only the pinned recovery key.
-	// An empty resourceNames list would grant every Secret, so it is omitted.
 	if r.Stage == "restore" && r.RecoveryKey != nil {
 		rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{r.RecoveryKey.Name}, Verbs: []string{"get"}})
 	}

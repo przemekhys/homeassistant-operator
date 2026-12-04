@@ -42,6 +42,17 @@ The composed `secrets.yaml` lands in a Kubernetes `Secret` named
 source Secrets or the `HomeAssistantSecrets` resource, never the generated one.
 See [manage secrets](../how-to/manage-secrets.md).
 
+## Migration resources
+
+A `HomeAssistantMigration` owns only the resources created for its operation:
+its archive descriptor and PVC, worker Jobs and receipts, and minimal
+migration-specific credential projections. The migration controller never adopts an existing target data PVC; it also never adopts a source workload, arbitrary Job, or user-managed Secret. This prevents a migration cleanup from deleting data it did not create.
+
+Cancellation stops owned local worker Jobs first. It does not delete the archive or target PVC, undo an accepted Home Assistant request, restart the source, or alter traffic routing. Deleting the migration after local cleanup allows Kubernetes garbage collection of its owned resources; preserve the operation and archive while investigating `Unknown`.
+
+After restore, recovered target data is not a configuration input for the
+ordinary controller. A `migrationRestore` target does not create or apply a synthetic configuration that would overwrite recovered files. Resume and manual cutover are deliberate, separate user approvals; neither transfers ownership of the source workload or routing resources to the operator.
+
 ## What this costs you
 
 The honest trade-off: you cannot make a quick fix in the cluster and have it

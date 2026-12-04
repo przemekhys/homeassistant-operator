@@ -12,6 +12,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+func stoppedSourceFixture(namespace string) *appsv1.Deployment {
+	zero := int32(0)
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: namespace, UID: "source-uid", Generation: 1},
+		Spec:       appsv1.DeploymentSpec{Replicas: &zero, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "source"}}},
+		Status:     appsv1.DeploymentStatus{ObservedGeneration: 1},
+	}
+}
+
 func TestSourceStopEvidence(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = appsv1.AddToScheme(scheme)
@@ -53,6 +62,7 @@ func TestSourceStopEvidence(t *testing.T) {
 		{"running replicas", func(w *appsv1.Deployment, _ *hav1alpha1.HomeAssistantMigration) { w.Spec.Replicas = &one }, nil, false},
 		{"stale status", func(w *appsv1.Deployment, _ *hav1alpha1.HomeAssistantMigration) { w.Status.ObservedGeneration = 1 }, nil, false},
 		{"recreated source", func(w *appsv1.Deployment, _ *hav1alpha1.HomeAssistantMigration) { w.UID = "other" }, nil, false},
+		{"missing source reference", func(_ *appsv1.Deployment, m *hav1alpha1.HomeAssistantMigration) { m.Spec.SourceWorkload = nil }, nil, false},
 		{"wrong approval", func(_ *appsv1.Deployment, m *hav1alpha1.HomeAssistantMigration) {
 			m.Spec.Approvals[0].SourceUID = "other"
 		}, nil, false},

@@ -56,13 +56,17 @@ func newOnboardingStageFixtureWith(t *testing.T, bind bool) *onboardingStageFixt
 	obs := migrationRequestObservation{ArchiveRef: &ha.MigrationObjectReference{Name: "descriptor", UID: "descriptor-uid"}, ArchiveDigest: "sha256:" + strings.Repeat("c", 64), ArchivePVCUID: "pvc-uid"}
 	op.Spec.Archive = &ha.MigrationArchive{BackupID: "backup", AgentID: "backup.local", Digest: obs.ArchiveDigest}
 	op.Spec.RestoreScopeDigest = "sha256:" + strings.Repeat("d", 64)
+	op.Spec.SourceWorkload = &ha.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"}
+	if err := kube.Create(ctx, stoppedSourceFixture(op.Namespace)); err != nil {
+		t.Fatal(err)
+	}
 	vd, err := migrationprotocol.VerificationDigest(op.Spec.Verification)
 	if err != nil {
 		t.Fatal(err)
 	}
 	op.Spec.Approvals = append(op.Spec.Approvals,
 		ha.MigrationApproval{ID: "restore", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, ScopeDigest: op.Spec.RestoreScopeDigest, ArchiveDigest: obs.ArchiveDigest, VerificationDigest: vd},
-		ha.MigrationApproval{ID: "source-stop", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID})
+		ha.MigrationApproval{ID: "source-stop", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, SourceUID: "source-uid"})
 	if err := kube.Update(ctx, op); err != nil {
 		t.Fatal(err)
 	}
@@ -164,8 +168,6 @@ func TestOnboardingWorkerRBACIsMinimal(t *testing.T) {
 						t.Fatalf("%s may read secrets beyond the pinned recovery key: %#v", request.Stage, rule)
 					}
 				}
-				// The only write allowed is the worker's own append-only POST
-				// permit on exactly this operation; nothing may delete history.
 				if resource == "homeassistantmigrations" && (len(rule.ResourceNames) != 1 || rule.ResourceNames[0] != x.op.Name ||
 					len(rule.Verbs) != 2 || rule.Verbs[0] != "get" || rule.Verbs[1] != "update") {
 					t.Fatalf("%s migration permission is not limited to its permit: %#v", request.Stage, rule)
@@ -416,7 +418,7 @@ func TestReconcilerPreparesIsolationThenStartsOnlyWhenTargetIsReady(t *testing.T
 		t.Fatal(err)
 	}
 	objects := make([]client.Object, 0, 4+len(secrets.Items)+len(configMaps.Items))
-	objects = append(objects, x.op.DeepCopy(), x.target, sts, pvc)
+	objects = append(objects, x.op.DeepCopy(), x.target, sts, pvc, stoppedSourceFixture(x.op.Namespace))
 	for i := range secrets.Items {
 		objects = append(objects, &secrets.Items[i])
 	}
@@ -425,6 +427,14 @@ func TestReconcilerPreparesIsolationThenStartsOnlyWhenTargetIsReady(t *testing.T
 	}
 	kube := fakeWithStatus(x.kube.Scheme(), objects...)
 	x.kube = kube
+	currentForStatus := &ha.HomeAssistantMigration{}
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(x.op), currentForStatus); err != nil {
+		t.Fatal(err)
+	}
+	setExecutionPreflightReady(currentForStatus)
+	if err := kube.Status().Update(ctx, currentForStatus); err != nil {
+		t.Fatal(err)
+	}
 	q := newOnboardingQualification(x)
 	q.kube = autoUIDClient{kube}
 	observer := verifiedBackupObserver{migrationBackupQualification: q, backup: migrationStageObservation{
@@ -432,7 +442,16 @@ func TestReconcilerPreparesIsolationThenStartsOnlyWhenTargetIsReady(t *testing.T
 		Phase: "Verified", Verified: true, JobID: "job", ArchiveDigest: x.upload.ArchiveDigest, ArchiveRef: x.upload.ArchiveRef, ArchivePVCUID: x.upload.ArchivePVCUID,
 		ScopeDigest: backup.ScopeDigest, VerificationDigest: backup.VerificationDigest,
 	}}
-	reconciler := &HomeAssistantMigrationReconciler{Client: autoUIDClient{kube}, APIReader: kube, Scheme: kube.Scheme(), stageObserver: observer}
+	reconciler := &HomeAssistantMigrationReconciler{
+		Client: kube, APIReader: kube, Scheme: kube.Scheme(), stageObserver: observer,
+		isolationReadinessObserver: staticIsolationReadinessObserver{readiness: MigrationIsolationReadiness{
+			Profile: migrationIsolationProfile, ProbeBoundUID: string(x.op.UID), AdmissionReady: true, NetworkEnforced: true, WorkerRBACReady: true,
+		}},
+		executionSafetyObserver: staticExecutionSafetyObserver{evidence: MigrationExecutionSafetyEvidence{
+			Isolation:            MigrationIsolationReadiness{Profile: migrationIsolationProfile, AdmissionReady: true, NetworkEnforced: true, WorkerRBACReady: true},
+			AdmissionCertificate: true, CredentialsPinned: true, PoliciesExclusive: true, WorkerEffectiveRBAC: true, IndividualControllers: true,
+		}},
+	}
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(x.op)}
 	reload := func() *ha.HomeAssistantMigration {
 		current := &ha.HomeAssistantMigration{}
@@ -450,8 +469,16 @@ func TestReconcilerPreparesIsolationThenStartsOnlyWhenTargetIsReady(t *testing.T
 		return false
 	}
 
-	// 1: policy and credentials are created and bound; nothing is started.
+	// Publish the verified archive binding before preparing onboarding isolation.
 	result, err := reconciler.Reconcile(ctx, request)
+	if err != nil || result.RequeueAfter != time.Second {
+		t.Fatalf("restore binding publication = %v %v", result, err)
+	}
+	if current := reload(); current.Spec.Archive == nil || hasUploadAttempt(current) {
+		t.Fatalf("archive=%v attempts=%v", current.Spec.Archive, current.Spec.ExecutionAttempts)
+	}
+	// Policy and credentials are created and bound; nothing is started.
+	result, err = reconciler.Reconcile(ctx, request)
 	if err != nil || result.RequeueAfter != time.Second {
 		t.Fatalf("isolation preparation = %v %v", result, err)
 	}
@@ -488,7 +515,13 @@ func TestReconcilerPreparesIsolationThenStartsOnlyWhenTargetIsReady(t *testing.T
 		t.Fatal(err)
 	}
 	if result, err = reconciler.Reconcile(ctx, request); err != nil || result.RequeueAfter != time.Second {
-		t.Fatalf("start = %v %v", result, err)
+		t.Fatalf("start = %v %v status=%#v", result, err, reload().Status)
+	}
+	// Clearing the previous blocked preflight is persisted before worker start.
+	if !hasUploadAttempt(reload()) {
+		if result, err = reconciler.Reconcile(ctx, request); err != nil || result.RequeueAfter != time.Second {
+			t.Fatalf("start after preflight refresh = %v %v status=%#v", result, err, reload().Status)
+		}
 	}
 	if current = reload(); !hasUploadAttempt(current) {
 		t.Fatal("attempt marker was not persisted before the worker")
@@ -502,4 +535,15 @@ func TestReconcilerPreparesIsolationThenStartsOnlyWhenTargetIsReady(t *testing.T
 	if err := kube.List(ctx, jobs); err != nil || len(jobs.Items) != 1 {
 		t.Fatalf("a second reconcile started another worker: %d %v", len(jobs.Items), err)
 	}
+}
+
+func setExecutionPreflightReady(op *ha.HomeAssistantMigration) {
+	op.Status.Execution = &ha.MigrationExecutionStatus{Preflight: &ha.MigrationPreflightStatus{
+		Ready: true,
+		Checks: []ha.MigrationPreflightCheck{
+			{ID: "execution-safety", Result: "Pass"},
+			{ID: "isolation", Result: "Pass"},
+			{ID: "isolation-probe", Result: "Pass"},
+		},
+	}}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	migrationpkg "github.com/przemekhys/homeassistant-operator/internal/migration"
+	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 )
 
 const migrationOperationFinalizer = "ha.homeassistant.io/migration-operation-finalizer"
@@ -42,7 +44,217 @@ type HomeAssistantMigrationReconciler struct {
 	APIReader client.Reader
 	// stageObserver is deliberately unset in production until execution,
 	// isolation, and cancellation can be enforced together.
-	stageObserver migrationStageObserver
+	stageObserver              migrationStageObserver
+	isolationReadinessObserver MigrationIsolationReadinessObserver
+	executionSafetyObserver    MigrationExecutionSafetyObserver
+	preparationObserver        MigrationPreparationObserver
+}
+
+// MigrationPreparationObserver creates only Kubernetes preparation/probe
+// resources. It must never accept requests or start workers.
+type MigrationPreparationObserver interface {
+	PrepareMigration(context.Context, *hav1alpha1.HomeAssistantMigration) (bool, error)
+}
+
+// MigrationIsolationReadinessObserver provides a current, migration-bound
+// proof of the admission, CNI and worker-RBAC boundaries. Returning no proof
+// is intentionally handled as Unknown.
+type MigrationIsolationReadinessObserver interface {
+	MigrationIsolationReadiness(context.Context, *hav1alpha1.HomeAssistantMigration) (MigrationIsolationReadiness, error)
+}
+
+type MigrationExecutionSafetyObserver interface {
+	MigrationExecutionSafety(context.Context, *hav1alpha1.HomeAssistantMigration) (MigrationExecutionSafetyEvidence, error)
+}
+
+func publishMigrationExecutionStatus(
+	migration *hav1alpha1.HomeAssistantMigration,
+	phase, reason string,
+) bool {
+	if migration == nil {
+		return false
+	}
+	next := "inspect-status"
+	switch phase {
+	case "AwaitingBackupApproval":
+		next = "approve-backup"
+	case "BackupReady":
+		next = "stop-source-and-approve-restore"
+	case "AwaitingSourceStop":
+		next = "stop-source"
+	case "AwaitingResumeApproval":
+		next = "approve-resume"
+	case "AwaitingManualCutover":
+		next = "confirm-manual-cutover"
+	case "Unknown":
+		next = "resolve-or-abort"
+	case "Blocked":
+		next = "repair-preflight"
+	}
+	previous := migration.Status.Execution
+	current := &hav1alpha1.MigrationExecutionStatus{
+		ObservedGeneration: migration.Generation,
+		NextActions: []hav1alpha1.MigrationNextAction{{
+			ID: next, Reason: reason,
+		}},
+	}
+	if previous != nil {
+		current.Preflight = previous.Preflight
+		current.Verification = previous.Verification
+	}
+	if reflect.DeepEqual(previous, current) {
+		return false
+	}
+	migration.Status.Execution = current
+	return true
+}
+
+func publishMigrationPreflight(
+	migration *hav1alpha1.HomeAssistantMigration,
+	phase, reason string,
+) bool {
+	if migration == nil {
+		return false
+	}
+	result := "Pass"
+	ready := true
+	if phase == "Blocked" || phase == "Unknown" || phase == "AwaitingSourceStop" {
+		result, ready = "Fail", false
+	}
+	if reason == "ExecutionStarterUnavailable" || reason == "OnboardingIsolationUnavailable" ||
+		reason == "OnboardingIsolationPreparationUnavailable" || reason == "ExecutionObserverUnavailable" {
+		result, ready = "Unknown", false
+	}
+	current := &hav1alpha1.MigrationPreflightStatus{
+		Ready: ready,
+		Checks: []hav1alpha1.MigrationPreflightCheck{{
+			ID: "execution-readiness", Result: result, Reason: reason,
+		}},
+	}
+	if migration.Status.Execution == nil {
+		migration.Status.Execution = &hav1alpha1.MigrationExecutionStatus{}
+	}
+	if reflect.DeepEqual(migration.Status.Execution.Preflight, current) {
+		return false
+	}
+	migration.Status.Execution.Preflight = current
+	return true
+}
+
+func publishMigrationReadOnlyPreflight(ctx context.Context, migration *hav1alpha1.HomeAssistantMigration, reader client.Reader) bool {
+	if migration == nil || reader == nil {
+		return false
+	}
+	checks := migrationpkg.ObservePreflight(ctx, reader, migration)
+	ready := len(checks) > 0
+	for _, check := range checks {
+		if check.Result != "Pass" {
+			ready = false
+			break
+		}
+	}
+	current := &hav1alpha1.MigrationPreflightStatus{Ready: ready, Checks: checks}
+	if migration.Status.Execution == nil {
+		migration.Status.Execution = &hav1alpha1.MigrationExecutionStatus{}
+	}
+	if reflect.DeepEqual(migration.Status.Execution.Preflight, current) {
+		return false
+	}
+	migration.Status.Execution.Preflight = current
+	return true
+}
+
+func publishMigrationIsolationPreflight(
+	ctx context.Context,
+	migration *hav1alpha1.HomeAssistantMigration,
+	observer MigrationIsolationReadinessObserver,
+) bool {
+	if migration == nil || observer == nil {
+		// The trusted-homelab profile does not require CNI probes, an admission
+		// guard or per-stage RBAC. Without an explicitly configured observer this
+		// optional check must not downgrade the required readiness result.
+		return false
+	}
+	readiness, err := observer.MigrationIsolationReadiness(ctx, migration)
+	if err != nil {
+		readiness = MigrationIsolationReadiness{Profile: ""}
+	}
+	check, err := evaluateMigrationIsolation(migration, readiness)
+	if err != nil {
+		check = hav1alpha1.MigrationPreflightCheck{
+			ID: "isolation", Result: "Unknown", Reason: "IsolationProbeUnavailable",
+			Remediation: "run a current isolation probe bound to this migration",
+		}
+	}
+	if migration.Status.Execution == nil {
+		migration.Status.Execution = &hav1alpha1.MigrationExecutionStatus{}
+	}
+	previous := migration.Status.Execution.Preflight
+	if previous == nil {
+		migration.Status.Execution.Preflight = &hav1alpha1.MigrationPreflightStatus{
+			Ready: false, Checks: []hav1alpha1.MigrationPreflightCheck{check},
+		}
+		return true
+	}
+	checks := append([]hav1alpha1.MigrationPreflightCheck(nil), previous.Checks...)
+	replaced := false
+	for i := range checks {
+		if checks[i].ID == check.ID {
+			checks[i], replaced = check, true
+			break
+		}
+	}
+	if !replaced {
+		checks = append(checks, check)
+	}
+	ready := previous.Ready && check.Result == "Pass"
+	current := &hav1alpha1.MigrationPreflightStatus{Ready: ready, Checks: checks}
+	if reflect.DeepEqual(previous, current) {
+		return false
+	}
+	migration.Status.Execution.Preflight = current
+	return true
+}
+
+func publishMigrationSafetyPreflight(ctx context.Context, migration *hav1alpha1.HomeAssistantMigration, observer MigrationExecutionSafetyObserver) bool {
+	if migration == nil || observer == nil {
+		// Optional hardening is skipped unless an observer is explicitly wired.
+		return false
+	}
+	evidence := MigrationExecutionSafetyEvidence{}
+	if observed, err := observer.MigrationExecutionSafety(ctx, migration); err == nil {
+		evidence = observed
+	}
+	code, err := EvaluateMigrationExecutionSafety(evidence)
+	check := hav1alpha1.MigrationPreflightCheck{ID: "execution-safety", Result: "Pass"}
+	if err != nil {
+		check.Result, check.Reason = "Unknown", code
+		check.Remediation = "restore direct-read migration execution safety evidence"
+	}
+	if migration.Status.Execution == nil {
+		migration.Status.Execution = &hav1alpha1.MigrationExecutionStatus{}
+	}
+	previous := migration.Status.Execution.Preflight
+	if previous == nil {
+		previous = &hav1alpha1.MigrationPreflightStatus{}
+	}
+	checks := append([]hav1alpha1.MigrationPreflightCheck(nil), previous.Checks...)
+	found := false
+	for i := range checks {
+		if checks[i].ID == check.ID {
+			checks[i], found = check, true
+			break
+		}
+	}
+	if !found {
+		checks = append(checks, check)
+	}
+	current := &hav1alpha1.MigrationPreflightStatus{Ready: previous.Ready && check.Result == "Pass", Checks: checks}
+	if reflect.DeepEqual(migration.Status.Execution.Preflight, current) {
+		return false
+	}
+	migration.Status.Execution.Preflight = current
+	return true
 }
 
 // +kubebuilder:rbac:groups=ha.homeassistant.io,resources=homeassistantmigrations,verbs=get;list;watch;update;patch
@@ -94,6 +306,18 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 		}
 		changed := migration.Status.Phase != phase
 		migration.Status.Phase = phase
+		if publishMigrationPreflight(migration, phase, reason) {
+			changed = true
+		}
+		if publishMigrationIsolationPreflight(ctx, migration, r.isolationReadinessObserver) {
+			changed = true
+		}
+		if publishMigrationSafetyPreflight(ctx, migration, r.executionSafetyObserver) {
+			changed = true
+		}
+		if publishMigrationExecutionStatus(migration, phase, reason) {
+			changed = true
+		}
 		if meta.SetStatusCondition(&migration.Status.Conditions, metav1.Condition{Type: "Progressing", Status: metav1.ConditionUnknown, ObservedGeneration: migration.Generation, Reason: reason, Message: "legacy operation cannot start a new execution; resolve any prior external action before a new migration"}) {
 			changed = true
 		}
@@ -120,7 +344,47 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 		}
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
+	if migration.Spec.ExecutionProtocol == "v1" && len(migration.Spec.ExecutionRequests) == 0 &&
+		len(migration.Spec.Approvals) == 1 && migration.Spec.Approvals[0].ID == "import" {
+		changed := false
+		if r.preparationObserver != nil {
+			requeue, err := r.preparationObserver.PrepareMigration(ctx, migration)
+			if err != nil {
+				changed = migration.Status.Phase != "Blocked"
+				migration.Status.Phase = "Blocked"
+				changed = publishMigrationPreflight(migration, "Blocked", "PreparationUnavailable") || changed
+				changed = publishMigrationExecutionStatus(migration, "Blocked", "PreparationUnavailable") || changed
+				if changed {
+					if updateErr := r.Status().Update(ctx, migration); updateErr != nil {
+						return ctrl.Result{}, updateErr
+					}
+				}
+				return ctrl.Result{RequeueAfter: time.Minute}, nil
+			} else if requeue {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
+		}
+		if migration.Status.Phase != "AwaitingBackupApproval" {
+			migration.Status.Phase = "AwaitingBackupApproval"
+			changed = true
+		}
+		reader := r.APIReader
+		if reader == nil {
+			reader = r.Client
+		}
+		changed = publishMigrationReadOnlyPreflight(ctx, migration, reader) || changed
+		changed = publishMigrationExecutionStatus(migration, "AwaitingBackupApproval", "BackupApprovalRequired") || changed
+		if changed {
+			if err := r.Status().Update(ctx, migration); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	}
 	if r.stageObserver != nil {
+		if err := r.ensureRestorePVC(ctx, migration); err != nil {
+			return ctrl.Result{}, err
+		}
 		reader := r.APIReader
 		if reader == nil {
 			reader = r.Client
@@ -131,6 +395,18 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 			phase, reason = "Unknown", "ObservationUnavailable"
 		}
 		if reason == "BackupRequestMissing" {
+			// Publish the same execution readiness used by the normal model path
+			// before accepting the request. Approvals can arrive before the first
+			// reconcile, so the worker must not depend on an earlier status update.
+			changed := publishMigrationPreflight(migration, phase, reason)
+			changed = publishMigrationIsolationPreflight(ctx, migration, r.isolationReadinessObserver) || changed
+			changed = publishMigrationSafetyPreflight(ctx, migration, r.executionSafetyObserver) || changed
+			if changed {
+				if err := r.Status().Update(ctx, migration); err != nil {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
 			for _, approval := range migration.Spec.Approvals {
 				if approval.ID == "backup" && approval.Approved {
 					reader := r.APIReader
@@ -146,6 +422,13 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 			}
 		}
 		if reason == "UploadRequestMissing" || reason == "RestoreRequestMissing" {
+			if reason == "UploadRequestMissing" && migration.Spec.Archive == nil && migration.Spec.RestoreScopeDigest == "" {
+				if updated, err := publishRestoreBinding(ctx, r.Client, reader, migration); err != nil {
+					return ctrl.Result{}, fmt.Errorf("publish restore binding: %w", err)
+				} else if updated {
+					return ctrl.Result{RequeueAfter: time.Second}, nil
+				}
+			}
 			stage := "upload"
 			if reason == "RestoreRequestMissing" {
 				stage = "restore"
@@ -183,6 +466,15 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 			}
 		}
 		if reason == "ExecutionAttemptNotStarted" {
+			// Publish the current observation before the starter performs its
+			// authoritative gate read. A prior source-stop failure must not
+			// remain cached after the model has accepted the upload request.
+			if MigrationExecutionGate(migration) != nil && publishMigrationPreflight(migration, "Preparing", reason) {
+				if err := r.Status().Update(ctx, migration); err != nil {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
 			starter, available := r.stageObserver.(migrationStageStarter)
 			if available {
 			attemptStages:
@@ -210,6 +502,7 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 							}
 							if err := starter.Start(ctx, migration, request); err != nil {
 								if errors.Is(err, errMigrationStartPrecondition) {
+									ctrl.LoggerFrom(ctx).Info("migration worker start precondition not met", "stage", stage, "reason", err.Error())
 									// Refused before the attempt marker: nothing was
 									// started and it will be evaluated again.
 									phase, reason = "Blocked", "OnboardingStartPreconditionUnmet"
@@ -232,6 +525,35 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 		}
 		changed := migration.Status.Phase != phase
 		migration.Status.Phase = phase
+		if publishMigrationPreflight(migration, phase, reason) {
+			changed = true
+		}
+		var verified *hav1alpha1.MigrationVerificationStatus
+		for i := range migration.Spec.ExecutionRequests {
+			request := &migration.Spec.ExecutionRequests[i]
+			if request.Stage != "restore" {
+				continue
+			}
+			observation, observeErr := observer.Observe(ctx, migration, *request)
+			if observeErr == nil && observation.Verified && observation.AccessVerified && migrationprotocol.ValidDigest(observation.ResultDigest) {
+				verified = &hav1alpha1.MigrationVerificationStatus{
+					RestoreRequestID: request.RequestID, TargetUID: request.Target.UID,
+					ArchiveDigest: request.ArchiveDigest, VerificationDigest: request.VerificationDigest,
+					ResultDigest: observation.ResultDigest, AccessVerified: true,
+				}
+			}
+			break
+		}
+		if migration.Status.Execution != nil && !reflect.DeepEqual(migration.Status.Execution.Verification, verified) {
+			migration.Status.Execution.Verification = verified
+			changed = true
+		}
+		if publishMigrationIsolationPreflight(ctx, migration, r.isolationReadinessObserver) {
+			changed = true
+		}
+		if publishMigrationSafetyPreflight(ctx, migration, r.executionSafetyObserver) {
+			changed = true
+		}
 		message := "migration progress is derived from execution observations"
 		// Include result digest in message when awaiting resume approval
 		if reason == "ResumeApprovalRequired" {
@@ -360,6 +682,9 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 	}
 	changed := migration.Status.Phase != phase
 	migration.Status.Phase = phase
+	if publishMigrationExecutionStatus(migration, phase, reason) {
+		changed = true
+	}
 	if meta.SetStatusCondition(&migration.Status.Conditions, metav1.Condition{
 		Type: "Progressing", Status: metav1.ConditionUnknown, ObservedGeneration: migration.Generation,
 		Reason: reason, Message: "migration is waiting for a durable approval or implementation evidence",

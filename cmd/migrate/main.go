@@ -3,15 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
@@ -19,42 +18,49 @@ import (
 	"github.com/przemekhys/homeassistant-operator/internal/migration"
 )
 
+var importOperation = migration.Import
+
 func main() {
 	if err := newRootCommand().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		reportCommandError(err)
 		os.Exit(1)
 	}
 }
 
+func reportCommandError(err error) {
+	fmt.Fprintln(os.Stderr, err)
+}
+
 func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "ha-operator-migrate",
-		Short: "Safely scan and import an existing Home Assistant",
+		Use:           "ha-operator-migrate",
+		Short:         "Safely scan and import an existing Home Assistant",
+		SilenceUsage:  true,
+		SilenceErrors: true,
 	}
-	root.AddCommand(newScanCommand(), newImportCommand())
+	root.AddCommand(
+		newVersionCommand(), newScanCommand(), newImportCommand(), newPreflightCommand(),
+		newStatusCommand(), newVerifyCommand(), newCancelCommand(), newApproveCommand(),
+		newDiagnosticsCommand(),
+	)
 	return root
 }
 
-func migrationKubeClient() (client.Client, *runtime.Scheme, error) {
-	scheme := runtime.NewScheme()
-	if err := corev1.AddToScheme(scheme); err != nil {
-		return nil, nil, err
-	}
-	if err := hav1.AddToScheme(scheme); err != nil {
-		return nil, nil, err
-	}
-	if err := hav1alpha1.AddToScheme(scheme); err != nil {
-		return nil, nil, err
-	}
-	config, err := ctrlconfig.GetConfig()
+func kubeOptions(cmd *cobra.Command) (string, string, error) {
+	kubeconfig, err := cmd.Flags().GetString("kubeconfig")
 	if err != nil {
-		return nil, nil, fmt.Errorf("load kubeconfig: %w", err)
+		return "", "", err
 	}
-	kube, err := client.New(config, client.Options{Scheme: scheme})
+	contextName, err := cmd.Flags().GetString("context")
 	if err != nil {
-		return nil, nil, fmt.Errorf("create Kubernetes client: %w", err)
+		return "", "", err
 	}
-	return kube, scheme, nil
+	return kubeconfig, contextName, nil
+}
+
+func addKubeFlags(cmd *cobra.Command) {
+	cmd.Flags().String("kubeconfig", "", "Path to kubeconfig file")
+	cmd.Flags().String("context", "", "Kubeconfig context to use")
 }
 
 func sourceToken(
@@ -89,7 +95,11 @@ func newScanCommand() *cobra.Command {
 		Short: "Read a source without writing HA or Kubernetes",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			kube, _, err := migrationKubeClient()
+			kubeconfig, contextName, err := kubeOptions(cmd)
+			if err != nil {
+				return err
+			}
+			kube, _, err := migrationKubeClientWithOptions(kubeconfig, contextName)
 			if err != nil {
 				return err
 			}
@@ -131,6 +141,7 @@ func newScanCommand() *cobra.Command {
 		StringVar(&tokenKey, "source-token-key", "token", "Key in the source token Secret")
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Target namespace")
 	cmd.Flags().StringVar(&targetName, "target", "", "Target HomeAssistant name")
+	addKubeFlags(cmd)
 	_ = cmd.MarkFlagRequired("source-url")
 	_ = cmd.MarkFlagRequired("source-token-secret")
 	_ = cmd.MarkFlagRequired("namespace")
@@ -142,6 +153,7 @@ func newImportCommand() *cobra.Command {
 	var reportPath, reportID, namespace, targetName, migrationName string
 	var tokenSecret, tokenKey string
 	var recoverySecret, recoveryKey string
+	var executionConfig string
 	var confirm bool
 	cmd := &cobra.Command{
 		Use:   "import",
@@ -161,9 +173,55 @@ func newImportCommand() *cobra.Command {
 			if report.Target.Namespace != namespace || report.Target.Name != targetName {
 				return fmt.Errorf("report target does not match command target")
 			}
-			kube, scheme, err := migrationKubeClient()
+			kubeconfig, contextName, err := kubeOptions(cmd)
 			if err != nil {
 				return err
+			}
+			kube, scheme, err := migrationKubeClientWithOptions(kubeconfig, contextName)
+			if err != nil {
+				return err
+			}
+			var executionInput *migration.ResolvedExecutionInput
+			if executionConfig != "" {
+				if tokenSecret == "" {
+					return fmt.Errorf("execution config requires a source token reference")
+				}
+				raw, err := os.ReadFile(executionConfig)
+				if err != nil {
+					return fmt.Errorf("read execution config: %w", err)
+				}
+				config, err := migration.DecodeExecutionInputBytes(raw)
+				if err != nil {
+					return err
+				}
+				token, err := sourceToken(cmd.Context(), kube, namespace, tokenSecret, tokenKey)
+				if err != nil {
+					return err
+				}
+				workload, verification, err := migration.ResolveExecutionInput(
+					cmd.Context(), kube, haclient.NewClient(report.SourceID), token, namespace, config,
+				)
+				if err != nil {
+					return err
+				}
+				var targetCredential *hav1alpha1.MigrationSecretIdentity
+				if config.TargetVerificationSecret != nil {
+					if config.TargetVerificationSecret.Name == tokenSecret || config.TargetVerificationSecret.Name == recoverySecret {
+						return fmt.Errorf("target verification credential must use a separate Secret")
+					}
+					targetCredential, err = migration.ReadSecretIdentity(cmd.Context(), kube, namespace, config.TargetVerificationSecret)
+					if err != nil {
+						return fmt.Errorf("target verification credential unavailable")
+					}
+				}
+				executionInput = &migration.ResolvedExecutionInput{
+					SourceWorkload:               workload,
+					TargetVerificationCredential: targetCredential,
+					ArchiveStorage: &hav1alpha1.MigrationArchiveStorage{
+						PVCName: config.ArchiveStorage.PVCName, DescriptorName: config.ArchiveStorage.DescriptorName,
+					},
+					Verification: verification,
+				}
 			}
 			var tokenRef *corev1.SecretKeySelector
 			if tokenSecret != "" {
@@ -175,7 +233,7 @@ func newImportCommand() *cobra.Command {
 					LocalObjectReference: corev1.LocalObjectReference{Name: recoverySecret}, Key: recoveryKey,
 				}
 			}
-			result, err := migration.Import(
+			result, err := importOperation(
 				cmd.Context(),
 				kube,
 				migration.ImportRequest{
@@ -187,9 +245,17 @@ func newImportCommand() *cobra.Command {
 					SourceTokenSecretRef: tokenRef,
 					RecoveryKeySecretRef: recoveryRef,
 					Scheme:               scheme,
+					ExecutionInput:       executionInput,
 				},
 			)
 			if err != nil {
+				var partial *migration.PartialImportError
+				if errors.As(err, &partial) && result != nil {
+					if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); writeErr != nil {
+						return fmt.Errorf("write partial import result: %w", writeErr)
+					}
+					return fmt.Errorf("migration import is partial; inspect the operation before retrying")
+				}
 				return err
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
@@ -204,8 +270,10 @@ func newImportCommand() *cobra.Command {
 	cmd.Flags().StringVar(&tokenKey, "source-token-key", "token", "Key in the source token Secret")
 	cmd.Flags().StringVar(&recoverySecret, "recovery-key-secret", "", "Recovery key Secret in the target namespace")
 	cmd.Flags().StringVar(&recoveryKey, "recovery-key-key", "key", "Key in the recovery key Secret")
+	cmd.Flags().StringVar(&executionConfig, "execution-config", "", "Path to migration-input/v1 execution configuration")
 	cmd.Flags().
 		BoolVar(&confirm, "confirm", false, "Acknowledge creation of the migration operation")
+	addKubeFlags(cmd)
 	_ = cmd.MarkFlagRequired("report")
 	_ = cmd.MarkFlagRequired("report-id")
 	_ = cmd.MarkFlagRequired("namespace")

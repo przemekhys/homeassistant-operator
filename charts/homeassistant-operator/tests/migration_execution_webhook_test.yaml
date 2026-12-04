@@ -1,0 +1,21 @@
+suite: migration execution admission webhook
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: keeps migration execution disabled by default
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MIGRATION_EXECUTION_ENABLED
+            value: "false"
+  - it: enables migration execution independently from the webhook
+    set:
+      webhook.enabled: false
+      migration.execution.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MIGRATION_EXECUTION_ENABLED
+            value: "true"

@@ -1,0 +1,1 @@
+{"schemaVersion":"migration-diagnostics/v1","observedAt":"2026-01-01T00:00:00Z","cliVersion":"<VERSION>","operation":"id-0123456789ab","target":"id-ba9876543210","phase":"Unknown","reason":"Redacted","checks":[{"id":"preparation","result":"Unknown"}],"stages":[{"stage":"backup","request":"id-111111111111","attempted":false,"dispatched":false}]}
