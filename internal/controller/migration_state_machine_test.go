@@ -6,14 +6,22 @@ import (
 	"strings"
 	"testing"
 
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+func modelTarget(op *ha.HomeAssistantMigration) *hav1.HomeAssistant {
+	return &hav1.HomeAssistant{ObjectMeta: metav1.ObjectMeta{
+		Name: op.Spec.Target.Name, Namespace: op.Namespace, UID: types.UID(op.Spec.Target.UID),
+	}}
+}
 
 func TestMigrationModelReceiptStates(t *testing.T) {
 	req := ha.MigrationExecutionRequest{Stage: "backup", RequestID: "request", OperationUID: "operation", SourceID: "source", Target: ha.MigrationTarget{UID: "target"}}
@@ -51,9 +59,12 @@ func TestMigrationModelIsUsedByInjectedReconciler(t *testing.T) {
 	}
 	op.Finalizers = []string{migrationOperationFinalizer}
 	op.Spec.ExecutionAttempts = []ha.MigrationExecutionAttempt{{Stage: "backup", RequestID: r.RequestID}}
-	kube = fake.NewClientBuilder().WithScheme(kube.Scheme()).WithStatusSubresource(op).WithObjects(op).Build()
+	kube = fake.NewClientBuilder().WithScheme(kube.Scheme()).WithStatusSubresource(op).WithObjects(op, modelTarget(op)).Build()
 	executor := &modelTestExecutor{observations: map[string]migrationStageObservation{"backup": {Phase: "Accepted", JobID: "job", OperationUID: string(op.UID), RequestID: r.RequestID, Stage: "backup", SourceID: op.Spec.SourceID, TargetUID: op.Spec.Target.UID}}}
 	reconciler := &HomeAssistantMigrationReconciler{Client: kube, Scheme: kube.Scheme(), stageObserver: executor}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(op)}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(op)}); err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +74,27 @@ func TestMigrationModelIsUsedByInjectedReconciler(t *testing.T) {
 	}
 	if current.Status.Phase != "BackupInProgress" {
 		t.Fatalf("phase = %s", current.Status.Phase)
+	}
+}
+
+func TestMigrationModelCreatesRestorePVCWithObserver(t *testing.T) {
+	ctx := context.Background()
+	kube, op := requestTestObjects(t)
+	op.Finalizers = []string{migrationOperationFinalizer}
+	target := modelTarget(op)
+	target.Spec.Alpha = &hav1.AlphaSpec{MigrationRestore: &hav1.MigrationRestoreAlphaSpec{Enabled: true}}
+	kube = fake.NewClientBuilder().WithScheme(kube.Scheme()).WithStatusSubresource(op).WithObjects(op, target).Build()
+	r := &HomeAssistantMigrationReconciler{Client: kube, Scheme: kube.Scheme(), stageObserver: &modelTestExecutor{observations: map[string]migrationStageObservation{}}}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(op)}); err != nil {
+		t.Fatal(err)
+	}
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := kube.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: target.Name + "-data"}, pvc); err != nil {
+		t.Fatal(err)
+	}
+	owner := metav1.GetControllerOf(pvc)
+	if owner == nil || owner.UID != op.UID {
+		t.Fatalf("unexpected PVC owner: %#v", owner)
 	}
 }
 
@@ -95,6 +127,10 @@ func TestMigrationModelRequiresResumeAndManualCutover(t *testing.T) {
 	changed.AccessVerified = false
 	executor.observations["restore"] = changed
 	assert("AwaitingVerification")
+	changed.AccessVerified = true
+	executor.observations["restore"] = changed
+	op.Spec.Approvals = nil
+	assert("AwaitingResumeApproval")
 }
 
 type modelTestExecutor struct {
@@ -120,7 +156,7 @@ func TestMigrationModelDoesNotKeepCompletedWhenObservationFails(t *testing.T) {
 	op.Finalizers = []string{migrationOperationFinalizer}
 	op.Spec.ExecutionAttempts = []ha.MigrationExecutionAttempt{{Stage: "backup", RequestID: r.RequestID}}
 	op.Status.Phase = "Completed"
-	kube = fake.NewClientBuilder().WithScheme(kube.Scheme()).WithStatusSubresource(op).WithObjects(op).Build()
+	kube = fake.NewClientBuilder().WithScheme(kube.Scheme()).WithStatusSubresource(op).WithObjects(op, modelTarget(op)).Build()
 	reconciler := &HomeAssistantMigrationReconciler{Client: kube, Scheme: kube.Scheme(), stageObserver: modelFailingObserver{}}
 	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(op)}); err != nil {
 		t.Fatal(err)
@@ -169,10 +205,10 @@ func TestMigrationModelStartsOnlyUnattemptedRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	op.Finalizers = []string{migrationOperationFinalizer}
-	kube = fake.NewClientBuilder().WithScheme(kube.Scheme()).WithStatusSubresource(op).WithObjects(op).Build()
+	kube = fake.NewClientBuilder().WithScheme(kube.Scheme()).WithStatusSubresource(op).WithObjects(op, modelTarget(op)).Build()
 	executor := &modelTestStarter{kube: kube, modelTestExecutor: modelTestExecutor{observations: map[string]migrationStageObservation{"backup": {Phase: "Dispatching", OperationUID: string(op.UID), RequestID: r.RequestID, Stage: "backup", SourceID: op.Spec.SourceID, TargetUID: op.Spec.Target.UID}}}}
 	reconciler := &HomeAssistantMigrationReconciler{Client: kube, Scheme: kube.Scheme(), stageObserver: executor}
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 3; i++ {
 		if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(op)}); err != nil {
 			t.Fatal(err)
 		}
@@ -192,12 +228,18 @@ func TestMigrationModelStartsOnlyUnattemptedRequest(t *testing.T) {
 func TestMigrationModelAcceptsApprovedBackupBeforeExecution(t *testing.T) {
 	ctx := context.Background()
 	kube, op := requestTestObjects(t)
+	if err := kube.Create(ctx, modelTarget(op)); err != nil {
+		t.Fatal(err)
+	}
 	op.Finalizers = []string{migrationOperationFinalizer}
 	if err := kube.Update(ctx, op); err != nil {
 		t.Fatal(err)
 	}
 	executor := &modelTestExecutor{observations: map[string]migrationStageObservation{}}
 	reconciler := &HomeAssistantMigrationReconciler{Client: kube, Scheme: kube.Scheme(), stageObserver: executor}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(op)}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(op)}); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +266,7 @@ func TestMigrationModelCompleteWorkflow(t *testing.T) {
 	if err := kube.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: "key"}, recovery); err != nil {
 		t.Fatal(err)
 	}
-	kube = fake.NewClientBuilder().WithScheme(kube.Scheme()).WithStatusSubresource(op).WithObjects(op, token, recovery).Build()
+	kube = fake.NewClientBuilder().WithScheme(kube.Scheme()).WithStatusSubresource(op).WithObjects(op, token, recovery, modelTarget(op)).Build()
 	archive, scope, result := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64), "sha256:"+strings.Repeat("e", 64)
 	vd, err := migrationprotocol.VerificationDigest(op.Spec.Verification)
 	if err != nil {
@@ -244,6 +286,7 @@ func TestMigrationModelCompleteWorkflow(t *testing.T) {
 		}
 		return current
 	}
+	reconcile() // Persist execution readiness before accepting a request.
 	current := reconcile()
 	if len(current.Spec.ExecutionRequests) != 1 {
 		t.Fatal("backup not accepted")
@@ -262,8 +305,12 @@ func TestMigrationModelCompleteWorkflow(t *testing.T) {
 	observation.ScopeDigest = backup.ScopeDigest
 	observation.ArchiveRef, observation.ArchivePVCUID = executor.preparation.ArchiveRef, executor.preparation.ArchivePVCUID
 	executor.observations["backup"] = observation
-	if current = reconcile(); current.Status.Phase != "BackupReady" {
-		t.Fatal(current.Status.Phase)
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err == nil {
+		t.Fatal("missing validated archive must prevent publication and later stages")
+	}
+	current = &ha.HomeAssistantMigration{}
+	if err := kube.Get(ctx, key, current); err != nil {
+		t.Fatal(err)
 	}
 	current.Spec.Archive = &ha.MigrationArchive{BackupID: "external-backup", AgentID: "backup.local", Digest: archive}
 	current.Spec.RestoreScopeDigest = scope
@@ -288,12 +335,23 @@ func TestMigrationModelCompleteWorkflow(t *testing.T) {
 		if request.RequestID == "" {
 			t.Fatalf("%s not accepted", stage)
 		}
-		reconcile()
+		current = reconcile()
+		started := false
+		for _, attempt := range current.Spec.ExecutionAttempts {
+			started = started || attempt.Stage == stage
+		}
+		if !started {
+			reconcile() // Readiness publication precedes attempt creation.
+		}
 		executor.observations[stage] = migrationStageObservation{Phase: "Verified", Verified: true, JobID: "job", OperationUID: string(op.UID), RequestID: request.RequestID, Stage: stage, SourceID: op.Spec.SourceID, TargetUID: op.Spec.Target.UID, ArchiveDigest: archive, ScopeDigest: scope, VerificationDigest: vd, ResultDigest: result, AccessVerified: true}
 	}
 	current = reconcile()
 	if current.Status.Phase != "AwaitingResumeApproval" {
 		t.Fatal(current.Status.Phase)
+	}
+	if current.Status.Execution == nil || current.Status.Execution.Verification == nil ||
+		current.Status.Execution.Verification.ResultDigest != result || !current.Status.Execution.Verification.AccessVerified {
+		t.Fatal("actual verified result was not published for resume approval")
 	}
 	current.Spec.Approvals = append(current.Spec.Approvals, ha.MigrationApproval{ID: "resume", Approved: true, Digest: result, TargetUID: op.Spec.Target.UID, ArchiveDigest: archive, VerificationDigest: vd})
 	current.Generation++

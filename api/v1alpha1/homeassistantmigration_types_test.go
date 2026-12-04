@@ -9,6 +9,38 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+func TestMigrationExecutionStatusSerializesOnlyTypedNonSecretFields(t *testing.T) {
+	status := HomeAssistantMigrationStatus{
+		Execution: &MigrationExecutionStatus{
+			ObservedGeneration: 7,
+			Preflight: &MigrationPreflightStatus{
+				Ready: false,
+				Checks: []MigrationPreflightCheck{{
+					ID: "network-policy", Result: "Unknown", Reason: "probe pending",
+				}},
+			},
+			Verification: &MigrationVerificationStatus{
+				RestoreRequestID: "sha256:request", ResultDigest: "sha256:result", AccessVerified: true,
+			},
+			NextActions: []MigrationNextAction{{ID: "approve-backup", Reason: "preflight pending"}},
+		},
+	}
+	raw, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{`"observedGeneration":7`, `"result":"Unknown"`, `"resultDigest":"sha256:result"`} {
+		if !strings.Contains(string(raw), required) {
+			t.Fatalf("missing %s in %s", required, raw)
+		}
+	}
+	for _, forbidden := range []string{"token", "secret", "recoveryKey"} {
+		if strings.Contains(strings.ToLower(string(raw)), strings.ToLower(forbidden)) {
+			t.Fatalf("status leaked %q: %s", forbidden, raw)
+		}
+	}
+}
+
 func TestHomeAssistantMigrationDeepCopyRetainsImmutableIntent(t *testing.T) {
 	migration := &HomeAssistantMigration{
 		Spec: HomeAssistantMigrationSpec{

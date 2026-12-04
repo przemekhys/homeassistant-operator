@@ -1,0 +1,24 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: migration-execution-validating-webhook-configuration
+webhooks:
+  - name: vmigrationexecution.ha.homeassistant.io
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    clientConfig:
+      service:
+        name: webhook-service
+        namespace: system
+        path: /validate-migration-execution
+    rules:
+      - apiGroups: ["ha.homeassistant.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["homeassistantmigrations", "homeassistantmigrations/status"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["configmaps"]

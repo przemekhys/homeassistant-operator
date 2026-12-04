@@ -133,6 +133,10 @@ type HomeAssistantMigrationSpec struct {
 	// value in the migration operation. The Secret is in this namespace.
 	// +optional
 	SourceTokenSecretRef *corev1.SecretKeySelector `json:"sourceTokenSecretRef,omitempty"`
+	// TargetVerificationCredential pins an independently supplied target token
+	// without placing its value in the operation.
+	// +optional
+	TargetVerificationCredential *MigrationSecretIdentity `json:"targetVerificationCredential,omitempty"`
 	// RecoveryKeySecretRef identifies the separately stored backup recovery key.
 	// The value is never copied to the migration object or its status.
 	// +optional
@@ -164,10 +168,58 @@ type HomeAssistantMigrationSpec struct {
 // HomeAssistantMigrationStatus contains only observations that can be rebuilt.
 type HomeAssistantMigrationStatus struct {
 	Phase string `json:"phase,omitempty"`
+	// Execution contains rebuildable, non-secret observations for user-facing
+	// migration tooling. It is deliberately not an authorization boundary:
+	// requests, attempts, dispatches and approvals remain in spec.
+	// +optional
+	Execution *MigrationExecutionStatus `json:"execution,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// MigrationExecutionStatus is a typed projection of execution readiness and
+// restore verification. Every field can be rebuilt from durable intent and
+// independently observed evidence.
+type MigrationExecutionStatus struct {
+	ObservedGeneration int64                        `json:"observedGeneration,omitempty"`
+	Preflight          *MigrationPreflightStatus    `json:"preflight,omitempty"`
+	Verification       *MigrationVerificationStatus `json:"verification,omitempty"`
+	NextActions        []MigrationNextAction        `json:"nextActions,omitempty"`
+}
+
+// MigrationPreflightStatus reports whether all preparation checks are proven.
+// Unknown is intentionally distinct from Fail: missing evidence is never Pass.
+type MigrationPreflightStatus struct {
+	Ready  bool                      `json:"ready"`
+	Checks []MigrationPreflightCheck `json:"checks,omitempty"`
+}
+
+// MigrationPreflightCheck is a non-secret readiness observation.
+type MigrationPreflightCheck struct {
+	ID          string `json:"id"`
+	Result      string `json:"result"`
+	Reason      string `json:"reason,omitempty"`
+	Remediation string `json:"remediation,omitempty"`
+}
+
+// MigrationVerificationStatus records the exact restore result that may bind
+// a later resume approval. It never contains projections or credentials.
+type MigrationVerificationStatus struct {
+	RestoreRequestID   string `json:"restoreRequestID,omitempty"`
+	TargetUID          string `json:"targetUID,omitempty"`
+	ArchiveDigest      string `json:"archiveDigest,omitempty"`
+	VerificationDigest string `json:"verificationDigest,omitempty"`
+	ResultDigest       string `json:"resultDigest,omitempty"`
+	AccessVerified     bool   `json:"accessVerified,omitempty"`
+}
+
+// MigrationNextAction describes a possible next user-visible action. It is
+// informational and cannot authorize controller execution by itself.
+type MigrationNextAction struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // +kubebuilder:object:root=true

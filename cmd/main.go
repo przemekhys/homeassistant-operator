@@ -32,6 +32,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -107,6 +108,8 @@ func main() {
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
+	var enableMigrationExecution bool
+	var migrationWorkerImage, migrationWorkerServiceAccount, migrationArchiveSize, migrationVerificationEndpoint string
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -125,6 +128,12 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	flag.BoolVar(&enableMigrationExecution, "enable-migration-execution", false,
+		"Enable trusted-homelab migration execution (default disabled)")
+	flag.StringVar(&migrationWorkerImage, "migration-worker-image", "", "Migration worker image when execution is enabled")
+	flag.StringVar(&migrationWorkerServiceAccount, "migration-worker-service-account", "", "Migration worker service account when execution is enabled")
+	flag.StringVar(&migrationArchiveSize, "migration-archive-size", "", "Archive PVC size when migration execution is enabled")
+	flag.StringVar(&migrationVerificationEndpoint, "migration-verification-endpoint", "", "Trusted internal migration verification endpoint")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -430,11 +439,24 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "HomeAssistantDashboard")
 		os.Exit(1)
 	}
-	if err := (&controller.HomeAssistantMigrationReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		APIReader: mgr.GetAPIReader(),
-	}).SetupWithManager(mgr); err != nil {
+	migrationReconciler := &controller.HomeAssistantMigrationReconciler{
+		Client: mgr.GetClient(), Scheme: mgr.GetScheme(), APIReader: mgr.GetAPIReader(),
+	}
+	if enableMigrationExecution {
+		size, err := resource.ParseQuantity(migrationArchiveSize)
+		if err != nil {
+			setupLog.Error(err, "invalid migration archive size")
+			os.Exit(1)
+		}
+		migrationReconciler, err = controller.NewHomelabExecutionReconciler(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetScheme(),
+			controller.HomelabExecutionOptions{Enabled: true, Image: migrationWorkerImage, ServiceAccount: migrationWorkerServiceAccount, ArchiveSize: size, VerificationEndpoint: migrationVerificationEndpoint})
+		if err != nil {
+			setupLog.Error(err, "invalid migration execution configuration")
+			os.Exit(1)
+		}
+		setupLog.Info("trusted-homelab migration execution enabled")
+	}
+	if err := migrationReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "HomeAssistantMigration")
 		os.Exit(1)
 	}
@@ -506,6 +528,34 @@ func main() {
 			operatorUsername := fmt.Sprintf("system:serviceaccount:%s:%s", operatorNamespace, operatorServiceAccount)
 			if err := webhookhav1alpha1.SetupMigrationIsolationWebhookWithManager(mgr, operatorUsername); err != nil {
 				setupLog.Error(err, "unable to create webhook", "webhook", "MigrationIsolation")
+				os.Exit(1)
+			}
+			workerServiceAccounts := strings.Split(getenvOr("MIGRATION_WORKER_SERVICE_ACCOUNTS", "migration-worker-backup,migration-worker-upload,migration-worker-restore"), ",")
+			workerUsernames := make([]string, 0, len(workerServiceAccounts))
+			for _, serviceAccount := range workerServiceAccounts {
+				if serviceAccount = strings.TrimSpace(serviceAccount); serviceAccount != "" {
+					if namespace, account, found := strings.Cut(serviceAccount, ":"); found &&
+						strings.TrimSpace(namespace) != "" && strings.TrimSpace(account) != "" {
+						workerUsernames = append(workerUsernames, fmt.Sprintf("system:serviceaccount:%s:%s", namespace, account))
+					} else {
+						workerUsernames = append(workerUsernames, fmt.Sprintf("system:serviceaccount:%s:%s", operatorNamespace, serviceAccount))
+					}
+				}
+			}
+			cliServiceAccounts := strings.Split(getenvOr("MIGRATION_CLI_SERVICE_ACCOUNTS", "migration-cli"), ",")
+			cliUsernames := make([]string, 0, len(cliServiceAccounts))
+			for _, serviceAccount := range cliServiceAccounts {
+				if serviceAccount = strings.TrimSpace(serviceAccount); serviceAccount != "" {
+					if namespace, account, found := strings.Cut(serviceAccount, ":"); found &&
+						strings.TrimSpace(namespace) != "" && strings.TrimSpace(account) != "" {
+						cliUsernames = append(cliUsernames, fmt.Sprintf("system:serviceaccount:%s:%s", namespace, account))
+					} else {
+						cliUsernames = append(cliUsernames, fmt.Sprintf("system:serviceaccount:%s:%s", operatorNamespace, serviceAccount))
+					}
+				}
+			}
+			if err := webhookhav1alpha1.SetupMigrationExecutionAdmissionWithManager(mgr, operatorUsername, cliUsernames, workerUsernames); err != nil {
+				setupLog.Error(err, "unable to create webhook", "webhook", "MigrationExecutionAdmission")
 				os.Exit(1)
 			}
 			setupLog.Info("validating webhooks registered")

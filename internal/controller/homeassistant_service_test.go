@@ -43,7 +43,7 @@ func TestReconcileServiceReconcilesOnboardingPortByName(t *testing.T) {
 	if err := kube.Get(ctx, client.ObjectKeyFromObject(svc), current); err != nil {
 		t.Fatal(err)
 	}
-	if len(current.Spec.Ports) != 2 || current.Spec.Ports[0].NodePort != 30123 || current.Spec.Ports[1].Name != "migration-onboarding" || current.Spec.Ports[1].Port != 8124 {
+	if len(current.Spec.Ports) != 3 || current.Spec.Ports[0].NodePort != 30123 || current.Spec.Ports[1].Name != "migration-onboarding" || current.Spec.Ports[1].Port != 8124 || current.Spec.Ports[2].Name != "migration-verification" || current.Spec.Ports[2].Port != 8125 {
 		t.Fatalf("unexpected opt-in ports: %#v", current.Spec.Ports)
 	}
 	ha.Spec.Service.NodePort = 30124

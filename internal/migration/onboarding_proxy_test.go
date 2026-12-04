@@ -20,6 +20,35 @@ import (
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
 )
 
+func TestTrustedHomelabOnboardingProxyRestrictsRoutes(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	handler, err := NewTrustedHomelabOnboardingProxy(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/api/onboarding", http.StatusNoContent},
+		{http.MethodPost, "/api/onboarding/backup/upload", http.StatusNoContent},
+		{http.MethodGet, "/api/states", http.StatusNotFound},
+		{http.MethodPost, "/api/onboarding", http.StatusNotFound},
+	} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(test.method, test.path, nil))
+		if recorder.Code != test.want {
+			t.Errorf("%s %s: got %d, want %d", test.method, test.path, recorder.Code, test.want)
+		}
+	}
+	if _, err := NewTrustedHomelabOnboardingProxy("http://example.com:8123"); err == nil {
+		t.Fatal("non-loopback upstream accepted")
+	}
+}
+
 func TestOnboardingProxyRequiresVerifiedPinnedClient(t *testing.T) {
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

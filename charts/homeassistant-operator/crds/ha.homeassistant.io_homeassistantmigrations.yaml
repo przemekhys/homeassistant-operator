@@ -627,6 +627,33 @@ spec:
                 - name
                 - uid
                 type: object
+              targetVerificationCredential:
+                description: |-
+                  TargetVerificationCredential pins an independently supplied target token
+                  without placing its value in the operation.
+                properties:
+                  key:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  name:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  resourceVersion:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  uid:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                required:
+                - key
+                - name
+                - resourceVersion
+                - uid
+                type: object
               verification:
                 items:
                   description: MigrationVerificationItem identifies a non-secret datum
@@ -726,6 +753,76 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              execution:
+                description: |-
+                  Execution contains rebuildable, non-secret observations for user-facing
+                  migration tooling. It is deliberately not an authorization boundary:
+                  requests, attempts, dispatches and approvals remain in spec.
+                properties:
+                  nextActions:
+                    items:
+                      description: |-
+                        MigrationNextAction describes a possible next user-visible action. It is
+                        informational and cannot authorize controller execution by itself.
+                      properties:
+                        id:
+                          type: string
+                        reason:
+                          type: string
+                      required:
+                      - id
+                      type: object
+                    type: array
+                  observedGeneration:
+                    format: int64
+                    type: integer
+                  preflight:
+                    description: |-
+                      MigrationPreflightStatus reports whether all preparation checks are proven.
+                      Unknown is intentionally distinct from Fail: missing evidence is never Pass.
+                    properties:
+                      checks:
+                        items:
+                          description: MigrationPreflightCheck is a non-secret readiness
+                            observation.
+                          properties:
+                            id:
+                              type: string
+                            reason:
+                              type: string
+                            remediation:
+                              type: string
+                            result:
+                              type: string
+                          required:
+                          - id
+                          - result
+                          type: object
+                        type: array
+                      ready:
+                        type: boolean
+                    required:
+                    - ready
+                    type: object
+                  verification:
+                    description: |-
+                      MigrationVerificationStatus records the exact restore result that may bind
+                      a later resume approval. It never contains projections or credentials.
+                    properties:
+                      accessVerified:
+                        type: boolean
+                      archiveDigest:
+                        type: string
+                      restoreRequestID:
+                        type: string
+                      resultDigest:
+                        type: string
+                      targetUID:
+                        type: string
+                      verificationDigest:
+                        type: string
+                    type: object
+                type: object
               phase:
                 type: string
             type: object

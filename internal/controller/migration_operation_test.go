@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -17,10 +19,186 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
-	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	migrationpkg "github.com/przemekhys/homeassistant-operator/internal/migration"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 )
+
+func TestPublishMigrationExecutionStatusDoesNotAuthorizeExecution(t *testing.T) {
+	migration := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Generation: 4},
+		Status:     hav1alpha1.HomeAssistantMigrationStatus{Phase: "Blocked"},
+	}
+	if !publishMigrationExecutionStatus(migration, "Blocked", "IsolationUnavailable") {
+		t.Fatal("expected status publication")
+	}
+	if migration.Status.Execution == nil ||
+		migration.Status.Execution.ObservedGeneration != 4 ||
+		len(migration.Status.Execution.NextActions) != 1 ||
+		migration.Status.Execution.NextActions[0].ID != "repair-preflight" {
+		t.Fatalf("unexpected execution status: %#v", migration.Status.Execution)
+	}
+	if len(migration.Spec.ExecutionRequests) != 0 ||
+		len(migration.Spec.ExecutionAttempts) != 0 ||
+		len(migration.Spec.ExecutionDispatches) != 0 {
+		t.Fatal("status publication must not create execution records")
+	}
+	if publishMigrationExecutionStatus(migration, "Blocked", "IsolationUnavailable") {
+		t.Fatal("identical status must not cause a write")
+	}
+}
+
+func TestPublishMigrationExecutionStatusPreservesTypedObservations(t *testing.T) {
+	migration := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Generation: 7},
+		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
+			Preflight:    &hav1alpha1.MigrationPreflightStatus{Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{{ID: "target", Result: "Pass"}}},
+			Verification: &hav1alpha1.MigrationVerificationStatus{ResultDigest: "sha256:result"},
+		}},
+	}
+	if !publishMigrationExecutionStatus(migration, "AwaitingResumeApproval", "VerificationPassed") {
+		t.Fatal("expected status publication")
+	}
+	status := migration.Status.Execution
+	if status.ObservedGeneration != 7 || status.Preflight == nil || !status.Preflight.Ready ||
+		status.Verification == nil || status.Verification.ResultDigest != "sha256:result" ||
+		len(status.NextActions) != 1 || status.NextActions[0].ID != "approve-resume" {
+		t.Fatalf("typed observations were not preserved: %#v", status)
+	}
+}
+
+func TestPublishMigrationPreflightIsFailClosed(t *testing.T) {
+	migration := &hav1alpha1.HomeAssistantMigration{}
+	if !publishMigrationPreflight(migration, "Blocked", "OnboardingIsolationUnavailable") {
+		t.Fatal("expected preflight publication")
+	}
+	check := migration.Status.Execution.Preflight.Checks[0]
+	if migration.Status.Execution.Preflight.Ready || check.Result != "Unknown" ||
+		check.Reason != "OnboardingIsolationUnavailable" {
+		t.Fatalf("unexpected preflight: %#v", migration.Status.Execution.Preflight)
+	}
+	if !publishMigrationPreflight(migration, "AwaitingBackupApproval", "BackupRequestMissing") {
+		t.Fatal("expected changed readiness")
+	}
+	if !migration.Status.Execution.Preflight.Ready ||
+		migration.Status.Execution.Preflight.Checks[0].Result != "Pass" {
+		t.Fatalf("unexpected ready preflight: %#v", migration.Status.Execution.Preflight)
+	}
+}
+
+func TestPublishMigrationReadOnlyPreflightPublishesObservedChecksWithoutWrites(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, hav1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migration := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home"},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+	if !publishMigrationReadOnlyPreflight(context.Background(), migration, kube) {
+		t.Fatal("expected observed preflight publication")
+	}
+	if migration.Status.Execution == nil || migration.Status.Execution.Preflight == nil ||
+		migration.Status.Execution.Preflight.Ready {
+		t.Fatalf("missing evidence must fail closed: %#v", migration.Status.Execution)
+	}
+	if len(migration.Spec.ExecutionRequests) != 0 || len(migration.Spec.ExecutionAttempts) != 0 ||
+		len(migration.Spec.ExecutionDispatches) != 0 {
+		t.Fatal("read-only preflight must not create execution records")
+	}
+	if publishMigrationReadOnlyPreflight(context.Background(), migration, kube) {
+		t.Fatal("identical evidence must not trigger a status change")
+	}
+}
+
+type staticIsolationReadinessObserver struct {
+	readiness MigrationIsolationReadiness
+	err       error
+}
+
+func (s staticIsolationReadinessObserver) MigrationIsolationReadiness(context.Context, *hav1alpha1.HomeAssistantMigration) (MigrationIsolationReadiness, error) {
+	return s.readiness, s.err
+}
+
+func TestPublishMigrationIsolationPreflightRequiresLiveProof(t *testing.T) {
+	migration := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{UID: "migration-uid"},
+		Status: hav1alpha1.HomeAssistantMigrationStatus{
+			Execution: &hav1alpha1.MigrationExecutionStatus{
+				Preflight: &hav1alpha1.MigrationPreflightStatus{
+					Ready:  true,
+					Checks: []hav1alpha1.MigrationPreflightCheck{{ID: "execution-readiness", Result: "Pass"}},
+				},
+			},
+		},
+	}
+	if publishMigrationIsolationPreflight(context.Background(), migration, nil) {
+		t.Fatal("optional isolation check must be skipped without an observer")
+	}
+	if !migration.Status.Execution.Preflight.Ready {
+		t.Fatalf("unconfigured optional isolation must not downgrade readiness: %#v", migration.Status.Execution.Preflight)
+	}
+	if !publishMigrationIsolationPreflight(context.Background(), migration, staticIsolationReadinessObserver{}) {
+		t.Fatal("expected unknown isolation status publication")
+	}
+	if migration.Status.Execution.Preflight.Ready {
+		t.Fatalf("preflight must fail closed: %#v", migration.Status.Execution.Preflight)
+	}
+	observer := staticIsolationReadinessObserver{readiness: MigrationIsolationReadiness{
+		Profile: migrationIsolationProfile, ProbeBoundUID: "migration-uid",
+		AdmissionReady: true, NetworkEnforced: true, WorkerRBACReady: true,
+	}}
+	if !publishMigrationIsolationPreflight(context.Background(), migration, observer) {
+		t.Fatal("expected live isolation proof publication")
+	}
+	for _, check := range migration.Status.Execution.Preflight.Checks {
+		if check.ID == "isolation" && check.Result != "Pass" {
+			t.Fatalf("isolation check = %#v", check)
+		}
+	}
+}
+
+type staticExecutionSafetyObserver struct {
+	evidence MigrationExecutionSafetyEvidence
+	err      error
+}
+
+func (s staticExecutionSafetyObserver) MigrationExecutionSafety(context.Context, *hav1alpha1.HomeAssistantMigration) (MigrationExecutionSafetyEvidence, error) {
+	return s.evidence, s.err
+}
+
+func TestPublishMigrationSafetyPreflightFailsClosedWithoutLiveEvidence(t *testing.T) {
+	migration := &hav1alpha1.HomeAssistantMigration{
+		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
+			Preflight: &hav1alpha1.MigrationPreflightStatus{Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{{ID: "base", Result: "Pass"}}},
+		}},
+	}
+	if publishMigrationSafetyPreflight(context.Background(), migration, nil) {
+		t.Fatal("optional safety check must be skipped without an observer")
+	}
+	if !migration.Status.Execution.Preflight.Ready {
+		t.Fatal("unconfigured optional safety must not downgrade readiness")
+	}
+	if !publishMigrationSafetyPreflight(context.Background(), migration, staticExecutionSafetyObserver{}) {
+		t.Fatal("expected safety publication")
+	}
+	if migration.Status.Execution.Preflight.Ready {
+		t.Fatal("missing direct-read safety evidence must block readiness")
+	}
+	observer := staticExecutionSafetyObserver{evidence: MigrationExecutionSafetyEvidence{
+		Isolation:            MigrationIsolationReadiness{Profile: migrationIsolationProfile, AdmissionReady: true, NetworkEnforced: true, WorkerRBACReady: true},
+		AdmissionCertificate: true, CredentialsPinned: true, PoliciesExclusive: true, WorkerEffectiveRBAC: true, IndividualControllers: true,
+	}}
+	if !publishMigrationSafetyPreflight(context.Background(), migration, observer) {
+		t.Fatal("expected positive safety observation")
+	}
+	for _, check := range migration.Status.Execution.Preflight.Checks {
+		if check.ID == "execution-safety" && check.Result != "Pass" {
+			t.Fatalf("unexpected safety check: %#v", check)
+		}
+	}
+}
 
 func bindTestVerification(t *testing.T, operation *hav1alpha1.HomeAssistantMigration) {
 	t.Helper()
@@ -62,6 +240,140 @@ func TestMigrationObservesBackupDispatchReceiptAfterRestart(t *testing.T) {
 	condition := meta.FindStatusCondition(stored.Status.Conditions, "Progressing")
 	if stored.Status.Phase != "Unknown" || condition == nil || condition.Reason != "LegacyExecutionEvidence" {
 		t.Fatalf("phase=%s condition=%#v", stored.Status.Phase, condition)
+	}
+}
+
+type preparationOnlyObserver struct {
+	calls int
+	err   error
+}
+
+func (p *preparationOnlyObserver) PrepareMigration(_ context.Context, _ *hav1alpha1.HomeAssistantMigration) (bool, error) {
+	p.calls++
+	return false, p.err
+}
+
+func TestFreshV1ImportPreparationFailureRemainsBlocked(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "operation", Finalizers: []string{migrationOperationFinalizer}},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			ExecutionProtocol: "v1", SourceID: "https://source.example.test",
+			Target:    hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
+			Approvals: []hav1alpha1.MigrationApproval{{ID: "import", Approved: true}},
+		},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(op).WithObjects(op).Build()
+	r := &HomeAssistantMigrationReconciler{Client: kube, Scheme: scheme, preparationObserver: &preparationOnlyObserver{err: errors.New("unavailable")}}
+	key := client.ObjectKeyFromObject(op)
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	stored := &hav1alpha1.HomeAssistantMigration{}
+	if err := kube.Get(context.Background(), key, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status.Phase != "Blocked" || stored.Status.Execution == nil ||
+		stored.Status.Execution.Preflight == nil || stored.Status.Execution.Preflight.Ready ||
+		stored.Status.Execution.Preflight.Checks[0].Reason != "PreparationUnavailable" ||
+		len(stored.Spec.ExecutionRequests) != 0 {
+		t.Fatalf("preparation failure did not block: %#v", stored.Status)
+	}
+}
+
+func TestFreshV1ImportOnlyPreparesAndPublishesPreflight(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "operation", Finalizers: []string{migrationOperationFinalizer}},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			ExecutionProtocol: "v1",
+			SourceID:          "https://source.example.test",
+			Target:            hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
+			Approvals:         []hav1alpha1.MigrationApproval{{ID: "import", Approved: true}},
+		},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(op).WithObjects(op).Build()
+	preparer := &preparationOnlyObserver{}
+	r := &HomeAssistantMigrationReconciler{Client: kube, Scheme: scheme, preparationObserver: preparer}
+	key := client.ObjectKeyFromObject(op)
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	stored := &hav1alpha1.HomeAssistantMigration{}
+	if err := kube.Get(context.Background(), key, stored); err != nil {
+		t.Fatal(err)
+	}
+	if preparer.calls != 1 || stored.Status.Phase != "AwaitingBackupApproval" ||
+		stored.Status.Execution == nil || stored.Status.Execution.Preflight == nil ||
+		len(stored.Spec.ExecutionRequests) != 0 || len(stored.Spec.ExecutionAttempts) != 0 ||
+		len(stored.Spec.ExecutionDispatches) != 0 {
+		t.Fatalf("unexpected preparation state: %#v", stored)
+	}
+}
+
+func TestFreshV1ImportPreparationDoesNotDispatchWithoutApproval(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "operation", Finalizers: []string{migrationOperationFinalizer}},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			ExecutionProtocol: "v1", SourceID: "https://source.example.test",
+			Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
+			Approvals: []hav1alpha1.MigrationApproval{
+				{ID: "import", Approved: true},
+			},
+		},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(op).WithObjects(op).Build()
+	r := &HomeAssistantMigrationReconciler{Client: kube, Scheme: scheme, preparationObserver: &preparationOnlyObserver{}}
+	key := client.ObjectKeyFromObject(op)
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	stored := &hav1alpha1.HomeAssistantMigration{}
+	if err := kube.Get(context.Background(), key, stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Spec.ExecutionRequests) != 0 || len(stored.Spec.ExecutionAttempts) != 0 || len(stored.Spec.ExecutionDispatches) != 0 {
+		t.Fatalf("preparation dispatched execution without stage approval: %#v", stored.Spec)
+	}
+}
+
+func TestFreshV1ImportDoesNotClaimReadinessWithoutEvidence(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "operation", Finalizers: []string{migrationOperationFinalizer}},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			ExecutionProtocol: "v1",
+			SourceID:          "https://source.example.test",
+			Target:            hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
+			Approvals:         []hav1alpha1.MigrationApproval{{ID: "import", Approved: true}},
+		},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(op).WithObjects(op).Build()
+	r := &HomeAssistantMigrationReconciler{Client: kube, Scheme: scheme}
+	key := client.ObjectKeyFromObject(op)
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	stored := &hav1alpha1.HomeAssistantMigration{}
+	if err := kube.Get(context.Background(), key, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status.Execution == nil || stored.Status.Execution.Preflight == nil ||
+		stored.Status.Execution.Preflight.Ready {
+		t.Fatalf("unproven preparation reported ready: %#v", stored.Status)
 	}
 }
 
@@ -156,6 +468,31 @@ func TestCancellationPreventsPreparingTargetStorage(t *testing.T) {
 	}
 	if stored.Status.Phase != "Blocked" {
 		t.Fatalf("phase = %q", stored.Status.Phase)
+	}
+}
+
+func TestCancellationRetainsOperationAndDoesNotDeletePVC(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{hav1alpha1.AddToScheme, corev1.AddToScheme, batchv1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "cancelled", Namespace: "default", UID: "operation"},
+		Spec:       hav1alpha1.HomeAssistantMigrationSpec{CancelRequested: true},
+	}
+	owned := true
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name: "archive", Namespace: "default", OwnerReferences: []metav1.OwnerReference{{UID: op.UID, Controller: &owned}},
+	}}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(op).WithObjects(op, pvc).Build()
+	r := &HomeAssistantMigrationReconciler{Client: kube, Scheme: scheme}
+	if _, err := r.handleMigrationCancellation(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Get(context.Background(), client.ObjectKeyFromObject(pvc), &corev1.PersistentVolumeClaim{}); err != nil {
+		t.Fatalf("cancellation deleted archive PVC: %v", err)
 	}
 }
 
@@ -597,6 +934,9 @@ func TestMigrationVerificationBlocksOnMissingTokenOrDataMismatch(t *testing.T) {
 
 func TestMigrationReconcileBlocksUnprotectedOnboardingAndKeepsUnknownReceipt(t *testing.T) {
 	scheme := runtime.NewScheme()
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := hav1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -624,8 +964,9 @@ func TestMigrationReconcileBlocksUnprotectedOnboardingAndKeepsUnknownReceipt(t *
 		},
 		Spec: hav1alpha1.HomeAssistantMigrationSpec{
 			ExecutionProtocol: "v1", SourceID: "source",
-			Target:   hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
-			ReportID: "report", BackupScopeDigest: "scope",
+			SourceWorkload: &hav1alpha1.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
+			Target:         hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
+			ReportID:       "report", BackupScopeDigest: "scope",
 			Archive: &hav1alpha1.MigrationArchive{
 				BackupID: "backup",
 				AgentID:  "backup.local",
@@ -642,7 +983,7 @@ func TestMigrationReconcileBlocksUnprotectedOnboardingAndKeepsUnknownReceipt(t *
 					ArchiveDigest: "sha256:archive",
 					ScopeDigest:   "sha256:scope",
 				},
-				{ID: "source-stop", Digest: "confirmed", Approved: true},
+				{ID: "source-stop", Digest: "confirmed", Approved: true, SourceUID: "source-uid"},
 			},
 		},
 	}
@@ -650,7 +991,7 @@ func TestMigrationReconcileBlocksUnprotectedOnboardingAndKeepsUnknownReceipt(t *
 	kube := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(migration).
-		WithObjects(migration, target).
+		WithObjects(migration, target, stoppedSourceFixture("default")).
 		Build()
 	reconciler := &HomeAssistantMigrationReconciler{Client: kube, Scheme: scheme}
 	request := ctrl.Request{

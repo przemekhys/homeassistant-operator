@@ -19,6 +19,22 @@
       "type": "array",
       "items": { "type": "object" }
     },
+    "migration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "execution": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "serviceAccount": { "type": "string", "minLength": 1 },
+            "archiveSize": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
     "replicaCount": { "type": "integer", "minimum": 0 },
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" },

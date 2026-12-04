@@ -126,10 +126,9 @@ func TestMigrationRestoreStartAllowedWithVerificationGates(t *testing.T) {
 	// durable operation with a valid proxy credential binding, a bound restore
 	// approval, and verified source stop. A 2xx receipt or a ready Pod is not
 	// enough; those are handled by the state machine, not this gate.
-	t.Setenv("MIGRATION_ISOLATION_ADMISSION_ENABLED", "true")
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{hav1.AddToScheme, hav1alpha1.AddToScheme, corev1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{hav1.AddToScheme, hav1alpha1.AddToScheme, corev1.AddToScheme, appsv1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +144,7 @@ func TestMigrationRestoreStartAllowedWithVerificationGates(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "bundle", Namespace: "default", UID: "bundle-uid"},
 		Immutable:  &yes,
 	}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, bundle).Build()
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, bundle, stoppedSourceFixture("default")).Build()
 	if err := kube.Get(ctx, client.ObjectKeyFromObject(bundle), bundle); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +153,7 @@ func TestMigrationRestoreStartAllowedWithVerificationGates(t *testing.T) {
 	migration := &hav1alpha1.HomeAssistantMigration{
 		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "operation"},
 		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			SourceWorkload:     &hav1alpha1.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
 			Target:             hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
 			Archive:            &hav1alpha1.MigrationArchive{BackupID: "backup", AgentID: "backup.local", Digest: archiveDigest},
 			RestoreScopeDigest: scopeDigest,
@@ -170,24 +170,13 @@ func TestMigrationRestoreStartAllowedWithVerificationGates(t *testing.T) {
 	if err != nil || allowed {
 		t.Fatalf("start without source stop = %t, %v", allowed, err)
 	}
-	migration.Spec.Approvals = append(migration.Spec.Approvals, hav1alpha1.MigrationApproval{ID: "source-stop", Approved: true, Digest: "sha256:" + strings.Repeat("f", 64), TargetUID: "target-uid"})
-	if err := kube.Update(ctx, migration); err != nil {
-		t.Fatal(err)
-	}
-	allowed, err = reconciler.migrationRestoreStartAllowed(ctx, ha)
-	if err != nil || allowed {
-		t.Fatalf("start without proxy binding = %t, %v", allowed, err)
-	}
-	migration.Spec.ProxyCredentialBinding = &hav1alpha1.MigrationProxyCredentialBinding{
-		Bundle:                hav1alpha1.MigrationObjectReference{Name: "bundle", UID: "bundle-uid"},
-		BundleResourceVersion: bundle.ResourceVersion,
-	}
+	migration.Spec.Approvals = append(migration.Spec.Approvals, hav1alpha1.MigrationApproval{ID: "source-stop", Approved: true, Digest: "sha256:" + strings.Repeat("f", 64), TargetUID: "target-uid", SourceUID: "source-uid"})
 	if err := kube.Update(ctx, migration); err != nil {
 		t.Fatal(err)
 	}
 	allowed, err = reconciler.migrationRestoreStartAllowed(ctx, ha)
 	if err != nil || !allowed {
-		t.Fatalf("start with all gates = %t, %v", allowed, err)
+		t.Fatalf("start with restore approval and source stop = %t, %v", allowed, err)
 	}
 }
 
@@ -307,6 +296,30 @@ func TestMigrationRestoreStatefulSetOmitsConfigurationProjections(t *testing.T) 
 			t.Fatalf("restore StatefulSet projected volume %q", volume.Name)
 		}
 	}
+	archive := "sha256:" + strings.Repeat("a", 64)
+	set := "sha256:" + strings.Repeat("b", 64)
+	result := "sha256:" + strings.Repeat("c", 64)
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: ha.Namespace, UID: "operation"},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			Target:            hav1alpha1.MigrationTarget{Name: ha.Name, UID: string(ha.UID)},
+			ExecutionRequests: []hav1alpha1.MigrationExecutionRequest{{Stage: "restore", Target: hav1alpha1.MigrationTarget{Name: ha.Name, UID: string(ha.UID)}, ArchiveDigest: archive, VerificationDigest: set}},
+			Approvals:         []hav1alpha1.MigrationApproval{{ID: "resume", Approved: true, Digest: result, TargetUID: string(ha.UID), ArchiveDigest: archive, VerificationDigest: set}},
+		},
+		Status: hav1alpha1.HomeAssistantMigrationStatus{Phase: "Completed"},
+	}
+	if err := reconciler.Create(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	sts, err = reconciler.buildStatefulSet(context.Background(), ha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mount := range sts.Spec.Template.Spec.Containers[0].VolumeMounts {
+		if mount.MountPath == "/config/configuration.yaml" || mount.MountPath == "/config/unsafe" || mount.MountPath == "/config/secrets.yaml" {
+			t.Fatalf("completed migration overlays recovered configuration at %s", mount.MountPath)
+		}
+	}
 }
 
 func TestMigrationRestoreDoesNotWriteConfigurationOrRouteTraffic(t *testing.T) {
@@ -361,5 +374,31 @@ func TestMigrationRestoreDoesNotWriteConfigurationOrRouteTraffic(t *testing.T) {
 	}
 	if currentService.Spec.Selector["instance"] != "source" {
 		t.Fatal("restore gate modified source routing")
+	}
+}
+
+func TestMigrationRestoreDoesNotCreateConfigurationWhenNoneExists(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{hav1.AddToScheme, hav1alpha1.AddToScheme, appsv1.AddToScheme, corev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ha := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default", UID: "target-uid"},
+		Spec: hav1.HomeAssistantSpec{Alpha: &hav1.AlphaSpec{
+			MigrationRestore: &hav1.MigrationRestoreAlphaSpec{Enabled: true},
+		}},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha).Build()
+	reconciler := &HomeAssistantReconciler{Client: kube, Scheme: scheme}
+	sts, err := reconciler.buildStatefulSet(context.Background(), ha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, volume := range sts.Spec.Template.Spec.Volumes {
+		if volume.Name == "configuration" {
+			t.Fatal("restore StatefulSet injected replacement configuration")
+		}
 	}
 }
