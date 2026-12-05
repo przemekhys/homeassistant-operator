@@ -17,8 +17,21 @@ import (
 // listener and pinned to one certificate. It is not a substitute for isolation
 // of HA's direct port, admission controls, or lifecycle management.
 func NewOnboardingProxy(upstream string, clientCertificate *x509.Certificate) (http.Handler, error) {
+	if clientCertificate == nil || len(clientCertificate.Raw) == 0 {
+		return nil, fmt.Errorf("invalid onboarding proxy configuration")
+	}
+	return newOnboardingProxy(upstream, clientCertificate)
+}
+
+// NewTrustedHomelabOnboardingProxy provides the same restricted routes without
+// transport authentication; it is only suitable for a trusted cluster network.
+func NewTrustedHomelabOnboardingProxy(upstream string) (http.Handler, error) {
+	return newOnboardingProxy(upstream, nil)
+}
+
+func newOnboardingProxy(upstream string, clientCertificate *x509.Certificate) (http.Handler, error) {
 	endpoint, err := url.Parse(upstream)
-	if err != nil || endpoint.Scheme != "http" || endpoint.User != nil || endpoint.Path != "" || endpoint.RawQuery != "" || endpoint.Fragment != "" || clientCertificate == nil || len(clientCertificate.Raw) == 0 {
+	if err != nil || endpoint.Scheme != "http" || endpoint.User != nil || endpoint.Path != "" || endpoint.RawQuery != "" || endpoint.Fragment != "" {
 		return nil, fmt.Errorf("invalid onboarding proxy configuration")
 	}
 	host, port, err := net.SplitHostPort(endpoint.Host)
@@ -26,7 +39,10 @@ func NewOnboardingProxy(upstream string, clientCertificate *x509.Certificate) (h
 	if err != nil || ip == nil || !ip.IsLoopback() || port == "" {
 		return nil, fmt.Errorf("onboarding upstream must use loopback")
 	}
-	expected := sha256.Sum256(clientCertificate.Raw)
+	var expected [32]byte
+	if clientCertificate != nil {
+		expected = sha256.Sum256(clientCertificate.Raw)
+	}
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
 	// Fresh connections and removal of idempotency headers prevent the default
 	// HTTP transport from treating HA mutations as replayable after a failure.
@@ -35,14 +51,16 @@ func NewOnboardingProxy(upstream string, clientCertificate *x509.Certificate) (h
 		http.Error(w, "onboarding upstream unavailable", http.StatusBadGateway)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.PeerCertificates) == 0 {
-			http.Error(w, "client authentication required", http.StatusForbidden)
-			return
-		}
-		actual := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
-		if subtle.ConstantTimeCompare(expected[:], actual[:]) != 1 {
-			http.Error(w, "client authentication required", http.StatusForbidden)
-			return
+		if clientCertificate != nil {
+			if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.PeerCertificates) == 0 {
+				http.Error(w, "client authentication required", http.StatusForbidden)
+				return
+			}
+			actual := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
+			if subtle.ConstantTimeCompare(expected[:], actual[:]) != 1 {
+				http.Error(w, "client authentication required", http.StatusForbidden)
+				return
+			}
 		}
 		route, allowed := onboardingProxyRoute(r.Method, r.URL.Path)
 		if r.URL.RawPath != "" || !allowed {

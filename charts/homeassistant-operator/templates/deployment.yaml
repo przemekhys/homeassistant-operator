@@ -40,6 +40,12 @@ spec:
           args:
             - --leader-elect
             - --health-probe-bind-address=:8081
+            {{- if .Values.migration.execution.enabled }}
+            - --enable-migration-execution
+            - --migration-worker-image={{ include "homeassistant-operator.image" . }}
+            - --migration-worker-service-account={{ .Values.migration.execution.serviceAccount }}
+            - --migration-archive-size={{ .Values.migration.execution.archiveSize }}
+            {{- end }}
             {{- if .Values.metrics.enabled }}
             - --metrics-bind-address={{ .Values.metrics.bindAddress }}
             - --metrics-secure={{ .Values.metrics.secure }}
@@ -69,6 +75,8 @@ spec:
             # image in every migration namespace.
             - name: MIGRATION_WORKER_IMAGE_PULL_SECRETS
               value: {{ .Values.imagePullSecrets | toJson | quote }}
+            - name: MIGRATION_EXECUTION_ENABLED
+              value: {{ .Values.migration.execution.enabled | quote }}
             {{- if .Values.webhook.enabled }}
             - name: MIGRATION_ISOLATION_ADMISSION_ENABLED
               value: "true"

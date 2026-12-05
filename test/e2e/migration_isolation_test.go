@@ -152,3 +152,98 @@ func TestMigrationTargetIsolationOnCluster(t *testing.T) {
 		return probe.Status.Phase == corev1.PodSucceeded
 	}, "additive ingress positive control")
 }
+
+// Requires a disposable cluster whose CNI actually enforces NetworkPolicy.
+func TestMigrationVerificationManagerNetworkPolicyOnCluster(t *testing.T) {
+	if os.Getenv("HA_MIGRATION_BACKUP_CLUSTER") != "true" {
+		t.Skip("requires disposable qualification cluster with NetworkPolicy enforcement")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, networkingv1.AddToScheme, batchv1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := ctrlconfig.GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kube, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := "migration-verification-" + utils.RandomString(8)
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
+	if err := kube.Create(ctx, namespace); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		current := &corev1.Namespace{}
+		if err := kube.Get(context.Background(), client.ObjectKeyFromObject(namespace), current); err != nil {
+			return
+		}
+		if current.UID != namespace.UID {
+			t.Error("test namespace UID changed; teardown refused")
+			return
+		}
+		if err := kube.Delete(context.Background(), current); err != nil {
+			t.Errorf("delete test namespace: %v", err)
+		}
+	})
+	t.Setenv("OPERATOR_NAMESPACE", ns)
+	policy := controller.MigrationTargetIsolationPolicy(ns, "target", "target-id", "worker-id")
+	if err := kube.Create(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	image := "ghcr.io/home-assistant/home-assistant:2026.11.0"
+	if override := os.Getenv("HA_MIGRATION_ISOLATION_IMAGE"); override != "" {
+		image = override
+	}
+	listener := `import http.server,threading
+for port in (8124,8125):
+ s=http.server.HTTPServer(("0.0.0.0",port),http.server.BaseHTTPRequestHandler)
+ threading.Thread(target=s.serve_forever,daemon=True).start()
+threading.Event().wait()`
+	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: ns, Labels: map[string]string{"ha.homeassistant.io/migration-target": "target-id"}}, Spec: corev1.PodSpec{
+		AutomountServiceAccountToken: &no, Containers: []corev1.Container{{Name: "listener", Image: image, Command: []string{"python", "-c", listener}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8125)}}, PeriodSeconds: 1}}},
+	}}
+	if err := kube.Create(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	backupEventually(t, ctx, func() bool {
+		if kube.Get(ctx, client.ObjectKeyFromObject(target), target) != nil {
+			return false
+		}
+		for _, condition := range target.Status.Conditions {
+			if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+				return true
+			}
+		}
+		return false
+	}, "verification listener ready")
+	script := fmt.Sprintf(`import socket,sys
+def reachable(port):
+ try:
+  with socket.create_connection(("%s",port),timeout=4): return True
+ except OSError: return False
+sys.exit(0 if reachable(8125) and not reachable(8124) else 1)`, target.Status.PodIP)
+	probe := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "manager-probe", Namespace: ns, Labels: map[string]string{"control-plane": "controller-manager"}}, Spec: corev1.PodSpec{
+		AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever,
+		Containers: []corev1.Container{{Name: "probe", Image: image, Command: []string{"python", "-c", script}}},
+	}}
+	if err := kube.Create(ctx, probe); err != nil {
+		t.Fatal(err)
+	}
+	backupEventually(t, ctx, func() bool {
+		if kube.Get(ctx, client.ObjectKeyFromObject(probe), probe) != nil {
+			return false
+		}
+		if probe.Status.Phase == corev1.PodFailed {
+			t.Fatal("manager selector could not access 8125 exclusively")
+		}
+		return probe.Status.Phase == corev1.PodSucceeded
+	}, "manager verification access")
+}

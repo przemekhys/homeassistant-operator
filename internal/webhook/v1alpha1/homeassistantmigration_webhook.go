@@ -47,6 +47,9 @@ func (v *HomeAssistantMigrationCustomValidator) ValidateUpdate(
 	if old.Spec.ExecutionProtocol != current.Spec.ExecutionProtocol {
 		return nil, fmt.Errorf("execution protocol is immutable")
 	}
+	if err := validateExecutionHistoryTransition(old, current); err != nil {
+		return nil, err
+	}
 	if old.Spec.ProxyCredentialBinding != nil && !reflect.DeepEqual(old.Spec.ProxyCredentialBinding, current.Spec.ProxyCredentialBinding) {
 		return nil, fmt.Errorf("proxy credential binding is immutable")
 	}
@@ -62,28 +65,6 @@ func (v *HomeAssistantMigrationCustomValidator) ValidateUpdate(
 		}
 		if !found {
 			return nil, fmt.Errorf("execution requests are append-only")
-		}
-	}
-	for _, a := range old.Spec.ExecutionAttempts {
-		found := false
-		for _, n := range current.Spec.ExecutionAttempts {
-			if a == n {
-				found = true
-			}
-		}
-		if !found {
-			return nil, fmt.Errorf("execution attempts are append-only")
-		}
-	}
-	for _, a := range old.Spec.ExecutionDispatches {
-		found := false
-		for _, n := range current.Spec.ExecutionDispatches {
-			if a == n {
-				found = true
-			}
-		}
-		if !found {
-			return nil, fmt.Errorf("execution dispatches are append-only")
 		}
 	}
 	if migrationprotocol.AbortRequested(current) {
@@ -125,12 +106,16 @@ func (v *HomeAssistantMigrationCustomValidator) ValidateUpdate(
 	if old.Annotations["ha.homeassistant.io/migration-request-backup"] != "" &&
 		(old.Spec.SourceEndpoint != current.Spec.SourceEndpoint ||
 			!reflect.DeepEqual(old.Spec.ArchiveStorage, current.Spec.ArchiveStorage) ||
+			!reflect.DeepEqual(old.Spec.TargetVerificationCredential, current.Spec.TargetVerificationCredential) ||
 			!reflect.DeepEqual(old.Spec.SourceTokenSecretRef, current.Spec.SourceTokenSecretRef) ||
 			!reflect.DeepEqual(old.Spec.RecoveryKeySecretRef, current.Spec.RecoveryKeySecretRef)) {
 		return nil, fmt.Errorf("accepted backup request inputs are immutable")
 	}
 	if old.Spec.SourceID != current.Spec.SourceID || old.Spec.Target != current.Spec.Target {
 		return nil, fmt.Errorf("migration source and target are immutable")
+	}
+	if len(old.Spec.ExecutionRequests) > 0 && !reflect.DeepEqual(old.Spec.TargetVerificationCredential, current.Spec.TargetVerificationCredential) {
+		return nil, fmt.Errorf("accepted target verification credential is immutable")
 	}
 	if old.Spec.ReportID != current.Spec.ReportID || old.Spec.BackupScopeDigest != current.Spec.BackupScopeDigest {
 		return nil, fmt.Errorf("migration report and backup scope are immutable")
@@ -148,6 +133,60 @@ func (v *HomeAssistantMigrationCustomValidator) ValidateUpdate(
 		}
 	}
 	return nil, validateHomeAssistantMigration(current)
+}
+
+// validateExecutionHistoryTransition makes the durable boundaries explicit:
+// accepted requests, attempts and dispatches are append-only and a dispatch can
+// only identify an already accepted attempt. This guard deliberately does not
+// authorize a caller; it prevents an update from manufacturing a history shape
+// that could be confused for an allowed external action.
+func validateExecutionHistoryTransition(old, current *hav1alpha1.HomeAssistantMigration) error {
+	if old == nil || current == nil {
+		return fmt.Errorf("migration update requires old and current objects")
+	}
+	if !executionAttemptsSuperset(old.Spec.ExecutionAttempts, current.Spec.ExecutionAttempts) {
+		return fmt.Errorf("execution attempts are append-only")
+	}
+	if !executionAttemptsSuperset(old.Spec.ExecutionDispatches, current.Spec.ExecutionDispatches) {
+		return fmt.Errorf("execution dispatches are append-only")
+	}
+	for _, dispatch := range current.Spec.ExecutionDispatches {
+		if !hasExecutionAttempt(current.Spec.ExecutionAttempts, dispatch) {
+			return fmt.Errorf("execution dispatch requires an accepted attempt")
+		}
+	}
+	if len(old.Spec.ExecutionRequests) > 0 {
+		if !sameVerificationSet(old.Spec.Verification, current.Spec.Verification) {
+			return fmt.Errorf("accepted verification set is immutable")
+		}
+		if len(current.Spec.Approvals) < len(old.Spec.Approvals) {
+			return fmt.Errorf("approvals are immutable after execution request acceptance")
+		}
+		for i := range old.Spec.Approvals {
+			if !reflect.DeepEqual(old.Spec.Approvals[i], current.Spec.Approvals[i]) {
+				return fmt.Errorf("approvals are immutable after execution request acceptance")
+			}
+		}
+	}
+	return nil
+}
+
+func executionAttemptsSuperset(old, current []hav1alpha1.MigrationExecutionAttempt) bool {
+	for _, oldAttempt := range old {
+		if !hasExecutionAttempt(current, oldAttempt) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasExecutionAttempt(attempts []hav1alpha1.MigrationExecutionAttempt, wanted hav1alpha1.MigrationExecutionAttempt) bool {
+	for _, attempt := range attempts {
+		if attempt == wanted {
+			return true
+		}
+	}
+	return false
 }
 
 func sameVerificationSet(a, b []hav1alpha1.MigrationVerificationItem) bool {
@@ -204,6 +243,16 @@ func validateHomeAssistantMigration(migration *hav1alpha1.HomeAssistantMigration
 	if ref := migration.Spec.SourceTokenSecretRef; ref != nil {
 		if strings.TrimSpace(ref.Name) == "" || strings.TrimSpace(ref.Key) == "" || (ref.Optional != nil && *ref.Optional) {
 			return fmt.Errorf("source token Secret reference must have a name, key, and be required")
+		}
+	}
+	if target := migration.Spec.TargetVerificationCredential; target != nil {
+		if strings.TrimSpace(target.Name) == "" || strings.TrimSpace(target.Key) == "" ||
+			strings.TrimSpace(target.UID) == "" || strings.TrimSpace(target.ResourceVersion) == "" {
+			return fmt.Errorf("target verification credential identity must be complete")
+		}
+		if migration.Spec.SourceTokenSecretRef != nil && target.Name == migration.Spec.SourceTokenSecretRef.Name ||
+			migration.Spec.RecoveryKeySecretRef != nil && target.Name == migration.Spec.RecoveryKeySecretRef.Name {
+			return fmt.Errorf("target verification credential must use a separate Secret")
 		}
 	}
 	for _, resolution := range migration.Spec.Resolutions {

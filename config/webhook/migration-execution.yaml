@@ -1,0 +1,56 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: migration-execution-validating-webhook-configuration
+webhooks:
+  - name: vmigrationexecution.ha.homeassistant.io
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    matchConditions:
+      - name: migration-history-or-evidence
+        expression: >-
+          request.resource.resource != 'configmaps' ||
+          (object != null && has(object.metadata.labels) && 'ha.homeassistant.io/migration-uid' in object.metadata.labels) ||
+          (oldObject != null && has(oldObject.metadata.labels) && 'ha.homeassistant.io/migration-uid' in oldObject.metadata.labels)
+    clientConfig:
+      service:
+        name: webhook-service
+        namespace: system
+        path: /validate-migration-execution
+    rules:
+      - apiGroups: ["ha.homeassistant.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["homeassistantmigrations", "homeassistantmigrations/status"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["configmaps"]
+---
+# Cluster-scoped reads required by the migration preflight.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: migration-storage-reader
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: migration-storage-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: migration-storage-reader
+subjects:
+  - kind: ServiceAccount
+    name: controller-manager
+    namespace: system

@@ -87,21 +87,25 @@ func claimMigrationAttempt(ctx context.Context, writer client.Client, op *ha.Hom
 // startMigrationWorker remains disconnected from the production reconciler.
 // The caller must independently establish that isolation is actually enforced.
 func startMigrationWorker(ctx context.Context, kube client.Client, scheme *runtime.Scheme, op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, image, serviceAccount, pvcName string, isolationVerified bool) error {
+	return startMigrationWorkerWithJobOperation(ctx, kube, scheme, op, op, request, image, serviceAccount, pvcName, isolationVerified)
+}
+
+func startMigrationWorkerWithJobOperation(ctx context.Context, kube client.Client, scheme *runtime.Scheme, op, jobOp *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, image, serviceAccount, pvcName string, isolationVerified bool) error {
 	if !isolationVerified || kube == nil || op == nil {
 		return fmt.Errorf("worker isolation is unavailable")
 	}
-	job, err := buildMigrationWorkerJob(scheme, op, request, image, serviceAccount, pvcName)
+	job, err := buildMigrationWorkerJob(scheme, jobOp, request, image, serviceAccount, pvcName)
 	if err != nil {
-		return err
+		return notReady(err.Error())
 	}
 	pvc := &corev1.PersistentVolumeClaim{}
 	if err := kube.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: pvcName}, pvc); err != nil || pvc.UID == "" ||
 		!pvc.DeletionTimestamp.IsZero() || pvc.Status.Phase == corev1.ClaimLost {
-		return fmt.Errorf("archive PVC is unavailable")
+		return notReady("archive PVC is unavailable")
 	}
 	owner := metav1.GetControllerOf(pvc)
 	if owner == nil || owner.UID != op.UID {
-		return fmt.Errorf("archive PVC is not owned by migration")
+		return notReady("archive PVC is not owned by migration")
 	}
 	if err := claimMigrationAttempt(ctx, kube, op, request); err != nil {
 		return err
@@ -114,12 +118,67 @@ func startMigrationWorker(ctx context.Context, kube client.Client, scheme *runti
 	return nil
 }
 
+// startProductionMigrationWorker is the only production entrypoint. The
+// qualification constructor remains test-only and intentionally does not claim
+// that its synthetic isolation callback is live execution evidence.
+func startProductionMigrationWorker(ctx context.Context, kube client.Client, reader client.Reader, scheme *runtime.Scheme, op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, image, serviceAccount, pvcName string) error {
+	if reader == nil || op == nil {
+		return notReady("authoritative migration reader unavailable")
+	}
+	fresh := &ha.HomeAssistantMigration{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(op), fresh); err != nil || fresh.UID != op.UID {
+		return notReady("authoritative migration operation unavailable")
+	}
+	if err := MigrationExecutionGate(fresh); err != nil {
+		return notReady("migration execution gate rejected request")
+	}
+	if request.Stage == "upload" || request.Stage == "restore" {
+		stopped, err := sourceStopVerified(ctx, reader, fresh)
+		if err != nil || !stopped {
+			return notReady("source stop is not verified")
+		}
+	}
+	jobOp := fresh.DeepCopy()
+	if op.Annotations["ha.homeassistant.io/migration-trusted-homelab-http"] == "true" {
+		if jobOp.Annotations == nil {
+			jobOp.Annotations = map[string]string{}
+		}
+		jobOp.Annotations["ha.homeassistant.io/migration-trusted-homelab-http"] = "true"
+	}
+	return startMigrationWorkerWithJobOperation(ctx, kube, scheme, fresh, jobOp, request, image, serviceAccount, pvcName, true)
+}
+
 // buildMigrationWorkerJob only constructs a Job. Creating it requires an
 // already persisted attempt marker and separately enforced worker isolation.
 func buildMigrationWorkerJob(scheme *runtime.Scheme, op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, image, serviceAccount, pvc string) (*batchv1.Job, error) {
-	if scheme == nil || op == nil || op.UID == "" || op.Namespace == "" || image == "" || len(validation.IsDNS1123Subdomain(serviceAccount)) != 0 || len(validation.IsDNS1123Subdomain(pvc)) != 0 || migrationprotocol.ValidateRequest(request) != nil || request.OperationUID != string(op.UID) || request.SourceID != op.Spec.SourceID || request.Target != op.Spec.Target {
-		return nil, fmt.Errorf("invalid migration worker inputs")
+	if err := validateMigrationWorkerInputs(scheme, op, request, image, serviceAccount, pvc); err != nil {
+		return nil, err
 	}
+	if err := validateMigrationWorkerBinding(op, request, pvc); err != nil {
+		return nil, err
+	}
+	imagePullSecrets, err := migrationWorkerImagePullSecrets()
+	if err != nil {
+		return nil, err
+	}
+	job := newMigrationWorkerJob(op, request, image, serviceAccount, pvc, imagePullSecrets)
+	if request.Stage != "backup" {
+		configureOnboardingWorker(op, request, job)
+	}
+	if err := controllerutil.SetControllerReference(op, job, scheme); err != nil {
+		return nil, fmt.Errorf("cannot set worker owner")
+	}
+	return job, nil
+}
+
+func validateMigrationWorkerInputs(scheme *runtime.Scheme, op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, image, serviceAccount, pvc string) error {
+	if scheme == nil || op == nil || op.UID == "" || op.Namespace == "" || image == "" || len(validation.IsDNS1123Subdomain(serviceAccount)) != 0 || len(validation.IsDNS1123Subdomain(pvc)) != 0 || migrationprotocol.ValidateRequest(request) != nil || request.OperationUID != string(op.UID) || request.SourceID != op.Spec.SourceID || request.Target != op.Spec.Target {
+		return fmt.Errorf("invalid migration worker inputs")
+	}
+	return nil
+}
+
+func validateMigrationWorkerBinding(op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, pvc string) error {
 	accepted := false
 	for _, r := range op.Spec.ExecutionRequests {
 		if r.Stage == request.Stage && r.RequestID == request.RequestID {
@@ -127,37 +186,30 @@ func buildMigrationWorkerJob(scheme *runtime.Scheme, op *ha.HomeAssistantMigrati
 		}
 	}
 	if !accepted || (request.Stage == "backup" && (request.ArchiveStorage == nil || request.ArchiveStorage.PVCName != pvc)) {
-		return nil, fmt.Errorf("worker request or archive is not bound")
+		return fmt.Errorf("worker request or archive is not bound")
 	}
-	if request.Stage != "backup" {
-		binding := op.Spec.ProxyCredentialBinding
-		if binding == nil || binding.RequestID == "" || (request.Stage == "upload" && binding.RequestID != request.RequestID) || (request.Stage == "restore" && binding.RequestID != request.UploadRequestID) {
-			return nil, fmt.Errorf("worker proxy credentials are not bound")
-		}
+	if request.Stage == "backup" {
+		return nil
 	}
-	imagePullSecrets, err := migrationWorkerImagePullSecrets()
-	if err != nil {
-		return nil, err
+	binding := op.Spec.ProxyCredentialBinding
+	trustedHTTP := op.Annotations["ha.homeassistant.io/migration-trusted-homelab-http"] == "true"
+	if !trustedHTTP && (binding == nil || binding.RequestID == "" || (request.Stage == "upload" && binding.RequestID != request.RequestID) || (request.Stage == "restore" && binding.RequestID != request.UploadRequestID)) {
+		return fmt.Errorf("worker proxy credentials are not bound")
 	}
+	return nil
+}
+
+func newMigrationWorkerJob(op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, image, serviceAccount, pvc string, imagePullSecrets []corev1.LocalObjectReference) *batchv1.Job {
 	name := migrationWorkerJobName(request.RequestID)
 	zero, deadline := int32(0), int64(3300)
 	no, yes := false, true
 	uid, gid := int64(65532), int64(65532)
-	labels := map[string]string{migrationRequestLabel: strings.TrimPrefix(request.RequestID, "sha256:")[:40]}
-	if request.Stage != "backup" {
-		// The target NetworkPolicy admits the label derived from the upload
-		// request, which also names the credential binding. Restore therefore
-		// keeps that network label and is listed by its own request label.
-		labels[migrationRequestLabel] = strings.TrimPrefix(op.Spec.ProxyCredentialBinding.RequestID, "sha256:")[:40]
-		labels[migrationOnboardingRequestLabel] = strings.TrimPrefix(request.RequestID, "sha256:")[:40]
-	}
-	replaceFailed := batchv1.Failed
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: op.Namespace, Labels: labels}, Spec: batchv1.JobSpec{
-		BackoffLimit: &zero, ActiveDeadlineSeconds: &deadline, PodReplacementPolicy: &replaceFailed,
+	labels := migrationWorkerLabels(op, request)
+	return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: op.Namespace, Labels: labels}, Spec: batchv1.JobSpec{
+		BackoffLimit: &zero, ActiveDeadlineSeconds: &deadline, PodReplacementPolicy: func() *batchv1.PodReplacementPolicy { policy := batchv1.Failed; return &policy }(),
 		Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{
-			ServiceAccountName: serviceAccount, RestartPolicy: corev1.RestartPolicyNever,
-			ImagePullSecrets: imagePullSecrets,
-			SecurityContext:  &corev1.PodSecurityContext{RunAsNonRoot: &yes, RunAsUser: &uid, RunAsGroup: &gid, FSGroup: &gid, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+			ServiceAccountName: serviceAccount, RestartPolicy: corev1.RestartPolicyNever, ImagePullSecrets: imagePullSecrets,
+			SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &yes, RunAsUser: &uid, RunAsGroup: &gid, FSGroup: &gid, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 			Containers: []corev1.Container{{Name: "worker", Image: image, Command: []string{"/migrate-worker"}, Args: []string{"--namespace", op.Namespace, "--migration", op.Name, "--stage", request.Stage, "--request-id", request.RequestID},
 				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &no, ReadOnlyRootFilesystem: &yes, Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
 				Resources:       corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("64Mi")}, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")}},
@@ -166,21 +218,34 @@ func buildMigrationWorkerJob(scheme *runtime.Scheme, op *ha.HomeAssistantMigrati
 			Volumes: []corev1.Volume{{Name: "archive", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: pvc}}}},
 		}},
 	}}
+}
+
+func migrationWorkerLabels(op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest) map[string]string {
+	labels := map[string]string{migrationRequestLabel: strings.TrimPrefix(request.RequestID, "sha256:")[:40]}
 	if request.Stage != "backup" {
+		if op.Spec.ProxyCredentialBinding != nil {
+			labels[migrationRequestLabel] = strings.TrimPrefix(op.Spec.ProxyCredentialBinding.RequestID, "sha256:")[:40]
+		}
+		labels[migrationOnboardingRequestLabel] = strings.TrimPrefix(request.RequestID, "sha256:")[:40]
+	}
+	return labels
+}
+
+func configureOnboardingWorker(op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, job *batchv1.Job) {
+	container := &job.Spec.Template.Spec.Containers[0]
+	container.VolumeMounts[0].ReadOnly = true
+	job.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly = true
+	if op.Annotations["ha.homeassistant.io/migration-trusted-homelab-http"] == "true" {
+		container.Env = append(container.Env,
+			corev1.EnvVar{Name: "MIGRATION_TRUSTED_HOMELAB_HTTP", Value: "true"},
+			corev1.EnvVar{Name: "MIGRATION_ONBOARDING_ENDPOINT", Value: fmt.Sprintf("http://%s.%s.svc:8124", request.Target.Name, op.Namespace)},
+		)
+	} else {
 		job.Spec.Template.Spec.Volumes = append(job.Spec.Template.Spec.Volumes, corev1.Volume{Name: "migration-proxy-worker", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: proxyWorkerCredentialName(op.Spec.ProxyCredentialBinding.Bundle.Name)}}})
-		container := &job.Spec.Template.Spec.Containers[0]
-		// Upload and restore only read the archive; a writable mount would let a
-		// compromised worker alter the bytes its descriptor vouches for.
-		container.VolumeMounts[0].ReadOnly = true
-		job.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly = true
 		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: "migration-proxy-worker", MountPath: "/var/run/migration-worker", ReadOnly: true})
 		container.Env = append(container.Env, corev1.EnvVar{Name: "MIGRATION_ONBOARDING_ENDPOINT", Value: fmt.Sprintf("https://%s.%s.svc:8124", request.Target.Name, op.Namespace)})
-		container.Args = append(container.Args, "--mode", "dispatch-onboarding")
 	}
-	if err := controllerutil.SetControllerReference(op, job, scheme); err != nil {
-		return nil, fmt.Errorf("cannot set worker owner")
-	}
-	return job, nil
+	container.Args = append(container.Args, "--mode", "dispatch-onboarding")
 }
 
 func migrationWorkerJobName(requestID string) string {

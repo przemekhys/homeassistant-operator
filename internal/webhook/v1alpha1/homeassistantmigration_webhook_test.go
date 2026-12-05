@@ -38,6 +38,57 @@ func TestDispatchAfterAbort(t *testing.T) {
 	}
 }
 
+func TestExecutionHistoryRejectsManufacturedDispatchAndApprovalMutation(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	verification := []hav1alpha1.MigrationVerificationItem{{Kind: "TodoItems", ID: "todo.test", ExpectedDigest: digest}}
+	requestDigest, err := migrationprotocol.VerificationDigest(verification)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := hav1alpha1.MigrationExecutionRequest{
+		Version: "v1", Stage: "backup", OperationUID: "op", SourceID: "source",
+		Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target"}, ReportID: "report",
+		ScopeDigest: digest, VerificationDigest: requestDigest,
+	}
+	request.RequestID, err = migrationprotocol.RequestID(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := hav1alpha1.MigrationExecutionAttempt{Stage: "backup", RequestID: request.RequestID}
+	old := &hav1alpha1.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{UID: "op"}, Spec: hav1alpha1.HomeAssistantMigrationSpec{
+		ExecutionProtocol: "v1", SourceID: "source", Target: request.Target, ReportID: "report",
+		Verification: verification, ExecutionRequests: []hav1alpha1.MigrationExecutionRequest{request},
+		ExecutionAttempts: []hav1alpha1.MigrationExecutionAttempt{attempt},
+		Approvals:         []hav1alpha1.MigrationApproval{{ID: "backup", Digest: "report", Approved: true}},
+	}}
+	validator := &HomeAssistantMigrationCustomValidator{}
+
+	manufactured := old.DeepCopy()
+	manufactured.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{{Stage: "restore", RequestID: "sha256:forged"}}
+	if _, err := validator.ValidateUpdate(context.Background(), old, manufactured); err == nil ||
+		!strings.Contains(err.Error(), "dispatch requires an accepted attempt") {
+		t.Fatalf("manufactured dispatch accepted: %v", err)
+	}
+
+	mutatedApproval := old.DeepCopy()
+	mutatedApproval.Spec.Approvals[0].Approved = false
+	if _, err := validator.ValidateUpdate(context.Background(), old, mutatedApproval); err == nil ||
+		!strings.Contains(err.Error(), "approvals are immutable") {
+		t.Fatalf("approval mutation accepted: %v", err)
+	}
+
+	valid := old.DeepCopy()
+	valid.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{attempt}
+	if err := validateExecutionHistoryTransition(old, valid); err != nil {
+		t.Fatalf("valid dispatch transition rejected: %v", err)
+	}
+	laterApproval := old.DeepCopy()
+	laterApproval.Spec.Approvals = append(laterApproval.Spec.Approvals, hav1alpha1.MigrationApproval{ID: "source-stop", Approved: true})
+	if err := validateExecutionHistoryTransition(old, laterApproval); err != nil {
+		t.Fatalf("later lifecycle approval rejected: %v", err)
+	}
+}
+
 func TestCreateRejectsExecutionHistory(t *testing.T) {
 	base := &hav1alpha1.HomeAssistantMigration{Spec: hav1alpha1.HomeAssistantMigrationSpec{
 		SourceID: "source", Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target"},
@@ -159,6 +210,28 @@ func TestSourceTokenReferenceMustBeRequiredAndComplete(t *testing.T) {
 		if err := validateHomeAssistantMigration(migration); err == nil {
 			t.Fatalf("accepted invalid reference: %#v", ref)
 		}
+	}
+}
+
+func TestTargetVerificationCredentialMustBePinnedAndSeparate(t *testing.T) {
+	op := &hav1alpha1.HomeAssistantMigration{Spec: hav1alpha1.HomeAssistantMigrationSpec{
+		SourceID: "source", Target: hav1alpha1.MigrationTarget{Name: "target", UID: "uid"},
+		SourceTokenSecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "source"}, Key: "token"},
+		RecoveryKeySecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "recovery"}, Key: "key"},
+	}}
+	for _, identity := range []hav1alpha1.MigrationSecretIdentity{
+		{Name: "target", Key: "token", UID: "uid"},
+		{Name: "source", Key: "token", UID: "uid", ResourceVersion: "1"},
+		{Name: "recovery", Key: "token", UID: "uid", ResourceVersion: "1"},
+	} {
+		op.Spec.TargetVerificationCredential = &identity
+		if err := validateHomeAssistantMigration(op); err == nil {
+			t.Fatalf("accepted invalid target identity: %#v", identity)
+		}
+	}
+	op.Spec.TargetVerificationCredential = &hav1alpha1.MigrationSecretIdentity{Name: "target", Key: "token", UID: "uid", ResourceVersion: "1"}
+	if err := validateHomeAssistantMigration(op); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -76,6 +76,14 @@ func TestMigrationArchivePVCCreateOnlyAndOwned(t *testing.T) {
 	if err := kube.Get(ctx, client.ObjectKeyFromObject(op), op); err != nil {
 		t.Fatal(err)
 	}
+	op.Status.Execution = &ha.MigrationExecutionStatus{Preflight: &ha.MigrationPreflightStatus{
+		Ready: true,
+		Checks: []ha.MigrationPreflightCheck{
+			{ID: "execution-safety", Result: "Pass"},
+			{ID: "isolation", Result: "Pass"},
+			{ID: "isolation-probe", Result: "Pass"},
+		},
+	}}
 	if err := ensureMigrationArchivePVC(ctx, kube, kube.Scheme(), op, *r, resource.MustParse("1Gi"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +149,14 @@ func TestMigrationWorkerCreationRequiresIsolationAndNeverRecreates(t *testing.T)
 	if err := kube.Create(ctx, pvc); err != nil {
 		t.Fatal(err)
 	}
+	op.Status.Execution = &ha.MigrationExecutionStatus{Preflight: &ha.MigrationPreflightStatus{
+		Ready: true,
+		Checks: []ha.MigrationPreflightCheck{
+			{ID: "execution-safety", Result: "Pass"},
+			{ID: "isolation", Result: "Pass"},
+			{ID: "isolation-probe", Result: "Pass"},
+		},
+	}}
 	if err := startMigrationWorker(ctx, kube, scheme, op, *r, "operator:test", "worker-sa", "archive", false); err == nil {
 		t.Fatal("unisolated worker accepted")
 	}

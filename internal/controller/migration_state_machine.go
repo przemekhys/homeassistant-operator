@@ -162,6 +162,9 @@ func migrationObservedStage(request ha.MigrationExecutionRequest, observed migra
 	}
 	switch observed.Phase {
 	case "Blocked":
+		if request.Stage == "restore" && observed.BlockedReason == "TargetVerificationCredentialUnavailable" {
+			return "Blocked", observed.BlockedReason
+		}
 		if request.Stage == "backup" && (backupTerminalReason(observed.BlockedReason) || observed.BlockedReason == "BackupObservationRetryExhausted") && strings.TrimSpace(observed.JobID) != "" {
 			return "Blocked", observed.BlockedReason
 		}

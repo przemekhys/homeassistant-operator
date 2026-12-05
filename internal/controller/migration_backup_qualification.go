@@ -298,6 +298,9 @@ func (o *migrationBackupQualification) Observe(
 			}
 		}
 	}
+	if o.options.VerifyIsolation(ctx, op) != nil {
+		return observed, fmt.Errorf("backup observation isolation unavailable")
+	}
 	return o.continueObservation(ctx, op, r, jobs, observed)
 }
 
@@ -365,9 +368,6 @@ func (o *migrationBackupQualification) continueObservation(
 	}
 	if time.Since(latest) < time.Minute {
 		return observed, nil
-	}
-	if o.options.VerifyIsolation(ctx, op) != nil {
-		return observed, fmt.Errorf("backup observation isolation unavailable")
 	}
 	pvc := &corev1.PersistentVolumeClaim{}
 	if r.ArchiveStorage == nil {

@@ -168,6 +168,33 @@ webhooks:
         apiVersions: ["v1alpha1"]
         operations: ["CREATE", "UPDATE"]
         resources: ["homeassistantmigrations"]
+  # Execution history is controller-owned. This webhook must remain fail-closed
+  # independently of the general CR validation failure policy.
+  - name: vmigrationexecution.ha.homeassistant.io
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    matchConditions:
+      - name: migration-history-or-evidence
+        expression: >-
+          request.resource.resource != 'configmaps' ||
+          (object != null && has(object.metadata.labels) && 'ha.homeassistant.io/migration-uid' in object.metadata.labels) ||
+          (oldObject != null && has(oldObject.metadata.labels) && 'ha.homeassistant.io/migration-uid' in oldObject.metadata.labels)
+    clientConfig:
+      service:
+        name: {{ $svcName }}
+        namespace: {{ $ns }}
+        path: /validate-migration-execution
+    rules:
+      - apiGroups: ["ha.homeassistant.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["homeassistantmigrations", "homeassistantmigrations/status"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["configmaps"]
   - name: vhomeassistant-v1.kb.io
     admissionReviewVersions: ["v1"]
     sideEffects: None
