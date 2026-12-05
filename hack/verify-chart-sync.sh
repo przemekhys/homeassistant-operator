@@ -11,10 +11,22 @@ cd "$ROOT"
 source "$ROOT/hack/lib-helm.sh"
 
 echo "==> Regenerating chart from config/ to detect drift"
-KUSTOMIZE="${KUSTOMIZE:-}" YQ="${YQ:-}" HELM_CHART_DIR="$HELM_CHART_DIR" "$ROOT/hack/sync-chart-from-config.sh" >/dev/null
-
 paths=("$HELM_CHART_DIR/crds" "$HELM_CHART_DIR/templates/clusterrole.yaml" "$HELM_CHART_DIR/templates/role.yaml")
-if ! git diff --quiet -- "${paths[@]}"; then
+before="$(mktemp)"
+after="$(mktemp)"
+trap 'rm -f "$before" "$after"' EXIT
+
+# Compare the generated region before and after sync rather than against HEAD.
+# This permits an intentional, currently uncommitted generated update (for
+# example a CRD change made by controller-gen) while still detecting whether
+# running the sync would modify the chart.
+content_sums() {
+  find "${paths[@]}" -type f -print0 | sort -z | xargs -0 sha256sum
+}
+content_sums > "$before"
+KUSTOMIZE="${KUSTOMIZE:-}" YQ="${YQ:-}" HELM_CHART_DIR="$HELM_CHART_DIR" "$ROOT/hack/sync-chart-from-config.sh" >/dev/null
+content_sums > "$after"
+if ! cmp -s "$before" "$after"; then
   echo "❌ Chart is out of sync with config/. Diff:" >&2
   git --no-pager diff -- "${paths[@]}" >&2
   echo "" >&2

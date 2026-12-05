@@ -45,6 +45,11 @@ echo "==> Upgrade target (N): working-tree chart + locally built operator ($(git
 
 trap 'hh_k3d_cleanup "$CLUSTER"' EXIT
 
+operator_deployment() {
+  kubectl -n "$NS" get deployment -l control-plane=controller-manager \
+    -o jsonpath='{.items[0].metadata.name}'
+}
+
 echo "==> Creating fresh k3d cluster '$CLUSTER'"
 hh_k3d_create "$CLUSTER" "$K3D_MEMORY"
 
@@ -61,6 +66,12 @@ helm install "$RELEASE" "$HELM_CHART_DIR" \
   --wait --timeout 180s
 hh_wait_ready "$NS"
 hh_assert_crds
+if kubectl -n "$NS" get deployment "$(operator_deployment)" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="MIGRATION_EXECUTION_ENABLED")].value}' | grep -qx false; then
+  echo "    ✅ migration execution is default-off"
+else
+  echo "❌ migration execution is not default-off" >&2
+  exit 1
+fi
 # Part 1 already proves the default install (webhook off) needs no cert-manager
 # on a clean cluster — the chart never installs or requires cert-manager.
 echo "    ✅ fresh install OK (no cert-manager required)"
@@ -81,8 +92,15 @@ helm upgrade "$RELEASE" "$HELM_CHART_DIR" \
   --namespace "$NS" \
   --set image.repository="$IMG_REPO" --set image.tag="$IMG_TAG" --set image.pullPolicy=IfNotPresent \
   --set webhook.enabled=true --set webhook.certManager.enabled=true \
+  --set migration.execution.enabled=true \
   --wait --timeout 180s
 hh_wait_ready "$NS"
+if kubectl -n "$NS" get deployment "$(operator_deployment)" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="MIGRATION_EXECUTION_ENABLED")].value}' | grep -qx true; then
+  echo "    ✅ migration execution can be enabled"
+else
+  echo "❌ migration execution did not enable" >&2
+  exit 1
+fi
 
 # Scope to the operator's own ValidatingWebhookConfiguration — cert-manager ships
 # its own VWC, so a cluster-wide check could false-positive on that instead.
@@ -146,9 +164,16 @@ echo "    [release upgrade step] helm upgrade to HEAD"
 helm upgrade "$RELEASE" "$HELM_CHART_DIR" \
   --namespace "$NS" \
   --set image.repository="$IMG_REPO" --set image.tag="$IMG_TAG" --set image.pullPolicy=IfNotPresent \
+  --set migration.execution.enabled=true \
   --wait --timeout 180s
 hh_wait_ready "$NS"
 hh_assert_crds
+if kubectl -n "$NS" get deployment "$(operator_deployment)" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="MIGRATION_EXECUTION_ENABLED")].value}' | grep -qx true; then
+  echo "    ✅ migration execution survives chart upgrade when explicitly enabled"
+else
+  echo "❌ migration execution was not enabled after chart upgrade" >&2
+  exit 1
+fi
 
 if kubectl -n "$NS" get homeassistantconfiguration e2e-upgrade-probe >/dev/null; then
   echo "    ✅ pre-existing CR survived the upgrade"
