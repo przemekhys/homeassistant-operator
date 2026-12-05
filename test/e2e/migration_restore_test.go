@@ -19,7 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 )
 
-// TestMigrationRestoreCancellationAndGarbageCollection exercises T069 on a real
+// TestMigrationRestoreCancellationAndGarbageCollection exercises cancellation on a real
 // API server: cancellation stops local worker Jobs without releasing the
 // finalizer, deletion waits for local Pods, and the archive PVC is garbage
 // collected only after the finalizer is released. It never contacts Home

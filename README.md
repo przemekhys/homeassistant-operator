@@ -76,7 +76,14 @@ GitOps is optional: the operator manages the same resources whether you apply th
 
 This project is a good fit if you already run Kubernetes, are comfortable with YAML, and want to manage selected parts of Home Assistant through Kubernetes resources.
 
-**Start with a new installation or a separate instance to try it out.** Migrating an existing Home Assistant installation is possible, but the process is not yet documented or validated end to end. A dedicated migration tool and accompanying documentation are planned.
+**Start with a new installation or a separate instance to try it out.** Existing
+instance migration is an experimental, trusted-homelab workflow. A local
+package contains the `ha-operator-migrate` CLI and a guide for scan, import,
+explicit approvals, verification, and manual handover. Migration execution is
+default-off; it does not stop the source, move traffic, or roll back an
+accepted Home Assistant request. It has not received an independent user trial.
+See the [migration guide](docs/how-to/migrate-existing-instance.md) before
+attempting it.
 
 Using Kubernetes resources and the Home Assistant UI side by side is a supported way to work, not a migration stage. Give each element one owner: for anything you hand over to the operator, update its resource declaration, because the operator will restore that state if you edit it in the UI. Everything else can stay UI-managed.
 

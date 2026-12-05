@@ -240,6 +240,7 @@ make test-e2e-network-policy             # NetworkPolicy enforcement (1 spec)
 make test-e2e-pod-security                # Pod Security Standards (2 specs)
 make test-e2e-community-repository       # All HACS-style categories and lifecycle (4 specs)
 HA_VERSION=2026.10.4 make test-e2e-backup K3D_CLUSTER_E2E=ha-backup-validation-e2e  # Native backup checks
+make test-e2e-migration-cli              # Packaged migration CLI on an isolated cluster
 ```
 
 `test-e2e-critical-a` keeps its eight-minute budget and excludes the labelled
@@ -251,6 +252,20 @@ loopback-only Container in HA 2026.10.4. It does not verify external agents,
 provider-specific destination failure, external databases, or Home Assistant
 OS Apps. The separate CI backup job allows 25 minutes for the Ginkgo suite
 and 48 minutes for the whole job, including setup and failure diagnostics.
+
+### Packaged migration CLI E2E
+
+`make test-e2e-migration-cli` is a separate long-running migration job. It
+creates its own disposable k3d cluster and kubeconfig, builds/packages the CLI,
+and runs `TestMigrationCLIOnCluster` without using the user's active context.
+It is not included in `test-e2e-backup`: the migration path has an independent
+45-minute suite budget (55 minutes for CI setup and cleanup) because it covers
+the complete backup/restore/verification and manual-handover protocol.
+
+The runner requires an executable `MIGRATION_CLI_E2E_FIXTURE` which installs
+the chart/manager and creates the disposable source/target fixture. This
+separation prevents ordinary local e2e runs from accidentally operating a
+user's cluster.
 
 ### Native backup validation record
 

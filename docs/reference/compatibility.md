@@ -15,12 +15,13 @@ On Kubernetes 1.30–1.32, the migration CRD requires the default-enabled
 stable in Kubernetes 1.33. Clusters with that feature gate disabled cannot
 install the migration CRD.
 
-Migration workloads that use reserved proxy credentials require the Kubernetes
-Job and StatefulSet controllers to authenticate with their individual service
-accounts (`--use-service-account-credentials` on kube-controller-manager).
-The isolation webhook rejects credential-bound Pods created under a shared
-controller-manager identity. This requirement applies to migration execution,
-not to the operator's normal reconciliation.
+In profiles that enable the optional isolation webhook, migration workloads
+that use reserved proxy credentials require the Kubernetes Job and StatefulSet
+controllers to authenticate with their individual service accounts
+(`--use-service-account-credentials` on kube-controller-manager). The webhook
+then rejects credential-bound Pods created under a shared controller-manager
+identity. The homelab migration MVP does not require this webhook, NetworkPolicy
+or CNI probes, and does not claim cryptographic workload identity.
 
 ## Home Assistant
 
@@ -97,6 +98,37 @@ egress; worker RBAC did not permit listing or watching Secrets.
 `BackupReady` describes a verified restore input, not a successful restore or
 working integrations. Backup settings and key stability remain an explicit
 operational requirement, not an atomic HA lock.
+
+#### Trusted-homelab migration scope
+
+Migration execution is an experimental, default-off profile for one trusted
+Kubernetes cluster. It was exercised with Home Assistant Container **2026.11.0**,
+the versions listed above, a fresh target PVC, and manual source stop and traffic
+cutover. It uses bounded internal HTTP for target verification; that transport
+does not provide mTLS or confidentiality and is not suitable for shared or
+untrusted clusters.
+
+The supported CLI path is `scan`, `import`, `preflight`, bound stage
+`approve`, `status`, `verify`, `cancel`, and `resolve abort`. `verify` reads
+the controller-published result rather than opening HA's port directly.
+`resume` and `manual-cutover` are separate approvals. The operator never
+changes source replicas or routing.
+
+External-backup observation, diagnostic export, the packaged full CLI E2E
+runner, release artifacts/signatures, and the complete acceptance matrix remain
+unqualified or deferred. This profile does not qualify HA OS, external
+databases or backup agents, shared-cluster isolation, automatic rollback, or
+automatic traffic cutover.
+
+### Migration CLI and operator version
+
+The migration CLI (`ha-operator-migrate`) is supported only with the operator
+release of the same tag and commit; mixing versions is unsupported. The packaged
+CLI reports its operator version, commit and HA profile through
+`ha-operator-migrate version`, and those values must match the installed
+operator's `appVersion` and commit. The qualified Home Assistant version remains
+Container **2026.11.0** (see above). Pre-publication local artifacts are not a
+versioned release and must not be presented as one.
 
 ### Experimental migration restore
 

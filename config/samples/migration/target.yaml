@@ -1,0 +1,13 @@
+apiVersion: ha.homeassistant.io/v1
+kind: HomeAssistant
+metadata:
+  name: migrated-home-assistant
+  namespace: home-assistant
+spec:
+  image: ghcr.io/home-assistant/home-assistant
+  version: 2026.11.0
+  alpha:
+    migrationRestore:
+      enabled: true
+  bootstrap:
+    enabled: false
