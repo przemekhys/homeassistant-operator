@@ -119,6 +119,8 @@ func TestClassifyTransportResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
 
 	tests := []struct {
 		name       string
@@ -136,7 +138,10 @@ func TestClassifyTransportResult(t *testing.T) {
 		{"server error", context.Background(), &http.Response{StatusCode: 503}, nil, operationHealth, resultFailure, statusClass5xx},
 		{"network failure", context.Background(), nil, errors.New("dial failed"), operationHealth, resultFailure, statusClassNetwork},
 		{"timeout", context.Background(), nil, context.DeadlineExceeded, operationHealth, resultFailure, statusClassTimeout},
+		{"client timeout cancellation race", deadlinePendingContext{Context: context.Background()}, nil, errors.New("net/http: request canceled"), operationHealth, resultFailure, statusClassTimeout},
+		{"unrelated cancellation", context.Background(), nil, errors.New("net/http: request canceled"), operationHealth, resultFailure, statusClassNetwork},
 		{"canceled", context.Background(), nil, context.Canceled, operationHealth, resultCanceled, statusClassOther},
+		{"caller cancellation takes precedence", deadlinePendingContext{Context: canceled}, nil, errors.New("net/http: request canceled"), operationHealth, resultCanceled, statusClassOther},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -147,6 +152,14 @@ func TestClassifyTransportResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Models the short interval when the client's legacy timer has fired but the
+// request context's deadline timer has not yet published its error.
+type deadlinePendingContext struct{ context.Context }
+
+func (deadlinePendingContext) Deadline() (time.Time, bool) {
+	return time.Now().Add(-time.Second), true
 }
 
 func TestHealthCheckUnauthorizedIsSuccess(t *testing.T) {

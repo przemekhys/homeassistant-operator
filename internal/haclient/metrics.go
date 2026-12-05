@@ -145,6 +145,14 @@ func classifyTransportResult(
 			isTimeout(err) {
 			return resultFailure, statusClassTimeout
 		}
+		// http.Client uses both a context deadline and the legacy Request.Cancel
+		// timer for wrapped transports. The legacy timer may fire first, returning
+		// this error just before the context reports DeadlineExceeded.
+		if ctx != nil && err.Error() == "net/http: request canceled" {
+			if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+				return resultFailure, statusClassTimeout
+			}
+		}
 		return resultFailure, statusClassNetwork
 	}
 	if resp == nil {
