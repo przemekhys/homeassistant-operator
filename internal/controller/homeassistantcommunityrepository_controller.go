@@ -92,11 +92,14 @@ var activationSettleDelay = 90 * time.Second
 // communityRepositoryConfigMapEntry is one entry in the aggregate ConfigMap's
 // repositories.json.
 type communityRepositoryConfigMapEntry struct {
-	Category       string `json:"category"`
-	Repository     string `json:"repository"`
-	Ref            string `json:"ref"`
-	ResolvedTarget string `json:"resolvedTarget"`
-	SourcePath     string `json:"sourcePath"`
+	Category         string `json:"category"`
+	Repository       string `json:"repository"`
+	Ref              string `json:"ref"`
+	ResolvedTarget   string `json:"resolvedTarget"`
+	SourcePath       string `json:"sourcePath"`
+	SourceType       string `json:"sourceType,omitempty"`
+	ReleaseAssetID   int64  `json:"releaseAssetID,omitempty"`
+	ReleaseAssetSize int64  `json:"releaseAssetSize,omitempty"`
 }
 
 type communityRepositoriesConfigMapPayload struct {
@@ -188,6 +191,9 @@ func (r *HomeAssistantCommunityRepositoryReconciler) reconcile(ctx context.Conte
 
 	switch repo.Status.Phase {
 	case hav1.CommunityRepositoryPhaseInstalling:
+		if repo.Status.ObservedGeneration != repo.Generation {
+			return r.reconcileValidating(ctx, ha, repo)
+		}
 		return r.reconcileInstalling(ctx, ha, repo)
 	case hav1.CommunityRepositoryPhaseInstalled:
 		if repo.Status.ObservedGeneration != repo.Generation {
@@ -201,6 +207,11 @@ func (r *HomeAssistantCommunityRepositoryReconciler) reconcile(ctx context.Conte
 		// them even without a spec change. Other Failed reasons (CategoryMismatch,
 		// StructureInvalid) only change if the user edits spec.
 		retryable := cond != nil && (cond.Reason == reasonRepoUnreachable || cond.Reason == reasonRepoTargetConflict)
+		if repo.Status.ObservedGeneration == repo.Generation && repo.Status.NextRetryTime != nil {
+			if remaining := time.Until(repo.Status.NextRetryTime.Time); remaining > 0 {
+				return ctrl.Result{RequeueAfter: remaining}, nil
+			}
+		}
 		if repo.Status.ObservedGeneration != repo.Generation || retryable {
 			return r.reconcileValidating(ctx, ha, repo)
 		}
@@ -240,9 +251,24 @@ func (r *HomeAssistantCommunityRepositoryReconciler) reconcileValidating(
 		)
 	}
 
-	resolved, err := communityrepo.ValidateAndResolve(extracted, communityrepo.Category(repo.Spec.Category))
+	resolved, err := communityrepo.ValidateAndResolveWithRelease(ctx, extracted,
+		communityrepo.Category(repo.Spec.Category), repo.Spec.Repository, repo.Spec.Ref,
+		communityrepo.Source(repo.Spec.Source))
 	if err != nil {
 		reason := reasonRepoStructureInvalid
+		if errors.Is(err, communityrepo.ErrRepositoryUnreachable) {
+			delay := 30 * time.Second
+			var retryAfter *communityrepo.RetryAfterError
+			if errors.As(err, &retryAfter) {
+				if retryAfter.Delay > delay {
+					delay = retryAfter.Delay
+				}
+				// Round up because metav1.Time serializes whole seconds.
+				nextRetry := metav1.NewTime(time.Now().Add(delay).Truncate(time.Second).Add(time.Second))
+				repo.Status.NextRetryTime = &nextRetry
+			}
+			return r.setPhase(ctx, repo, hav1.CommunityRepositoryPhaseFailed, reasonRepoUnreachable, err.Error(), delay)
+		}
 		if errors.Is(err, communityrepo.ErrCategoryMismatch) {
 			reason = reasonRepoCategoryMismatch
 		}
@@ -646,11 +672,14 @@ func (r *HomeAssistantCommunityRepositoryReconciler) upsertConfigMapEntry(
 		delete(entries, entryKey(string(repo.Spec.Category), previousResolvedTarget))
 	}
 	entries[entryKey(string(repo.Spec.Category), resolved.ResolvedTarget)] = communityRepositoryConfigMapEntry{
-		Category:       string(repo.Spec.Category),
-		Repository:     repo.Spec.Repository,
-		Ref:            repo.Spec.Ref,
-		ResolvedTarget: resolved.ResolvedTarget,
-		SourcePath:     resolved.SourcePath,
+		Category:         string(repo.Spec.Category),
+		Repository:       repo.Spec.Repository,
+		Ref:              repo.Spec.Ref,
+		ResolvedTarget:   resolved.ResolvedTarget,
+		SourcePath:       resolved.SourcePath,
+		SourceType:       resolved.SourceType,
+		ReleaseAssetID:   resolved.ReleaseAssetID,
+		ReleaseAssetSize: resolved.ReleaseAssetSize,
 	}
 	return r.writeConfigMap(ctx, cm, entries)
 }
@@ -818,6 +847,10 @@ func (r *HomeAssistantCommunityRepositoryReconciler) setPhase(
 		previousStatus := repo.DeepCopy().Status
 		repo.Status.Phase = phase
 		repo.Status.ObservedGeneration = evaluatedGeneration
+
+		if phase != hav1.CommunityRepositoryPhaseFailed {
+			repo.Status.NextRetryTime = nil
+		}
 
 		if phase == hav1.CommunityRepositoryPhaseInstalling {
 			if repo.Status.InstallingSince == nil {

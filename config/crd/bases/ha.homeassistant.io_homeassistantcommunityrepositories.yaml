@@ -98,6 +98,18 @@ spec:
                   a full URL.
                 pattern: ^[\w.-]+/[\w.-]+$
                 type: string
+              source:
+                default: auto
+                description: |-
+                  Source selects the installation source. auto prefers matching plugin release
+                  assets unless hacs.json sets content_in_root, then falls back to the archive.
+                  archive uses only the source archive. release requires a matching exact-tag
+                  JavaScript asset and is supported only for plugins.
+                enum:
+                - auto
+                - archive
+                - release
+                type: string
             required:
             - category
             - homeAssistantRef
@@ -183,6 +195,12 @@ spec:
                 description: LastError contains a human-readable error message from
                   the last failed operation.
                 type: string
+              nextRetryTime:
+                description: |-
+                  NextRetryTime is the earliest retry requested by the release API.
+                  A spec change bypasses this delay.
+                format: date-time
+                type: string
               observedGeneration:
                 description: ObservedGeneration reflects the generation most recently
                   observed by the controller.
@@ -192,8 +210,8 @@ spec:
                 description: Phase is the current lifecycle phase.
                 type: string
               resolvedTarget:
-                description: ResolvedTarget is the source-manifest install target
-                  used for conflict detection.
+                description: ResolvedTarget is the install target used for conflict
+                  detection.
                 type: string
             type: object
         type: object

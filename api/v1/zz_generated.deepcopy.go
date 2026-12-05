@@ -1016,6 +1016,10 @@ func (in *HomeAssistantCommunityRepositoryStatus) DeepCopyInto(out *HomeAssistan
 		in, out := &in.InstallingSince, &out.InstallingSince
 		*out = (*in).DeepCopy()
 	}
+	if in.NextRetryTime != nil {
+		in, out := &in.NextRetryTime, &out.NextRetryTime
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]metav1.Condition, len(*in))

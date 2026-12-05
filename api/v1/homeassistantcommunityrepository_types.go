@@ -31,6 +31,16 @@ const (
 	CategoryTemplate     CommunityRepositoryCategory = "template"
 )
 
+// CommunityRepositorySource controls whether content comes from a source archive or release asset.
+// +kubebuilder:validation:Enum=auto;archive;release
+type CommunityRepositorySource string
+
+const (
+	CommunityRepositorySourceAuto    CommunityRepositorySource = "auto"
+	CommunityRepositorySourceArchive CommunityRepositorySource = "archive"
+	CommunityRepositorySourceRelease CommunityRepositorySource = "release"
+)
+
 // HomeAssistantCommunityRepositorySpec defines the desired state of a
 // HomeAssistantCommunityRepository.
 type HomeAssistantCommunityRepositorySpec struct {
@@ -53,6 +63,14 @@ type HomeAssistantCommunityRepositorySpec struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:Pattern=`^[\w][\w.\-/]*$`
 	Ref string `json:"ref"`
+
+	// Source selects the installation source. auto prefers matching plugin release
+	// assets unless hacs.json sets content_in_root, then falls back to the archive.
+	// archive uses only the source archive. release requires a matching exact-tag
+	// JavaScript asset and is supported only for plugins.
+	// +kubebuilder:default=auto
+	// +optional
+	Source CommunityRepositorySource `json:"source,omitempty"`
 }
 
 // CommunityRepositoryPhase is the reconciliation lifecycle phase of a
@@ -79,7 +97,7 @@ type HomeAssistantCommunityRepositoryStatus struct {
 	// +optional
 	InstalledVersion string `json:"installedVersion,omitempty"`
 
-	// ResolvedTarget is the source-manifest install target used for conflict detection.
+	// ResolvedTarget is the install target used for conflict detection.
 	// +optional
 	ResolvedTarget string `json:"resolvedTarget,omitempty"`
 
@@ -90,6 +108,11 @@ type HomeAssistantCommunityRepositoryStatus struct {
 	// InstallingSince records when the resource most recently entered Installing.
 	// +optional
 	InstallingSince *metav1.Time `json:"installingSince,omitempty"`
+
+	// NextRetryTime is the earliest retry requested by the release API.
+	// A spec change bypasses this delay.
+	// +optional
+	NextRetryTime *metav1.Time `json:"nextRetryTime,omitempty"`
 
 	// ObservedGeneration reflects the generation most recently observed by the controller.
 	// +optional
