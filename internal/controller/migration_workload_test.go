@@ -353,6 +353,32 @@ func TestHomelabOnboardingSidecarUsesImagePullSecrets(t *testing.T) {
 	}
 }
 
+func TestStatefulSetImagePullSecretsTriggerReconcile(t *testing.T) {
+	current := &appsv1.StatefulSet{}
+	current.Spec.Template.Spec.Containers = []corev1.Container{{Name: "home-assistant"}}
+	desired := current.DeepCopy()
+	desired.Spec.Template.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "registry"}}
+	if !needsUpdate(current, desired) {
+		t.Fatal("adding a pull secret did not trigger an update")
+	}
+	if !needsUpdate(desired, current) {
+		t.Fatal("removing a pull secret did not trigger an update")
+	}
+	replacement := desired.DeepCopy()
+	replacement.Spec.Template.Spec.ImagePullSecrets[0].Name = "other-registry"
+	if !needsUpdate(desired, replacement) {
+		t.Fatal("changing a pull secret did not trigger an update")
+	}
+	if needsUpdate(desired, desired.DeepCopy()) {
+		t.Fatal("identical pull secrets triggered an update")
+	}
+	empty := current.DeepCopy()
+	empty.Spec.Template.Spec.ImagePullSecrets = []corev1.LocalObjectReference{}
+	if needsUpdate(current, empty) {
+		t.Fatal("nil and empty pull secret lists triggered an update")
+	}
+}
+
 func TestMigrationRestoreDoesNotWriteConfigurationOrRouteTraffic(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := hav1.AddToScheme(scheme); err != nil {

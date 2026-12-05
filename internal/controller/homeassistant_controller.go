@@ -2178,7 +2178,7 @@ func trackedMetadataValues(
 	return tracked
 }
 
-// podLevelFieldsDiffer compares HostNetwork, DNSPolicy, and
+// podLevelFieldsDiffer compares HostNetwork, DNSPolicy, ImagePullSecrets and
 // AutomountServiceAccountToken between the current and desired pod
 // templates. Split out of needsUpdate to keep its cyclomatic complexity in
 // check, matching the volumeContentDiffers precedent.
@@ -2190,6 +2190,9 @@ func podLevelFieldsDiffer(current, desired *appsv1.StatefulSet) bool {
 		return true
 	}
 	if currentSpec.DNSPolicy != desiredSpec.DNSPolicy {
+		return true
+	}
+	if !slices.Equal(currentSpec.ImagePullSecrets, desiredSpec.ImagePullSecrets) {
 		return true
 	}
 
