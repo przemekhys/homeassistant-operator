@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
@@ -140,6 +141,10 @@ func (r *HomeAssistantReconciler) migrationRestoreStartAllowed(
 	if !migrationRestorePreparationEnabled(ha) {
 		return true, nil
 	}
+	homelab := os.Getenv("MIGRATION_EXECUTION_ENABLED") == "true"
+	if !homelab && os.Getenv("MIGRATION_ISOLATION_ADMISSION_ENABLED") != "true" {
+		return false, nil
+	}
 	reader := r.APIReader
 	if reader == nil {
 		reader = r.Client
@@ -182,6 +187,18 @@ func (r *HomeAssistantReconciler) migrationRestoreStartAllowed(
 		// mTLS/admission credential injection. The restore window still requires
 		// exact target binding, a bound restore approval, and verified source
 		// stop; it never changes routing or starts the source.
+		if !homelab {
+			binding := mig.Spec.ProxyCredentialBinding
+			if binding == nil {
+				continue
+			}
+			bundle := &corev1.Secret{}
+			if err := reader.Get(ctx, client.ObjectKey{Namespace: mig.Namespace, Name: binding.Bundle.Name}, bundle); err != nil ||
+				string(bundle.UID) != binding.Bundle.UID || bundle.ResourceVersion != binding.BundleResourceVersion ||
+				bundle.Immutable == nil || !*bundle.Immutable {
+				continue
+			}
+		}
 		return true, nil
 	}
 	return false, nil

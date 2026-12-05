@@ -34,7 +34,9 @@ func TestApprovalPreviewRejectsStaleAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview); err != nil {
+	tampered := preview
+	tampered.TargetUID = "other-target"
+	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", tampered); err != nil {
 		t.Fatal(err)
 	}
 	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview); err != nil {
@@ -44,7 +46,7 @@ func TestApprovalPreviewRejectsStaleAndIsIdempotent(t *testing.T) {
 	if err := kube.Get(context.Background(), types.NamespacedName{Namespace: "home", Name: "migration"}, stored); err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.Spec.Approvals) != 1 {
+	if len(stored.Spec.Approvals) != 1 || stored.Spec.Approvals[0].TargetUID != preview.TargetUID {
 		t.Fatalf("approvals = %#v", stored.Spec.Approvals)
 	}
 	stalePreview, err := CreateApprovalPreview(context.Background(), kube, "home", "migration", "source-stop")

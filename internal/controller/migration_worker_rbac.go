@@ -88,5 +88,16 @@ func createOwnedOrVerify(ctx context.Context, kube client.Client, op *ha.HomeAss
 	if !metav1.IsControlledBy(current, op) || !reflect.DeepEqual(current.GetOwnerReferences(), wanted.GetOwnerReferences()) {
 		return fmt.Errorf("migration worker RBAC collision: %s", wanted.GetName())
 	}
+	switch actual := current.(type) {
+	case *rbacv1.Role:
+		if !reflect.DeepEqual(actual.Rules, wanted.(*rbacv1.Role).Rules) {
+			return fmt.Errorf("migration worker RBAC role differs: %s", wanted.GetName())
+		}
+	case *rbacv1.RoleBinding:
+		expected := wanted.(*rbacv1.RoleBinding)
+		if !reflect.DeepEqual(actual.RoleRef, expected.RoleRef) || !reflect.DeepEqual(actual.Subjects, expected.Subjects) {
+			return fmt.Errorf("migration worker RBAC binding differs: %s", wanted.GetName())
+		}
+	}
 	return nil
 }

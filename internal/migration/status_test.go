@@ -20,6 +20,20 @@ func TestPreflightForMigrationUnknownWithoutControllerObservation(t *testing.T) 
 	}
 }
 
+func TestPreflightForMigrationStaleObservationIsNotReady(t *testing.T) {
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", Generation: 2},
+		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
+			ObservedGeneration: 1,
+			Preflight:          &hav1alpha1.MigrationPreflightStatus{Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{{ID: "target", Result: "Pass"}}},
+		}},
+	}
+	view, err := PreflightForMigration(op)
+	if err != nil || view.Ready || len(view.Checks) != 1 {
+		t.Fatalf("stale observation = %#v, %v", view, err)
+	}
+}
+
 func TestStatusViewsExcludeSecretReferences(t *testing.T) {
 	op := &hav1alpha1.HomeAssistantMigration{
 		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home"},

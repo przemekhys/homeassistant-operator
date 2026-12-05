@@ -175,6 +175,12 @@ webhooks:
     sideEffects: None
     failurePolicy: Fail
     matchPolicy: Equivalent
+    matchConditions:
+      - name: migration-history-or-evidence
+        expression: >-
+          request.resource.resource != 'configmaps' ||
+          (object != null && has(object.metadata.labels) && 'ha.homeassistant.io/migration-uid' in object.metadata.labels) ||
+          (oldObject != null && has(oldObject.metadata.labels) && 'ha.homeassistant.io/migration-uid' in oldObject.metadata.labels)
     clientConfig:
       service:
         name: {{ $svcName }}

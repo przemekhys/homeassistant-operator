@@ -200,6 +200,9 @@ func ValidateDiagnosticsView(view DiagnosticsView) error {
 		if !diagnosticsCodePattern.MatchString(check.ID) {
 			return fmt.Errorf("diagnostics check id must be an allowlisted code")
 		}
+		if check.Reason != "" && !diagnosticsCodePattern.MatchString(check.Reason) {
+			return fmt.Errorf("diagnostics check reason must be an allowlisted code")
+		}
 	}
 	for _, stage := range view.Stages {
 		if !diagnosticsStagePattern.MatchString(stage.Stage) {

@@ -12,6 +12,9 @@ import (
 
 const maxVerificationItems = 256
 
+// Accommodates 256 maximum-length JSON-escaped IDs and per-item metadata.
+const maxVerificationMessageBytes = 1 << 20
+
 type VerificationProxyRequest struct {
 	OperationUID string                                 `json:"operationUID"`
 	TargetUID    string                                 `json:"targetUID"`
@@ -43,7 +46,7 @@ func NewVerificationProxy(source VerificationProxySource, token string, operatio
 			http.Error(w, "verification unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, maxVerificationMessageBytes)
 		defer func() { _ = r.Body.Close() }()
 		var request VerificationProxyRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||

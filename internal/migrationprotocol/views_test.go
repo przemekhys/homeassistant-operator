@@ -30,6 +30,21 @@ func TestViewChecksAreFailClosed(t *testing.T) {
 	}
 }
 
+func TestDiagnosticsCheckReasonsMustBeCodes(t *testing.T) {
+	view := DiagnosticsView{
+		ViewMeta: ViewMeta{SchemaVersion: DiagnosticsViewSchemaVersion, ObservedAt: time.Now()},
+		Phase:    "Blocked",
+		Checks:   []ViewCheck{{ID: "target", Result: CheckUnknown}},
+	}
+	if err := ValidateDiagnosticsView(view); err != nil {
+		t.Fatal(err)
+	}
+	view.Checks[0].Reason = "token=unsafe secret"
+	if err := ValidateDiagnosticsView(view); err == nil {
+		t.Fatal("unsafe check reason accepted")
+	}
+}
+
 func TestViewMetadataRequiresKnownSchemaAndObservation(t *testing.T) {
 	valid := ViewMeta{SchemaVersion: PreflightViewSchemaVersion, ObservedAt: time.Now()}
 	if err := ValidateViewMeta(valid, PreflightViewSchemaVersion); err != nil {

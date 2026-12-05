@@ -122,6 +122,8 @@ func TestHomeAssistantReconcilerMapsMigrationToItsTarget(t *testing.T) {
 }
 
 func TestMigrationRestoreStartAllowedWithVerificationGates(t *testing.T) {
+	t.Setenv("MIGRATION_EXECUTION_ENABLED", "false")
+	t.Setenv("MIGRATION_ISOLATION_ADMISSION_ENABLED", "false")
 	// The restore window may start only when the target's exact UID is bound to a
 	// durable operation with a valid proxy credential binding, a bound restore
 	// approval, and verified source stop. A 2xx receipt or a ready Pod is not
@@ -174,6 +176,11 @@ func TestMigrationRestoreStartAllowedWithVerificationGates(t *testing.T) {
 	if err := kube.Update(ctx, migration); err != nil {
 		t.Fatal(err)
 	}
+	allowed, err = reconciler.migrationRestoreStartAllowed(ctx, ha)
+	if err != nil || allowed {
+		t.Fatalf("disabled execution must keep target stopped: %t, %v", allowed, err)
+	}
+	t.Setenv("MIGRATION_EXECUTION_ENABLED", "true")
 	allowed, err = reconciler.migrationRestoreStartAllowed(ctx, ha)
 	if err != nil || !allowed {
 		t.Fatalf("start with restore approval and source stop = %t, %v", allowed, err)
@@ -322,6 +329,30 @@ func TestMigrationRestoreStatefulSetOmitsConfigurationProjections(t *testing.T) 
 	}
 }
 
+func TestHomelabOnboardingSidecarUsesImagePullSecrets(t *testing.T) {
+	t.Setenv("MIGRATION_EXECUTION_ENABLED", "true")
+	t.Setenv("MIGRATION_WORKER_IMAGE", "example.invalid/private/worker:v1")
+	t.Setenv(migrationWorkerImagePullSecretsEnv, `[{"name":"registry"}]`)
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{hav1.AddToScheme, hav1alpha1.AddToScheme, appsv1.AddToScheme, corev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ha := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "default", UID: "target-uid"},
+		Spec:       hav1.HomeAssistantSpec{Alpha: &hav1.AlphaSpec{MigrationRestore: &hav1.MigrationRestoreAlphaSpec{Enabled: true}}},
+	}
+	r := &HomeAssistantReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build()}
+	sts, err := r.buildStatefulSet(context.Background(), ha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sts.Spec.Template.Spec.ImagePullSecrets) != 1 || sts.Spec.Template.Spec.ImagePullSecrets[0].Name != "registry" {
+		t.Fatalf("homelab sidecar lacks pull secret: %#v", sts.Spec.Template.Spec.ImagePullSecrets)
+	}
+}
+
 func TestMigrationRestoreDoesNotWriteConfigurationOrRouteTraffic(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := hav1.AddToScheme(scheme); err != nil {
@@ -397,7 +428,7 @@ func TestMigrationRestoreDoesNotCreateConfigurationWhenNoneExists(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, volume := range sts.Spec.Template.Spec.Volumes {
-		if volume.Name == "configuration" {
+		if volume.Name == "ha-configuration" {
 			t.Fatal("restore StatefulSet injected replacement configuration")
 		}
 	}

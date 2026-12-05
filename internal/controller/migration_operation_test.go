@@ -170,6 +170,7 @@ func (s staticExecutionSafetyObserver) MigrationExecutionSafety(context.Context,
 
 func TestPublishMigrationSafetyPreflightFailsClosedWithoutLiveEvidence(t *testing.T) {
 	migration := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{UID: "migration-uid"},
 		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
 			Preflight: &hav1alpha1.MigrationPreflightStatus{Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{{ID: "base", Result: "Pass"}}},
 		}},
@@ -187,7 +188,7 @@ func TestPublishMigrationSafetyPreflightFailsClosedWithoutLiveEvidence(t *testin
 		t.Fatal("missing direct-read safety evidence must block readiness")
 	}
 	observer := staticExecutionSafetyObserver{evidence: MigrationExecutionSafetyEvidence{
-		Isolation:            MigrationIsolationReadiness{Profile: migrationIsolationProfile, AdmissionReady: true, NetworkEnforced: true, WorkerRBACReady: true},
+		Isolation:            MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "migration-uid", AdmissionReady: true, NetworkEnforced: true, WorkerRBACReady: true},
 		AdmissionCertificate: true, CredentialsPinned: true, PoliciesExclusive: true, WorkerEffectiveRBAC: true, IndividualControllers: true,
 	}}
 	if !publishMigrationSafetyPreflight(context.Background(), migration, observer) {
@@ -197,6 +198,28 @@ func TestPublishMigrationSafetyPreflightFailsClosedWithoutLiveEvidence(t *testin
 		if check.ID == "execution-safety" && check.Result != "Pass" {
 			t.Fatalf("unexpected safety check: %#v", check)
 		}
+	}
+}
+
+func TestCompleteExecutionPreflightStabilizesAndRejectsMismatchedProbe(t *testing.T) {
+	op := &hav1alpha1.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{UID: "operation"}}
+	ready := MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "operation", AdmissionReady: true, NetworkEnforced: true, WorkerRBACReady: true}
+	safety := MigrationExecutionSafetyEvidence{Isolation: ready, AdmissionCertificate: true, CredentialsPinned: true, PoliciesExclusive: true, WorkerEffectiveRBAC: true, IndividualControllers: true}
+	r := &HomeAssistantMigrationReconciler{
+		isolationReadinessObserver: staticIsolationReadinessObserver{readiness: ready},
+		executionSafetyObserver:    staticExecutionSafetyObserver{evidence: safety},
+	}
+	if !r.publishCompleteExecutionPreflight(context.Background(), op, "Preparing", "ExecutionAttemptNotStarted") {
+		t.Fatal("initial preflight was not published")
+	}
+	if r.publishCompleteExecutionPreflight(context.Background(), op, "Preparing", "ExecutionAttemptNotStarted") {
+		t.Fatal("identical complete preflight caused an update loop")
+	}
+	safety.Isolation.ProbeBoundUID = "other"
+	r.executionSafetyObserver = staticExecutionSafetyObserver{evidence: safety}
+	if !r.publishCompleteExecutionPreflight(context.Background(), op, "Preparing", "ExecutionAttemptNotStarted") ||
+		MigrationExecutionGate(op) == nil {
+		t.Fatal("foreign probe did not block execution")
 	}
 }
 

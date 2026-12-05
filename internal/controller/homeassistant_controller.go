@@ -1112,10 +1112,6 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 			if proxyImage == "" {
 				return nil, fmt.Errorf("migration proxy image unavailable")
 			}
-			imagePullSecrets, err := migrationWorkerImagePullSecrets()
-			if err != nil {
-				return nil, err
-			}
 			no, yes := false, true
 			uid := int64(65532)
 			volumes = append(volumes, corev1.Volume{
@@ -1144,7 +1140,15 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 				},
 			})
-			migrationProxyImagePullSecrets = imagePullSecrets
+		}
+		for _, container := range containers {
+			if container.Name == "migration-onboarding-proxy" || container.Name == "migration-verification-proxy" {
+				migrationProxyImagePullSecrets, err = migrationWorkerImagePullSecrets()
+				if err != nil {
+					return nil, err
+				}
+				break
+			}
 		}
 	}
 

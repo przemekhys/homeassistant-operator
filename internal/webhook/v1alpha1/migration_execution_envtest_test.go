@@ -145,6 +145,7 @@ func startMigrationExecutionWebhook(t *testing.T, ctx context.Context, cfg *rest
 		operatorUsername,
 		[]string{"system:serviceaccount:default:migration-cli"},
 		[]string{"system:serviceaccount:default:migration-worker"},
+		"migration-worker",
 	); err != nil {
 		t.Fatal(err)
 	}

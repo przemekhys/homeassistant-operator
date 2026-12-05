@@ -59,6 +59,23 @@ func TestBackupWorkerRBACBindsAcceptedRequest(t *testing.T) {
 	if !receiptRead {
 		t.Fatal("worker cannot read its own dispatch receipt")
 	}
+	if err := createOwnedOrVerify(ctx, kube, op, role); err != nil {
+		t.Fatal(err)
+	}
+	if err := createOwnedOrVerify(ctx, kube, op, role); err != nil {
+		t.Fatalf("identical owned role rejected: %v", err)
+	}
+	existing := &rbacv1.Role{}
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(role), existing); err != nil {
+		t.Fatal(err)
+	}
+	existing.Rules = append(existing.Rules, rbacv1.PolicyRule{Verbs: []string{"*"}, Resources: []string{"secrets"}})
+	if err := kube.Update(ctx, existing); err != nil {
+		t.Fatal(err)
+	}
+	if err := createOwnedOrVerify(ctx, kube, op, role); err == nil {
+		t.Fatal("owned role with altered permissions accepted")
+	}
 	foreign := *r
 	foreign.OperationUID = "foreign"
 	if _, _, _, err := BuildBackupWorkerRBAC(kube.Scheme(), op, foreign, "worker"); err == nil {

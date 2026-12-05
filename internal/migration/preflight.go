@@ -80,6 +80,7 @@ func sourceWorkloadVolumes(ctx context.Context, reader client.Reader, op *hav1al
 	ref := op.Spec.SourceWorkload
 	key := client.ObjectKey{Namespace: op.Namespace, Name: ref.Name}
 	var volumes []corev1.Volume
+	var selector *metav1.LabelSelector
 	switch ref.Kind {
 	case "Deployment":
 		source := &appsv1.Deployment{}
@@ -87,6 +88,7 @@ func sourceWorkloadVolumes(ctx context.Context, reader client.Reader, op *hav1al
 			return nil, "Unknown", "SourceWorkloadUnavailable"
 		}
 		volumes = append(volumes, source.Spec.Template.Spec.Volumes...)
+		selector = source.Spec.Selector
 	case "StatefulSet":
 		source := &appsv1.StatefulSet{}
 		if err := reader.Get(ctx, key, source); err != nil || string(source.UID) != ref.UID {
@@ -97,6 +99,7 @@ func sourceWorkloadVolumes(ctx context.Context, reader client.Reader, op *hav1al
 			return nil, "Unknown", "UnsupportedSourceLayout"
 		}
 		volumes = append(volumes, source.Spec.Template.Spec.Volumes...)
+		selector = source.Spec.Selector
 		for _, template := range source.Spec.VolumeClaimTemplates {
 			if template.Name == "" {
 				return nil, "Unknown", "UnsupportedSourceLayout"
@@ -110,6 +113,21 @@ func sourceWorkloadVolumes(ctx context.Context, reader client.Reader, op *hav1al
 		}
 	default:
 		return nil, "Unknown", "UnsupportedSourceLayout"
+	}
+	if selector == nil {
+		return nil, "Unknown", "SourceSelectorUnavailable"
+	}
+	match, err := metav1.LabelSelectorAsSelector(selector)
+	if err != nil || match.Empty() {
+		return nil, "Unknown", "SourceSelectorUnavailable"
+	}
+	var pods corev1.PodList
+	if err := reader.List(ctx, &pods, client.InNamespace(op.Namespace), client.MatchingLabelsSelector{Selector: match}); err != nil {
+		return nil, "Unknown", "SourcePodsUnavailable"
+	}
+	for _, pod := range pods.Items {
+		// Include old and terminating Pods, not only the current template.
+		volumes = append(volumes, pod.Spec.Volumes...)
 	}
 	return volumes, "", ""
 }
@@ -137,13 +155,13 @@ func compareArchiveToSourceVolume(ctx context.Context, reader client.Reader, op 
 		}
 		return "Unknown", "UnsupportedSourceVolume"
 	}
+	if op.Spec.ArchiveStorage != nil && volume.PersistentVolumeClaim.ClaimName == op.Spec.ArchiveStorage.PVCName {
+		return "Fail", "ArchiveSharesSourcePVC"
+	}
 	claim := &corev1.PersistentVolumeClaim{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: volume.PersistentVolumeClaim.ClaimName}, claim); err != nil ||
 		claim.UID == "" || claim.Spec.VolumeName == "" || claim.Status.Phase != corev1.ClaimBound {
 		return "Unknown", "SourcePVCUnavailable"
-	}
-	if op.Spec.ArchiveStorage != nil && claim.Name == op.Spec.ArchiveStorage.PVCName {
-		return "Fail", "ArchiveSharesSourcePVC"
 	}
 	pv := &corev1.PersistentVolume{}
 	if err := reader.Get(ctx, client.ObjectKey{Name: claim.Spec.VolumeName}, pv); err != nil ||
@@ -256,7 +274,7 @@ func observeArchiveStorage(ctx context.Context, reader client.Reader, op *hav1al
 		archive.Reason = "ArchiveProvisioningUnproven"
 		return archive, observeDefaultProvisioner(ctx, reader, provisioning)
 	}
-	if err != nil || pvc.UID == "" || pvc.Status.Phase != corev1.ClaimBound {
+	if err != nil || pvc.UID == "" || !pvc.DeletionTimestamp.IsZero() || pvc.Status.Phase != corev1.ClaimBound {
 		return archive, provisioning
 	}
 	return observeBoundArchiveStorage(ctx, reader, op, storage.PVCName, pvc, archive, provisioning)
@@ -365,10 +383,12 @@ type PreflightInput struct {
 
 // PreflightResult reports whether every required safety condition is proven.
 type PreflightResult struct {
-	SchemaVersion string                               `json:"schemaVersion"`
-	Ready         bool                                 `json:"ready"`
-	Reasons       []string                             `json:"reasons,omitempty"`
-	Checks        []hav1alpha1.MigrationPreflightCheck `json:"checks,omitempty"`
+	SchemaVersion    string                               `json:"schemaVersion"`
+	Ready            bool                                 `json:"ready"`
+	Reasons          []string                             `json:"reasons,omitempty"`
+	Checks           []hav1alpha1.MigrationPreflightCheck `json:"checks,omitempty"`
+	ControllerChecks []hav1alpha1.MigrationPreflightCheck `json:"controllerChecks,omitempty"`
+	FreshChecks      []hav1alpha1.MigrationPreflightCheck `json:"freshChecks,omitempty"`
 }
 
 // EvaluatePreflight fails closed for compatibility and access. Source stop is
@@ -415,6 +435,7 @@ func ReadPreflight(ctx context.Context, kube client.Reader, namespace, name stri
 		status := operation.Status.Execution.Preflight
 		result.Ready = status.Ready
 		result.Checks = append(result.Checks, status.Checks...)
+		result.ControllerChecks = append(result.ControllerChecks, status.Checks...)
 		if operation.Status.Execution.ObservedGeneration != operation.Generation {
 			result.Ready = false
 			result.Reasons = append(result.Reasons, "preflight evidence is stale")
@@ -441,6 +462,7 @@ func ReadPreflight(ctx context.Context, kube client.Reader, namespace, name stri
 		checks = append(checks, hav1alpha1.MigrationPreflightCheck{ID: "cli-write-permissions", Result: "Unknown", Reason: "CLIPermissionsUnproven"})
 	}
 	result.Checks = append(result.Checks, checks...)
+	result.FreshChecks = append(result.FreshChecks, checks...)
 	for _, check := range checks {
 		if check.Result != "Pass" {
 			result.Ready = false

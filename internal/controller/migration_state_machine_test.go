@@ -292,6 +292,9 @@ func TestMigrationModelCompleteWorkflow(t *testing.T) {
 		t.Fatal("backup not accepted")
 	}
 	current = reconcile()
+	if len(current.Spec.ExecutionAttempts) == 0 {
+		current = reconcile() // Persist the complete preflight before dispatch.
+	}
 	if len(current.Spec.ExecutionAttempts) != 1 {
 		t.Fatal("backup not started")
 	}

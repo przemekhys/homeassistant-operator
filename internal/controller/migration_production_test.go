@@ -117,7 +117,7 @@ func TestHomelabRestoreAcceptedReceiptVerifiesThroughHTTP(t *testing.T) {
 	changed := op.DeepCopy()
 	changed.Spec.TargetVerificationCredential.UID = "replacement"
 	got, err = observer.Observe(context.Background(), changed, restore)
-	if err != nil || got.AccessVerified || got.Phase != "Accepted" {
+	if err != nil || got.AccessVerified || got.Phase != "Blocked" || got.BlockedReason != "TargetVerificationCredentialUnavailable" {
 		t.Fatalf("replaced target credential authorized verification: %#v, %v", got, err)
 	}
 }

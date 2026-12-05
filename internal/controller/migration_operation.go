@@ -227,6 +227,9 @@ func publishMigrationSafetyPreflight(ctx context.Context, migration *hav1alpha1.
 		evidence = observed
 	}
 	code, err := EvaluateMigrationExecutionSafety(evidence)
+	if err == nil && (migration.UID == "" || evidence.Isolation.ProbeBoundUID != string(migration.UID)) {
+		code, err = "IsolationEvidenceUnavailable", fmt.Errorf("isolation proof is bound to another migration")
+	}
 	check := hav1alpha1.MigrationPreflightCheck{ID: "execution-safety", Result: "Pass"}
 	if err != nil {
 		check.Result, check.Reason = "Unknown", code
@@ -256,6 +259,17 @@ func publishMigrationSafetyPreflight(ctx context.Context, migration *hav1alpha1.
 	}
 	migration.Status.Execution.Preflight = current
 	return true
+}
+
+func (r *HomeAssistantMigrationReconciler) publishCompleteExecutionPreflight(ctx context.Context, migration *hav1alpha1.HomeAssistantMigration, phase, reason string) bool {
+	var previous *hav1alpha1.MigrationPreflightStatus
+	if migration.Status.Execution != nil && migration.Status.Execution.Preflight != nil {
+		previous = migration.Status.Execution.Preflight.DeepCopy()
+	}
+	publishMigrationPreflight(migration, phase, reason)
+	publishMigrationIsolationPreflight(ctx, migration, r.isolationReadinessObserver)
+	publishMigrationSafetyPreflight(ctx, migration, r.executionSafetyObserver)
+	return !reflect.DeepEqual(previous, migration.Status.Execution.Preflight)
 }
 
 // +kubebuilder:rbac:groups=ha.homeassistant.io,resources=homeassistantmigrations,verbs=get;list;watch;update;patch
@@ -418,9 +432,7 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 			// Publish the same execution readiness used by the normal model path
 			// before accepting the request. Approvals can arrive before the first
 			// reconcile, so the worker must not depend on an earlier status update.
-			changed := publishMigrationPreflight(migration, phase, reason)
-			changed = publishMigrationIsolationPreflight(ctx, migration, r.isolationReadinessObserver) || changed
-			changed = publishMigrationSafetyPreflight(ctx, migration, r.executionSafetyObserver) || changed
+			changed := r.publishCompleteExecutionPreflight(ctx, migration, phase, reason)
 			if changed {
 				if err := r.Status().Update(ctx, migration); err != nil {
 					return ctrl.Result{}, err
@@ -489,7 +501,7 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 			// Publish the current observation before the starter performs its
 			// authoritative gate read. A prior source-stop failure must not
 			// remain cached after the model has accepted the upload request.
-			if MigrationExecutionGate(migration) != nil && publishMigrationPreflight(migration, "Preparing", reason) {
+			if r.publishCompleteExecutionPreflight(ctx, migration, "Preparing", reason) {
 				if err := r.Status().Update(ctx, migration); err != nil {
 					return ctrl.Result{}, err
 				}
@@ -546,7 +558,7 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 		}
 		changed := migration.Status.Phase != phase
 		migration.Status.Phase = phase
-		if publishMigrationPreflight(migration, phase, reason) {
+		if r.publishCompleteExecutionPreflight(ctx, migration, phase, reason) {
 			changed = true
 		}
 		var verified *hav1alpha1.MigrationVerificationStatus
@@ -569,10 +581,7 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 			migration.Status.Execution.Verification = verified
 			changed = true
 		}
-		if publishMigrationIsolationPreflight(ctx, migration, r.isolationReadinessObserver) {
-			changed = true
-		}
-		if publishMigrationSafetyPreflight(ctx, migration, r.executionSafetyObserver) {
+		if publishMigrationExecutionStatus(migration, phase, reason) {
 			changed = true
 		}
 		message := "migration progress is derived from execution observations"

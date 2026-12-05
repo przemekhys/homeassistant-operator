@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,12 @@ import (
 )
 
 type verificationProxySource struct{}
+
+type verificationLargeSource struct{}
+
+func (verificationLargeSource) ReadMigrationVerification(_ context.Context, _ string, _, id string) ([]byte, error) {
+	return json.Marshal(migrationprotocol.TodoItems{EntityID: id, Items: []migrationprotocol.TodoItem{}})
+}
 
 func (verificationProxySource) ReadMigrationVerification(_ context.Context, _ string, _, _ string) ([]byte, error) {
 	return []byte(`{"entityId":"todo","items":[{"uid":"a","summary":"A","status":"needs_action"}]}`), nil
@@ -94,10 +101,34 @@ func TestVerificationProxyRejectsMissingTokenAndOversizedRequest(t *testing.T) {
 		t.Fatalf("missing token status = %d", response.Code)
 	}
 	handler = NewVerificationProxy(verificationProxySource{}, "secret-token", "op", "target", "upload", "restore", "sha256:"+strings.Repeat("a", 64))
-	request = httptest.NewRequest(http.MethodPost, "/migration/verify", strings.NewReader(strings.Repeat("x", (64<<10)+1)))
+	request = httptest.NewRequest(http.MethodPost, "/migration/verify", strings.NewReader(`{"padding":"`+strings.Repeat("x", maxVerificationMessageBytes)+`"}`))
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("oversized request status = %d", response.Code)
+	}
+}
+
+func TestVerificationMaximumSetFitsRequestAndResponse(t *testing.T) {
+	items := make([]hav1alpha1.MigrationVerificationItem, maxVerificationItems)
+	for i := range items {
+		items[i] = hav1alpha1.MigrationVerificationItem{
+			Kind: "TodoItems", ID: fmt.Sprintf("%03d", i) + strings.Repeat("<", 253),
+			ExpectedDigest: "sha256:" + strings.Repeat("a", 64),
+		}
+	}
+	digest, err := migrationprotocol.VerificationDigest(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(NewVerificationProxy(verificationLargeSource{}, "token", "op", "target", "upload", "restore", digest))
+	defer server.Close()
+	client, err := NewVerificationClient(server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Verify(context.Background(), "op", "target", "upload", "restore", digest, items)
+	if err != nil || len(response.Results) != len(items) {
+		t.Fatalf("maximum set failed: %v (%d results)", err, len(response.Results))
 	}
 }

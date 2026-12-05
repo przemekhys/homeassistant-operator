@@ -44,6 +44,9 @@ func (c *VerificationClient) Verify(ctx context.Context, operationUID, targetUID
 	if err != nil {
 		return VerificationProxyResponse{}, fmt.Errorf("encode verification request: %w", err)
 	}
+	if len(body) > maxVerificationMessageBytes {
+		return VerificationProxyResponse{}, fmt.Errorf("verification request exceeds size limit")
+	}
 	requestCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, c.baseURL+"/migration/verify", bytes.NewReader(body))
@@ -56,13 +59,17 @@ func (c *VerificationClient) Verify(ctx context.Context, operationUID, targetUID
 		return VerificationProxyResponse{}, fmt.Errorf("call verification endpoint: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	limited := io.LimitReader(response.Body, 64<<10)
+	limited := io.LimitReader(response.Body, maxVerificationMessageBytes+1)
 	if response.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, limited)
 		return VerificationProxyResponse{}, fmt.Errorf("verification endpoint rejected request")
 	}
+	raw, err := io.ReadAll(limited)
+	if err != nil || len(raw) > maxVerificationMessageBytes {
+		return VerificationProxyResponse{}, fmt.Errorf("verification response exceeds size limit or is unreadable")
+	}
 	var result VerificationProxyResponse
-	if err := json.NewDecoder(limited).Decode(&result); err != nil {
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return VerificationProxyResponse{}, fmt.Errorf("decode verification response: %w", err)
 	}
 	if result.SchemaVersion != "migration-verification/v1" || !migrationprotocol.ValidDigest(result.ResultDigest) ||

@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,7 +71,7 @@ func TestObserveArchiveSeparationUsesBoundCSIVolumeIdentity(t *testing.T) {
 	}
 	deployment := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "home", UID: "source-uid"},
-		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
+		Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "source"}}, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
 			Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "source-data"}},
 		}}}}},
 	}
@@ -96,6 +97,19 @@ func TestObserveArchiveSeparationUsesBoundCSIVolumeIdentity(t *testing.T) {
 	result, reason := observeArchiveSeparation(context.Background(), kube, op, archive)
 	if result != "Pass" {
 		t.Fatalf("distinct CSI volumes: %s %s", result, reason)
+	}
+	oldPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "source-old", Namespace: "home", Labels: map[string]string{"app": "source"}}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
+		Name: "old-data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "archive"}},
+	}}}}
+	if err := kube.Create(context.Background(), oldPod); err != nil {
+		t.Fatal(err)
+	}
+	result, reason = observeArchiveSeparation(context.Background(), kube, op, archive)
+	if result != "Fail" || reason != "ArchiveSharesSourcePVC" {
+		t.Fatalf("old source Pod's archive claim not detected: %s %s", result, reason)
+	}
+	if err := kube.Delete(context.Background(), oldPod); err != nil {
+		t.Fatal(err)
 	}
 	archive.Spec.CSI.VolumeHandle = "source-volume"
 	result, reason = observeArchiveSeparation(context.Background(), kube, op, archive)
@@ -126,7 +140,7 @@ func TestObserveArchiveSeparationStatefulSetClaimTemplate(t *testing.T) {
 	}
 	source := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "home", UID: "source-uid"},
-		Spec: appsv1.StatefulSetSpec{Replicas: &one, VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{
+		Spec: appsv1.StatefulSetSpec{Replicas: &one, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "source"}}, VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{
 			ObjectMeta: metav1.ObjectMeta{Name: "data"},
 		}}},
 	}
@@ -152,6 +166,19 @@ func TestObserveArchiveSeparationStatefulSetClaimTemplate(t *testing.T) {
 	got, reason := observeArchiveSeparation(context.Background(), kube, op, archive)
 	if got != "Pass" {
 		t.Fatalf("distinct StatefulSet storage: %s %s", got, reason)
+	}
+	oldPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "source-1", Namespace: "home", Labels: map[string]string{"app": "source"}}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
+		Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "archive"}},
+	}}}}
+	if err := kube.Create(context.Background(), oldPod); err != nil {
+		t.Fatal(err)
+	}
+	got, reason = observeArchiveSeparation(context.Background(), kube, op, archive)
+	if got != "Fail" || reason != "ArchiveSharesSourcePVC" {
+		t.Fatalf("removed StatefulSet ordinal's claim not detected: %s %s", got, reason)
+	}
+	if err := kube.Delete(context.Background(), oldPod); err != nil {
+		t.Fatal(err)
 	}
 	archive.Spec.CSI.VolumeHandle = "source"
 	got, reason = observeArchiveSeparation(context.Background(), kube, op, archive)
@@ -473,9 +500,10 @@ func TestReadPreflightRejectsStaleOrEmptyChecks(t *testing.T) {
 		name                 string
 		generation, observed int64
 		checks               []hav1alpha1.MigrationPreflightCheck
+		reason               string
 	}{
-		{name: "missing checks", generation: 1, observed: 1},
-		{name: "stale generation", generation: 2, observed: 1, checks: []hav1alpha1.MigrationPreflightCheck{{ID: "test", Result: "Pass"}}},
+		{name: "missing checks", generation: 1, observed: 1, reason: "preflight checks are missing"},
+		{name: "stale generation", generation: 2, observed: 1, reason: "preflight evidence is stale", checks: []hav1alpha1.MigrationPreflightCheck{{ID: "test", Result: "Pass"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			op := &hav1alpha1.HomeAssistantMigration{
@@ -487,8 +515,11 @@ func TestReadPreflightRejectsStaleOrEmptyChecks(t *testing.T) {
 			}
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
 			got, err := ReadPreflight(context.Background(), kube, "home", "migration")
-			if err != nil || got.Ready || len(got.Reasons) == 0 {
+			if err != nil || got.Ready || !slices.Contains(got.Reasons, tc.reason) {
 				t.Fatalf("unsafe preflight = %#v, %v", got, err)
+			}
+			if len(got.ControllerChecks) != len(tc.checks) || len(got.FreshChecks) == 0 {
+				t.Fatalf("controller and fresh checks were not distinguished: %#v", got)
 			}
 		})
 	}

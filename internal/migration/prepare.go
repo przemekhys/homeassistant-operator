@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"reflect"
 	"strings"
 
 	yamlv3 "gopkg.in/yaml.v3"
@@ -88,6 +89,9 @@ func DecodeExecutionInput(reader io.Reader) (ExecutionInput, error) {
 	if err != nil {
 		return ExecutionInput{}, fmt.Errorf("decode migration input: invalid YAML or duplicate field")
 	}
+	if err := validateExactJSONFields(jsonData, reflect.TypeOf(input)); err != nil {
+		return ExecutionInput{}, fmt.Errorf("decode migration input: %w", err)
+	}
 	decoder := json.NewDecoder(bytes.NewReader(jsonData))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
@@ -114,6 +118,58 @@ func DecodeExecutionInput(reader io.Reader) (ExecutionInput, error) {
 		return ExecutionInput{}, err
 	}
 	return input, nil
+}
+
+// encoding/json accepts case-insensitive struct keys; migration inputs must
+// instead have exactly the documented field names at every nesting level.
+func validateExactJSONFields(raw []byte, typ reflect.Type) error {
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if string(raw) == "null" {
+		return nil
+	}
+	switch typ.Kind() {
+	case reflect.Slice:
+		var values []json.RawMessage
+		if err := json.Unmarshal(raw, &values); err != nil {
+			return err
+		}
+		for _, value := range values {
+			if err := validateExactJSONFields(value, typ.Elem()); err != nil {
+				return err
+			}
+		}
+	case reflect.Struct:
+		var values map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &values); err != nil {
+			return err
+		}
+		fields := make(map[string]reflect.Type)
+		var collect func(reflect.Type)
+		collect = func(t reflect.Type) {
+			for i := 0; i < t.NumField(); i++ {
+				field := t.Field(i)
+				name := strings.Split(field.Tag.Get("json"), ",")[0]
+				if field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct {
+					collect(field.Type)
+				} else if field.IsExported() && name != "" && name != "-" {
+					fields[name] = field.Type
+				}
+			}
+		}
+		collect(typ)
+		for name, value := range values {
+			fieldType, found := fields[name]
+			if !found {
+				return fmt.Errorf("unknown or incorrectly cased field %q", name)
+			}
+			if err := validateExactJSONFields(value, fieldType); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // DecodeExecutionInputBytes is useful to callers that have already read an

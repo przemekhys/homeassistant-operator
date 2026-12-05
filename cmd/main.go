@@ -478,6 +478,10 @@ func main() {
 			svc := getenvOr("WEBHOOK_SERVICE_NAME", "homeassistant-operator-webhook-service")
 			secretName := getenvOr("WEBHOOK_SECRET_NAME", "homeassistant-operator-webhook-server-cert")
 			vwcName := getenvOr("WEBHOOK_CONFIG_NAME", "homeassistant-operator-validating-webhook-configuration")
+			webhookConfigs := []rotator.WebhookInfo{{Name: vwcName, Type: rotator.Validating}}
+			if migrationVWC := strings.TrimSpace(os.Getenv("MIGRATION_WEBHOOK_CONFIG_NAME")); migrationVWC != "" && migrationVWC != vwcName {
+				webhookConfigs = append(webhookConfigs, rotator.WebhookInfo{Name: migrationVWC, Type: rotator.Validating})
+			}
 			dnsName := fmt.Sprintf("%s.%s.svc", svc, ns)
 			setupLog.Info("Setting up self-managed webhook certificate rotator",
 				"secret", secretName, "dnsName", dnsName, "webhookConfig", vwcName)
@@ -494,7 +498,7 @@ func main() {
 				DNSName:               dnsName,
 				ExtraDNSNames:         []string{dnsName + ".cluster.local"},
 				IsReady:               setupFinished,
-				Webhooks:              []rotator.WebhookInfo{{Name: vwcName, Type: rotator.Validating}},
+				Webhooks:              webhookConfigs,
 				RequireLeaderElection: false,
 			}); err != nil {
 				setupLog.Error(err, "unable to set up webhook certificate rotator")
@@ -537,7 +541,16 @@ func main() {
 				setupLog.Error(err, "unable to create webhook", "webhook", "MigrationIsolation")
 				os.Exit(1)
 			}
-			workerServiceAccounts := strings.Split(getenvOr("MIGRATION_WORKER_SERVICE_ACCOUNTS", "migration-worker-backup,migration-worker-upload,migration-worker-restore"), ",")
+			workerBase := migrationWorkerServiceAccount
+			if workerBase == "" {
+				workerBase = "migration-worker-backup"
+			}
+			workerDefaults := workerBase
+			if strings.HasSuffix(workerBase, "-backup") {
+				prefix := strings.TrimSuffix(workerBase, "-backup")
+				workerDefaults += "," + prefix + "-upload," + prefix + "-restore"
+			}
+			workerServiceAccounts := strings.Split(getenvOr("MIGRATION_WORKER_SERVICE_ACCOUNTS", workerDefaults), ",")
 			workerUsernames := make([]string, 0, len(workerServiceAccounts))
 			for _, serviceAccount := range workerServiceAccounts {
 				if serviceAccount = strings.TrimSpace(serviceAccount); serviceAccount != "" {
@@ -545,7 +558,7 @@ func main() {
 						strings.TrimSpace(namespace) != "" && strings.TrimSpace(account) != "" {
 						workerUsernames = append(workerUsernames, fmt.Sprintf("system:serviceaccount:%s:%s", namespace, account))
 					} else {
-						workerUsernames = append(workerUsernames, fmt.Sprintf("system:serviceaccount:%s:%s", operatorNamespace, serviceAccount))
+						workerUsernames = append(workerUsernames, fmt.Sprintf("system:serviceaccount:*:%s", serviceAccount))
 					}
 				}
 			}
@@ -557,11 +570,11 @@ func main() {
 						strings.TrimSpace(namespace) != "" && strings.TrimSpace(account) != "" {
 						cliUsernames = append(cliUsernames, fmt.Sprintf("system:serviceaccount:%s:%s", namespace, account))
 					} else {
-						cliUsernames = append(cliUsernames, fmt.Sprintf("system:serviceaccount:%s:%s", operatorNamespace, serviceAccount))
+						cliUsernames = append(cliUsernames, fmt.Sprintf("system:serviceaccount:*:%s", serviceAccount))
 					}
 				}
 			}
-			if err := webhookhav1alpha1.SetupMigrationExecutionAdmissionWithManager(mgr, operatorUsername, cliUsernames, workerUsernames); err != nil {
+			if err := webhookhav1alpha1.SetupMigrationExecutionAdmissionWithManager(mgr, operatorUsername, cliUsernames, workerUsernames, workerBase); err != nil {
 				setupLog.Error(err, "unable to create webhook", "webhook", "MigrationExecutionAdmission")
 				os.Exit(1)
 			}

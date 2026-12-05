@@ -28,6 +28,7 @@ func SetupMigrationExecutionAdmissionWithManager(
 	operatorUsername string,
 	cliUsernames []string,
 	workerUsernames []string,
+	workerBase ...string,
 ) error {
 	if strings.TrimSpace(operatorUsername) == "" {
 		return fmt.Errorf("migration execution operator identity unavailable")
@@ -47,11 +48,19 @@ func SetupMigrationExecutionAdmissionWithManager(
 	if len(workers) == 0 {
 		return fmt.Errorf("migration execution worker identities unavailable")
 	}
+	base := "migration-worker-backup"
+	if len(workerBase) > 0 && workerBase[0] != "" {
+		base = workerBase[0]
+	}
+	stages, err := stageWorkerMap(workerUsernames, base)
+	if err != nil {
+		return err
+	}
 	handler := &MigrationExecutionAdmission{
 		OperatorUsername: operatorUsername,
 		CLIUsernames:     cli,
 		WorkerUsernames:  workers,
-		StageWorkers:     stageWorkerMap(workerUsernames),
+		StageWorkers:     stages,
 		decoder:          admission.NewDecoder(mgr.GetScheme()),
 	}
 	mgr.GetWebhookServer().Register("/validate-migration-execution", &admission.Webhook{Handler: handler})
@@ -80,7 +89,7 @@ func (h *MigrationExecutionAdmission) Handle(_ context.Context, req admission.Re
 	if !executionHistoryChanged(&old, &current) {
 		return admission.Allowed("execution history unchanged")
 	}
-	if _, cli := h.CLIUsernames[req.UserInfo.Username]; cli {
+	if identityAllowed(h.CLIUsernames, req.UserInfo.Username, req.Namespace) {
 		if cliMayAppendOnlyApproval(&old, &current) {
 			return admission.Allowed("migration CLI records an approved lifecycle stage")
 		}
@@ -89,9 +98,9 @@ func (h *MigrationExecutionAdmission) Handle(_ context.Context, req admission.Re
 	if req.UserInfo.Username == h.OperatorUsername {
 		return admission.Allowed("operator mutates migration execution history")
 	}
-	if _, worker := h.WorkerUsernames[req.UserInfo.Username]; worker &&
+	if identityAllowed(h.WorkerUsernames, req.UserInfo.Username, req.Namespace) &&
 		workerMayAppendOnlyDispatch(&old, &current) &&
-		h.workerOwnsNewDispatch(req.UserInfo.Username, &old, &current) {
+		h.workerOwnsNewDispatch(req.UserInfo.Username, req.Namespace, &old, &current) {
 		return admission.Allowed("migration worker appends an approved dispatch")
 	}
 	return admission.Denied("migration execution history may only be mutated by the operator or an approved worker dispatch")
@@ -113,7 +122,7 @@ func cliMayAppendOnlyApproval(old, current *hav1alpha1.HomeAssistantMigration) b
 	return current.Spec.Approvals[len(old.Spec.Approvals)].Approved
 }
 
-func (h *MigrationExecutionAdmission) workerOwnsNewDispatch(username string, old, current *hav1alpha1.HomeAssistantMigration) bool {
+func (h *MigrationExecutionAdmission) workerOwnsNewDispatch(username, namespace string, old, current *hav1alpha1.HomeAssistantMigration) bool {
 	if len(current.Spec.ExecutionDispatches) != len(old.Spec.ExecutionDispatches)+1 {
 		return false
 	}
@@ -122,22 +131,46 @@ func (h *MigrationExecutionAdmission) workerOwnsNewDispatch(username string, old
 		return false
 	}
 	expected, found := h.StageWorkers[dispatch.Stage]
-	return found && username == expected
+	return found && matchesServiceAccount(expected, username, namespace)
 }
 
-func stageWorkerMap(usernames []string) map[string]string {
-	workers := map[string]string{}
-	for _, username := range usernames {
-		switch {
-		case strings.HasSuffix(username, ":migration-worker-backup"):
-			workers["backup"] = username
-		case strings.HasSuffix(username, ":migration-worker-upload"):
-			workers["upload"] = username
-		case strings.HasSuffix(username, ":migration-worker-restore"):
-			workers["restore"] = username
+func matchesServiceAccount(expected, username, namespace string) bool {
+	if strings.HasPrefix(expected, "system:serviceaccount:*:") {
+		return namespace != "" && username == strings.Replace(expected, "*", namespace, 1)
+	}
+	return expected == username
+}
+
+func identityAllowed(identities map[string]struct{}, username, namespace string) bool {
+	for expected := range identities {
+		if matchesServiceAccount(expected, username, namespace) {
+			return true
 		}
 	}
-	return workers
+	return false
+}
+
+func stageWorkerMap(usernames []string, base string) (map[string]string, error) {
+	workers := map[string]string{}
+	for _, stage := range []string{"backup", "upload", "restore"} {
+		account := base
+		if strings.HasSuffix(base, "-backup") && stage != "backup" {
+			account = strings.TrimSuffix(base, "-backup") + "-" + stage
+		}
+		for _, username := range usernames {
+			username = strings.TrimSpace(username)
+			if strings.HasSuffix(username, ":"+account) {
+				if workers[stage] != "" && workers[stage] != username {
+					return nil, fmt.Errorf("multiple identities for migration %s worker", stage)
+				}
+				workers[stage] = username
+			}
+		}
+		if workers[stage] == "" {
+			return nil, fmt.Errorf("identity unavailable for migration %s worker", stage)
+		}
+	}
+	return workers, nil
 }
 
 func (h *MigrationExecutionAdmission) handleEvidenceConfigMap(req admission.Request) admission.Response {
@@ -149,7 +182,20 @@ func (h *MigrationExecutionAdmission) handleEvidenceConfigMap(req admission.Requ
 	if err := json.Unmarshal(req.Object.Raw, &object); err != nil {
 		return admission.Errored(400, fmt.Errorf("decode migration evidence configmap: %w", err))
 	}
-	if object.Metadata.Labels["ha.homeassistant.io/migration-uid"] == "" {
+	_, evidence := object.Metadata.Labels["ha.homeassistant.io/migration-uid"]
+	if req.Operation == admissionv1.Update {
+		var old struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
+			return admission.Errored(400, fmt.Errorf("decode old migration evidence configmap: %w", err))
+		}
+		_, oldEvidence := old.Metadata.Labels["ha.homeassistant.io/migration-uid"]
+		evidence = evidence || oldEvidence
+	}
+	if !evidence {
 		return admission.Allowed("configmap is not migration evidence")
 	}
 	if req.UserInfo.Username != h.OperatorUsername {

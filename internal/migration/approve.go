@@ -71,10 +71,11 @@ func ApplyApprovalPreview(ctx context.Context, kube client.Client, namespace, na
 		current.ResourceVersion != preview.ResourceVersion {
 		return fmt.Errorf("approval preview is stale or does not match authoritative operation")
 	}
+	digest = approvalDigest(op, current)
 	op.Spec.Approvals = append(op.Spec.Approvals, hav1alpha1.MigrationApproval{
-		ID: preview.ApprovalID, Digest: digest, TargetUID: preview.TargetUID,
-		SourceUID: preview.SourceUID, ArchiveDigest: preview.ArchiveDigest, ScopeDigest: preview.ScopeDigest,
-		VerificationDigest: preview.VerificationDigest, Approved: true,
+		ID: current.ApprovalID, Digest: digest, TargetUID: current.TargetUID,
+		SourceUID: current.SourceUID, ArchiveDigest: current.ArchiveDigest, ScopeDigest: current.ScopeDigest,
+		VerificationDigest: current.VerificationDigest, Approved: true,
 	})
 	return kube.Update(ctx, op)
 }

@@ -25,7 +25,6 @@ func TestMigrationExecutionSafetyFailsClosedForEveryMissingProof(t *testing.T) {
 		{"excessive worker rbac", func() MigrationIsolationReadiness { r := ready; r.WorkerRBACReady = false; return r }(), "MigrationWorkerRBACUnavailable"},
 		{"additional allowing policy", func() MigrationIsolationReadiness { r := ready; r.NetworkEnforced = false; return r }(), "NetworkPolicyEnforcementUnavailable"},
 		{"stale probe", func() MigrationIsolationReadiness { r := ready; r.ProbeBoundUID = "old-operation"; return r }(), "IsolationProbeUnavailable"},
-		{"credential replacement", MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "operation", AdmissionReady: true, NetworkEnforced: true}, "MigrationWorkerRBACUnavailable"},
 		{"unsupported profile", func() MigrationIsolationReadiness { r := ready; r.Profile = "label-only"; return r }(), "IsolationProfileUnsupported"},
 	}
 	for _, tc := range cases {

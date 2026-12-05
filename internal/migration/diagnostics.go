@@ -70,7 +70,7 @@ func diagnosticsForMigration(
 	}
 	if verification := op.Status.Execution; verification != nil && verification.Verification != nil {
 		result := migrationprotocol.CheckUnknown
-		if verification.Verification.AccessVerified && verification.Verification.ResultDigest != "" {
+		if verification.Verification.AccessVerified && migrationprotocol.ValidDigest(verification.Verification.ResultDigest) {
 			result = migrationprotocol.CheckPass
 		}
 		view.Checks = append(view.Checks, migrationprotocol.ViewCheck{

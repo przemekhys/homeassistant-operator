@@ -8,11 +8,96 @@ import (
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
+
+func TestMigrationEvidenceLabelRemovalRequiresOperator(t *testing.T) {
+	h := &MigrationExecutionAdmission{OperatorUsername: "operator"}
+	old := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"ha.homeassistant.io/migration-uid": "operation"}}}
+	current := &corev1.ConfigMap{}
+	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Kind: metav1.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Operation: admissionv1.Update,
+		UserInfo: authenticationv1.UserInfo{Username: "other"}, OldObject: runtimeRawObject(t, old), Object: runtimeRawObject(t, current),
+	}}
+	if h.Handle(context.Background(), req).Allowed {
+		t.Fatal("removal of an evidence label was allowed")
+	}
+	req.UserInfo.Username = "operator"
+	if !h.Handle(context.Background(), req).Allowed {
+		t.Fatal("operator could not update evidence")
+	}
+}
+
+func TestStageWorkerIdentityMappingAndNamespace(t *testing.T) {
+	stages, err := stageWorkerMap([]string{
+		"system:serviceaccount:*:custom-backup",
+		"system:serviceaccount:*:custom-upload",
+		"system:serviceaccount:*:custom-restore",
+	}, "custom-backup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !matchesServiceAccount(stages["upload"], "system:serviceaccount:home:custom-upload", "home") ||
+		matchesServiceAccount(stages["upload"], "system:serviceaccount:other:custom-upload", "home") {
+		t.Fatal("worker identity did not respect request namespace")
+	}
+	if !matchesServiceAccount("system:serviceaccount:operators:worker", "system:serviceaccount:operators:worker", "home") ||
+		matchesServiceAccount("system:serviceaccount:operators:worker", "system:serviceaccount:home:worker", "home") {
+		t.Fatal("explicitly qualified identity did not retain its namespace")
+	}
+	if _, err := stageWorkerMap([]string{"system:serviceaccount:one:custom-backup", "system:serviceaccount:two:custom-backup"}, "custom-backup"); err == nil {
+		t.Fatal("ambiguous stage identity accepted")
+	}
+	if _, err := stageWorkerMap([]string{"system:serviceaccount:*:single"}, "single"); err != nil {
+		t.Fatalf("single-account profile rejected: %v", err)
+	}
+}
+
+func TestNamespaceScopedWildcardAdmission(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	stages, err := stageWorkerMap([]string{"system:serviceaccount:*:custom-backup", "system:serviceaccount:*:custom-upload", "system:serviceaccount:*:custom-restore"}, "custom-backup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &MigrationExecutionAdmission{
+		OperatorUsername: "operator",
+		CLIUsernames:     map[string]struct{}{"system:serviceaccount:*:cli": {}},
+		WorkerUsernames:  map[string]struct{}{"system:serviceaccount:*:custom-backup": {}, "system:serviceaccount:*:custom-upload": {}},
+		StageWorkers:     stages, decoder: admission.NewDecoder(scheme),
+	}
+	attempt := hav1alpha1.MigrationExecutionAttempt{Stage: "backup", RequestID: "request"}
+	old := &hav1alpha1.HomeAssistantMigration{Spec: hav1alpha1.HomeAssistantMigrationSpec{ExecutionAttempts: []hav1alpha1.MigrationExecutionAttempt{attempt}}}
+	current := old.DeepCopy()
+	current.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{attempt}
+	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "home", Kind: metav1.GroupVersionKind{Group: "ha.homeassistant.io", Kind: "HomeAssistantMigration"}, Operation: admissionv1.Update,
+		UserInfo:  authenticationv1.UserInfo{Username: "system:serviceaccount:home:custom-backup"},
+		OldObject: runtimeRawObject(t, old), Object: runtimeRawObject(t, current),
+	}}
+	if !h.Handle(context.Background(), req).Allowed {
+		t.Fatal("matching worker was rejected")
+	}
+	for _, username := range []string{"system:serviceaccount:other:custom-backup", "system:serviceaccount:home:custom-upload"} {
+		req.UserInfo.Username = username
+		if h.Handle(context.Background(), req).Allowed {
+			t.Fatalf("wrong namespace or stage allowed: %s", username)
+		}
+	}
+	current = old.DeepCopy()
+	current.Spec.Approvals = []hav1alpha1.MigrationApproval{{ID: "backup", Approved: true}}
+	req.Object = runtimeRawObject(t, current)
+	req.UserInfo.Username = "system:serviceaccount:home:cli"
+	if !h.Handle(context.Background(), req).Allowed {
+		t.Fatal("CLI identity in operation namespace rejected")
+	}
+}
 
 func TestMigrationExecutionAdmissionRestrictsHistoryWriters(t *testing.T) {
 	scheme := runtime.NewScheme()

@@ -114,7 +114,7 @@ func PreflightForMigration(op *hav1alpha1.HomeAssistantMigration) (*PreflightVie
 		}}
 		return view, nil
 	}
-	view.Ready = op.Status.Execution.Preflight.Ready
+	view.Ready = op.Status.Execution.Preflight.Ready && op.Status.Execution.ObservedGeneration == op.Generation
 	for _, check := range op.Status.Execution.Preflight.Checks {
 		view.Checks = append(view.Checks, PreflightCheck{
 			ID:          safeObservationText(check.ID),

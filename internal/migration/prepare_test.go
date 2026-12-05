@@ -53,6 +53,8 @@ func TestDecodeExecutionInputIsStrictAndDoesNotAcceptDigestsOrUIDs(t *testing.T)
 		t.Fatalf("unexpected input: %#v", input)
 	}
 	for _, invalid := range [][]byte{
+		[]byte(strings.Replace(string(raw), `"kind":"Deployment"`, `"Kind":"Deployment"`, 1)),
+		[]byte(strings.Replace(string(raw), `"id":"todo"`, `"id":"todo","ID":"other"`, 1)),
 		[]byte(`{"schemaVersion":"migration-input/v1","sourceWorkload":{"kind":"Deployment","name":"source","uid":"forged"},"archiveStorage":{"pvcName":"archive","descriptorName":"descriptor"},"verification":[{"kind":"TodoItems","id":"todo"}]}`),
 		[]byte(`{"schemaVersion":"migration-input/v1","sourceWorkload":{"kind":"Deployment","name":"source"},"archiveStorage":{"pvcName":"archive","descriptorName":"descriptor"},"verification":[{"kind":"TodoItems","id":"todo","expectedDigest":"sha256:` + strings.Repeat("a", 64) + `"}]}`),
 		[]byte(`{"schemaVersion":"migration-input/v2","sourceWorkload":{"kind":"Deployment","name":"source"},"archiveStorage":{"pvcName":"archive","descriptorName":"descriptor"},"verification":[{"kind":"TodoItems","id":"todo"}]}`),

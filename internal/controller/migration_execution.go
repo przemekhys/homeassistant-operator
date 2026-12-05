@@ -82,6 +82,7 @@ func (o *homelabMigrationExecutor) Observe(ctx context.Context, op *ha.HomeAssis
 		return observed, nil
 	}
 	if _, err := migrationpkg.ReadPinnedCredential(ctx, o.reader, op.Namespace, op.Spec.TargetVerificationCredential); err != nil {
+		observed.Phase, observed.BlockedReason = "Blocked", "TargetVerificationCredentialUnavailable"
 		return observed, nil
 	}
 	verifier := o.verify

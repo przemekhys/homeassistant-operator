@@ -14,13 +14,14 @@ func TestEvaluateMigrationIsolationIsFailClosed(t *testing.T) {
 		name      string
 		readiness MigrationIsolationReadiness
 		want      string
+		result    string
 	}{
-		{"missing profile", MigrationIsolationReadiness{}, "IsolationProfileUnsupported"},
-		{"missing probe", MigrationIsolationReadiness{Profile: migrationIsolationProfile}, "IsolationProbeUnavailable"},
-		{"missing admission", MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "migration-uid"}, "IsolationAdmissionUnavailable"},
-		{"missing cni", MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "migration-uid", AdmissionReady: true}, "NetworkPolicyEnforcementUnavailable"},
-		{"missing rbac", MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "migration-uid", AdmissionReady: true, NetworkEnforced: true}, "MigrationWorkerRBACUnavailable"},
-		{"ready", MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "migration-uid", AdmissionReady: true, NetworkEnforced: true, WorkerRBACReady: true}, "IsolationVerified"},
+		{"missing profile", MigrationIsolationReadiness{}, "IsolationProfileUnsupported", "Unknown"},
+		{"missing probe", MigrationIsolationReadiness{Profile: migrationIsolationProfile}, "IsolationProbeUnavailable", "Unknown"},
+		{"missing admission", MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "migration-uid"}, "IsolationAdmissionUnavailable", "Unknown"},
+		{"missing cni", MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "migration-uid", AdmissionReady: true}, "NetworkPolicyEnforcementUnavailable", "Unknown"},
+		{"missing rbac", MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "migration-uid", AdmissionReady: true, NetworkEnforced: true}, "MigrationWorkerRBACUnavailable", "Fail"},
+		{"ready", MigrationIsolationReadiness{Profile: migrationIsolationProfile, ProbeBoundUID: "migration-uid", AdmissionReady: true, NetworkEnforced: true, WorkerRBACReady: true}, "IsolationVerified", "Pass"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -31,8 +32,8 @@ func TestEvaluateMigrationIsolationIsFailClosed(t *testing.T) {
 			if got.Reason != tc.want {
 				t.Fatalf("reason = %q, want %q (%#v)", got.Reason, tc.want, got)
 			}
-			if tc.want != "IsolationVerified" && got.Result == "Pass" {
-				t.Fatalf("unsafe pass: %#v", got)
+			if got.Result != tc.result {
+				t.Fatalf("result = %q, want %q", got.Result, tc.result)
 			}
 		})
 	}
