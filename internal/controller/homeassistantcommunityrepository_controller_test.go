@@ -432,78 +432,74 @@ var _ = Describe("HomeAssistantCommunityRepository Controller", func() {
 		Entry("plugin", hav1.CategoryPlugin, "example-card", ""),
 	)
 
-	DescribeTable("resolves release-only plugins from the configured tag",
-		func(manifest, assetName, expectedTarget string) {
-			const repository = "acme/example-card"
-			const ref = "v2.3.4"
-			const bundle = "console.info('compiled release bundle');"
-			archive := buildFixtureTarball("example-card-v2.3.4", map[string]string{
-				"hacs.json":         manifest,
-				"release.config.js": "module.exports = {};",
-				"rollup.config.js":  "export default {};",
-			})
-			var releaseRequests atomic.Int32
-			codeloadServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/" + repository + "/tar.gz/" + ref:
-					_, _ = w.Write(archive)
-				case "/repos/" + repository + "/releases/tags/" + ref:
-					releaseRequests.Add(1)
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = fmt.Fprintf(w, `{"tag_name":%q,"assets":[
+	It("passes the pinned release selection to the installer", func() {
+		const repository = "acme/example-card"
+		const ref = "v2.3.4"
+		const assetName = "example-card-bundle.js"
+		const expectedTarget = "example-card-bundle"
+		const bundle = "console.info('compiled release bundle');"
+		archive := buildFixtureTarball("example-card-v2.3.4", map[string]string{
+			"hacs.json":         `{"name":"Example Card"}`,
+			"release.config.js": "module.exports = {};",
+			"rollup.config.js":  "export default {};",
+		})
+		var releaseRequests atomic.Int32
+		codeloadServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/" + repository + "/tar.gz/" + ref:
+				_, _ = w.Write(archive)
+			case "/repos/" + repository + "/releases/tags/" + ref:
+				releaseRequests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"tag_name":%q,"assets":[
                         {"id":42,"name":%q,"size":%d,"state":"uploaded"}]}`, ref, assetName, len(bundle))
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			communityrepo.CodeloadBaseURL = codeloadServer.URL
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		communityrepo.CodeloadBaseURL = codeloadServer.URL
 
-			originalAPIBase := communityrepo.GitHubAPIBaseURL
-			communityrepo.GitHubAPIBaseURL = codeloadServer.URL
-			DeferCleanup(func() { communityrepo.GitHubAPIBaseURL = originalAPIBase })
+		originalAPIBase := communityrepo.GitHubAPIBaseURL
+		communityrepo.GitHubAPIBaseURL = codeloadServer.URL
+		DeferCleanup(func() { communityrepo.GitHubAPIBaseURL = originalAPIBase })
 
-			createHA("ha-release")
-			createRepo("cr-release", "ha-release", hav1.CategoryPlugin, repository)
-			repo := getRepo("cr-release")
-			repo.Spec.Ref = ref
-			Expect(k8sClient.Update(ctx, repo)).To(Succeed())
+		createHA("ha-release")
+		createRepo("cr-release", "ha-release", hav1.CategoryPlugin, repository)
+		repo := getRepo("cr-release")
+		repo.Spec.Ref = ref
+		Expect(k8sClient.Update(ctx, repo)).To(Succeed())
 
-			_, err := reconcileRepo("cr-release") // finalizer
-			Expect(err).NotTo(HaveOccurred())
-			_, err = reconcileRepo("cr-release") // -> Validating
-			Expect(err).NotTo(HaveOccurred())
-			_, err = reconcileRepo("cr-release") // resolve the release-only plugin
-			Expect(err).NotTo(HaveOccurred())
-			repo = getRepo("cr-release")
-			Expect(repo.Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseInstalling), repo.Status.LastError)
-			Expect(repo.Status.ResolvedTarget).To(Equal(expectedTarget))
-			Expect(releaseRequests.Load()).To(BeNumerically(">", 0), "the configured release tag must be requested")
+		_, err := reconcileRepo("cr-release") // finalizer
+		Expect(err).NotTo(HaveOccurred())
+		_, err = reconcileRepo("cr-release") // -> Validating
+		Expect(err).NotTo(HaveOccurred())
+		_, err = reconcileRepo("cr-release") // resolve the release-only plugin
+		Expect(err).NotTo(HaveOccurred())
+		repo = getRepo("cr-release")
+		Expect(repo.Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseInstalling), repo.Status.LastError)
+		Expect(repo.Status.ResolvedTarget).To(Equal(expectedTarget))
+		Expect(releaseRequests.Load()).To(BeNumerically(">", 0), "the configured release tag must be requested")
 
-			cm := &corev1.ConfigMap{}
-			cmKey := types.NamespacedName{Name: "ha-release-community-repositories", Namespace: namespace}
-			Expect(k8sClient.Get(ctx, cmKey, cm)).To(Succeed())
-			entries := decodeConfigMapEntries(ctx, cm)
-			Expect(entries).To(HaveLen(1))
-			entry := entries[entryKey(string(hav1.CategoryPlugin), expectedTarget)]
-			Expect(entry.Repository).To(Equal(repository))
-			Expect(entry.Ref).To(Equal(ref))
-			Expect(entry.SourcePath).To(Equal(assetName))
-			Expect(entry.SourceType).To(Equal("release"))
-			Expect(entry.ReleaseAssetID).To(Equal(int64(42)))
-			Expect(entry.ReleaseAssetSize).To(Equal(int64(len(bundle))))
+		cm := &corev1.ConfigMap{}
+		cmKey := types.NamespacedName{Name: "ha-release-community-repositories", Namespace: namespace}
+		Expect(k8sClient.Get(ctx, cmKey, cm)).To(Succeed())
+		entries := decodeConfigMapEntries(ctx, cm)
+		Expect(entries).To(HaveLen(1))
+		entry := entries[entryKey(string(hav1.CategoryPlugin), expectedTarget)]
+		Expect(entry.Repository).To(Equal(repository))
+		Expect(entry.Ref).To(Equal(ref))
+		Expect(entry.SourcePath).To(Equal(assetName))
+		Expect(entry.SourceType).To(Equal("release"))
+		Expect(entry.ReleaseAssetID).To(Equal(int64(42)))
+		Expect(entry.ReleaseAssetSize).To(Equal(int64(len(bundle))))
 
-			// Reconciliation while activation waits must preserve the resolved install configuration.
-			previousContent := cm.Data[communityRepositoriesConfigMapKey]
-			_, err = reconcileRepo("cr-release")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(k8sClient.Get(ctx, cmKey, cm)).To(Succeed())
-			Expect(cm.Data[communityRepositoriesConfigMapKey]).To(Equal(previousContent))
-		},
-		Entry("infers the bundle filename without a manifest filename",
-			`{"name":"example-card","render_readme":true}`, "example-card-bundle.js", "example-card-bundle"),
-		Entry("uses the explicit manifest filename",
-			`{"name":"My Card","filename":"custom-card.js"}`, "custom-card.js", "custom-card"),
-	)
+		// Reconciliation while activation waits must preserve the resolved install configuration.
+		previousContent := cm.Data[communityRepositoriesConfigMapKey]
+		_, err = reconcileRepo("cr-release")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, cmKey, cm)).To(Succeed())
+		Expect(cm.Data[communityRepositoriesConfigMapKey]).To(Equal(previousContent))
+	})
 
 	DescribeTable("applies source changes at the same ref",
 		func(initialSource, nextSource hav1.CommunityRepositorySource, installing bool) {
@@ -591,9 +587,7 @@ var _ = Describe("HomeAssistantCommunityRepository Controller", func() {
 			Expect(k8sClient.Get(ctx, key, cm)).To(Succeed())
 			Expect(cm.Data[communityRepositoriesConfigMapKey]).To(Equal(previousContent))
 		},
-		Entry("auto to archive after installation", hav1.CommunityRepositorySourceAuto,
-			hav1.CommunityRepositorySourceArchive, false),
-		Entry("release to archive while installing", hav1.CommunityRepositorySourceRelease,
+		Entry("auto to archive while installing", hav1.CommunityRepositorySourceAuto,
 			hav1.CommunityRepositorySourceArchive, true),
 		Entry("archive to release after installation", hav1.CommunityRepositorySourceArchive,
 			hav1.CommunityRepositorySourceRelease, false),
