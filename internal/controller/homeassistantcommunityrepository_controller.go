@@ -179,6 +179,13 @@ func (r *HomeAssistantCommunityRepositoryReconciler) reconcile(ctx context.Conte
 		return ctrl.Result{}, nil
 	}
 
+	// Status and dependency events must not bypass a pending retry delay.
+	if repo.Status.ObservedGeneration == repo.Generation && repo.Status.NextRetryTime != nil {
+		if remaining := time.Until(repo.Status.NextRetryTime.Time); remaining > 0 {
+			return ctrl.Result{RequeueAfter: remaining}, nil
+		}
+	}
+
 	// --- FETCH HomeAssistant CR ---
 	haRef := types.NamespacedName{Name: repo.Spec.HomeAssistantRef.Name, Namespace: repo.Namespace}
 	ctx, log := withHomeAssistant(ctx, haRef.Name)
@@ -207,11 +214,6 @@ func (r *HomeAssistantCommunityRepositoryReconciler) reconcile(ctx context.Conte
 		// them even without a spec change. Other Failed reasons (CategoryMismatch,
 		// StructureInvalid) only change if the user edits spec.
 		retryable := cond != nil && (cond.Reason == reasonRepoUnreachable || cond.Reason == reasonRepoTargetConflict)
-		if repo.Status.ObservedGeneration == repo.Generation && repo.Status.NextRetryTime != nil {
-			if remaining := time.Until(repo.Status.NextRetryTime.Time); remaining > 0 {
-				return ctrl.Result{RequeueAfter: remaining}, nil
-			}
-		}
 		if repo.Status.ObservedGeneration != repo.Generation || retryable {
 			return r.reconcileValidating(ctx, ha, repo)
 		}
@@ -259,13 +261,8 @@ func (r *HomeAssistantCommunityRepositoryReconciler) reconcileValidating(
 		if errors.Is(err, communityrepo.ErrRepositoryUnreachable) {
 			delay := 30 * time.Second
 			var retryAfter *communityrepo.RetryAfterError
-			if errors.As(err, &retryAfter) {
-				if retryAfter.Delay > delay {
-					delay = retryAfter.Delay
-				}
-				// Round up because metav1.Time serializes whole seconds.
-				nextRetry := metav1.NewTime(time.Now().Add(delay).Truncate(time.Second).Add(time.Second))
-				repo.Status.NextRetryTime = &nextRetry
+			if errors.As(err, &retryAfter) && retryAfter.Delay > delay {
+				delay = retryAfter.Delay
 			}
 			return r.setPhase(ctx, repo, hav1.CommunityRepositoryPhaseFailed, reasonRepoUnreachable, err.Error(), delay)
 		}
@@ -848,8 +845,12 @@ func (r *HomeAssistantCommunityRepositoryReconciler) setPhase(
 		repo.Status.Phase = phase
 		repo.Status.ObservedGeneration = evaluatedGeneration
 
-		if phase != hav1.CommunityRepositoryPhaseFailed {
-			repo.Status.NextRetryTime = nil
+		repo.Status.NextRetryTime = nil
+		if phase == hav1.CommunityRepositoryPhaseFailed && reason == reasonRepoUnreachable && requeueAfter > 0 {
+			// Persist the delay because status events can enqueue before RequeueAfter.
+			// Round up because metav1.Time serializes whole seconds.
+			nextRetry := metav1.NewTime(time.Now().Add(requeueAfter).Truncate(time.Second).Add(time.Second))
+			repo.Status.NextRetryTime = &nextRetry
 		}
 
 		if phase == hav1.CommunityRepositoryPhaseInstalling {

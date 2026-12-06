@@ -274,7 +274,7 @@ Stable (`v1`). `status.phase` carries the same information in a single field:
 | `Materializing` | Waiting for the replacement Home Assistant pod to copy an integration onto `/config` |
 | `MaterializationFailed` | The integration init container failed to materialize the requested files. Kubernetes retries it automatically; see `message` for the last error. |
 | `Installed` | Done, and `status.installedVersion` now reports this ref. For `plugin`/`theme`/`python_script`/`template` Home Assistant confirmed the reload. For `integration`, a Ready Home Assistant pod confirmed the exact repository configuration was materialized successfully. |
-| `RepositoryUnreachable` | Fetching the source archive or looking up the pinned release failed; `status.nextRetryTime`, when set, records a GitHub-requested retry delay |
+| `RepositoryUnreachable` | Fetching the source archive or looking up the pinned release failed, or a matching asset is still uploading; `status.nextRetryTime` records the default retry delay or a longer GitHub-requested delay |
 | `CategoryMismatch` | The repository declares a different category than `spec.category` |
 | `StructureInvalid` | The repository does not match the layout its category requires |
 | `TargetConflict` | Another resource already installs the same target into this instance |

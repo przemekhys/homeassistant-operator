@@ -915,7 +915,7 @@ _Appears in:_
 | `resolvedTarget` _string_ | ResolvedTarget is the install target used for conflict detection. |  | Optional: \{\} <br /> |
 | `lastError` _string_ | LastError contains a human-readable error message from the last failed operation. |  | Optional: \{\} <br /> |
 | `installingSince` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | InstallingSince records when the resource most recently entered Installing. |  | Optional: \{\} <br /> |
-| `nextRetryTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | NextRetryTime is the earliest retry requested by the release API.<br />A spec change bypasses this delay. |  | Optional: \{\} <br /> |
+| `nextRetryTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | NextRetryTime is the earliest retry after a transient repository fetch or release lookup failure.<br />It includes the default retry delay and any longer delay requested by GitHub.<br />A spec change bypasses this delay. |  | Optional: \{\} <br /> |
 | `observedGeneration` _integer_ | ObservedGeneration reflects the generation most recently observed by the controller. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions represent the latest available observations of repository state. |  | Optional: \{\} <br /> |
 

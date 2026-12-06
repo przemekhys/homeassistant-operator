@@ -141,6 +141,9 @@ func resolvePluginRelease(
 			if asset.Name != filename {
 				continue
 			}
+			if asset.ID > 0 && asset.State == "new" {
+				return Resolved{}, fmt.Errorf("%w: release asset %q is still uploading", ErrRepositoryUnreachable, filename)
+			}
 			if asset.ID <= 0 || asset.State != "uploaded" || asset.Size <= 0 || asset.Size > maxExtractedTotalBytes {
 				return Resolved{}, fmt.Errorf("%w: release asset %q is unavailable or exceeds the %d byte limit",
 					ErrStructureInvalid, filename, maxExtractedTotalBytes)

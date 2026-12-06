@@ -111,8 +111,12 @@ func TestValidateAndResolveWithRelease(t *testing.T) {
 			wantError: ErrStructureInvalid, wantCalls: 1, wantMessage: "does not match requested ref"},
 		{name: "oversized asset", metadata: metadata("example-card-bundle.js", maxExtractedTotalBytes+1),
 			wantError: ErrStructureInvalid, wantCalls: 1},
-		{name: "asset is not uploaded", metadata: `{"tag_name":"v2.3.4","assets":[
-            {"id":42,"name":"example-card-bundle.js","size":10,"state":"new"}]}`,
+		{name: "upload in progress is retryable", metadata: `{"tag_name":"v2.3.4","assets":[
+            {"id":42,"name":"example-card-bundle.js","size":0,"state":"new"}]}`,
+			files:     map[string]string{"example-card.js": "archive"},
+			wantError: ErrRepositoryUnreachable, wantCalls: 1},
+		{name: "unknown asset state is invalid", metadata: `{"tag_name":"v2.3.4","assets":[
+            {"id":42,"name":"example-card-bundle.js","size":10,"state":"unknown"}]}`,
 			wantError: ErrStructureInvalid, wantCalls: 1},
 		{name: "asset identity is missing", metadata: `{"tag_name":"v2.3.4","assets":[
             {"name":"example-card-bundle.js","size":10,"state":"uploaded"}]}`,

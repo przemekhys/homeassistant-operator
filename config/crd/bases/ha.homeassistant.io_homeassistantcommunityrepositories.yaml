@@ -197,7 +197,8 @@ spec:
                 type: string
               nextRetryTime:
                 description: |-
-                  NextRetryTime is the earliest retry requested by the release API.
+                  NextRetryTime is the earliest retry after a transient repository fetch or release lookup failure.
+                  It includes the default retry delay and any longer delay requested by GitHub.
                   A spec change bypasses this delay.
                 format: date-time
                 type: string

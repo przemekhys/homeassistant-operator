@@ -109,7 +109,8 @@ type HomeAssistantCommunityRepositoryStatus struct {
 	// +optional
 	InstallingSince *metav1.Time `json:"installingSince,omitempty"`
 
-	// NextRetryTime is the earliest retry requested by the release API.
+	// NextRetryTime is the earliest retry after a transient repository fetch or release lookup failure.
+	// It includes the default retry delay and any longer delay requested by GitHub.
 	// A spec change bypasses this delay.
 	// +optional
 	NextRetryTime *metav1.Time `json:"nextRetryTime,omitempty"`
