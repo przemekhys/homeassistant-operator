@@ -173,6 +173,17 @@ func newImportCommand() *cobra.Command {
 			if report.Target.Namespace != namespace || report.Target.Name != targetName {
 				return fmt.Errorf("report target does not match command target")
 			}
+			if err := report.Finalize(); err != nil {
+				return err
+			}
+			if reportID == "" || reportID != report.ID {
+				return fmt.Errorf("migration import report ID does not match report content")
+			}
+			if executionConfig != "" {
+				if _, err := safeSourceID(report.SourceID); err != nil {
+					return err
+				}
+			}
 			kubeconfig, contextName, err := kubeOptions(cmd)
 			if err != nil {
 				return err

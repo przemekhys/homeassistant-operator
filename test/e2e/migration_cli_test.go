@@ -273,14 +273,22 @@ req=urllib.request.Request("http://127.0.0.1:8123/api/services/todo/get_items?re
 data=json.load(urllib.request.urlopen(req,timeout=30))
 assert any(x.get("summary")=="migration fixture item" for x in data["service_response"]["todo.fixture_todo"]["items"])
 print(hashlib.sha256(open("/config/configuration.yaml","rb").read()).hexdigest())`
-		cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", adminConfig, "-n", namespace,
-			"exec", "migration-target-0", "-c", "home-assistant", "-i", "--", "python", "-c", script)
-		cmd.Stdin = bytes.NewReader(token)
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("check restored target data: %v", err)
+		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		for {
+			cmd := exec.CommandContext(checkCtx, "kubectl", "--kubeconfig", adminConfig, "-n", namespace,
+				"exec", "migration-target-0", "-c", "home-assistant", "-i", "--", "python", "-c", script)
+			cmd.Stdin = bytes.NewReader(token)
+			out, err := cmd.Output()
+			if err == nil {
+				return strings.TrimSpace(string(out))
+			}
+			select {
+			case <-checkCtx.Done():
+				t.Fatalf("check restored target data: %v (last attempt: %v)", checkCtx.Err(), err)
+			case <-time.After(5 * time.Second):
+			}
 		}
-		return strings.TrimSpace(string(out))
 	}
 	beforeRestart := checkTarget()
 	restart := exec.CommandContext(ctx, "kubectl", "--kubeconfig", adminConfig, "-n", namespace,

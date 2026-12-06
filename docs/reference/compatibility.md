@@ -109,7 +109,7 @@ does not provide mTLS or confidentiality and is not suitable for shared or
 untrusted clusters.
 
 The supported CLI path is `scan`, `import`, `preflight`, bound stage
-`approve`, `status`, `verify`, `cancel`, and `resolve abort`. `verify` reads
+`approve`, `status`, `verify`, and `cancel`. `verify` reads
 the controller-published result rather than opening HA's port directly.
 `resume` and `manual-cutover` are separate approvals. The operator never
 changes source replicas or routing.

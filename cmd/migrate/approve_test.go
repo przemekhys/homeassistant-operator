@@ -20,6 +20,7 @@ func TestApproveCommandContractRequiresStageOrReview(t *testing.T) {
 }
 
 func TestApproveCommandAcceptsDirectConfirmedStage(t *testing.T) {
+	useOfflineKubeconfig(t)
 	previous := approveStage
 	t.Cleanup(func() { approveStage = previous })
 	approveStage = func(_ context.Context, _ client.Client, _, _, stage string) (migrationprotocol.ApprovalPreview, error) {

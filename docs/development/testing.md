@@ -258,6 +258,7 @@ and 48 minutes for the whole job, including setup and failure diagnostics.
 `make test-e2e-migration-cli` is a separate long-running migration job. It
 creates its own disposable k3d cluster and kubeconfig, builds/packages the CLI,
 and runs `TestMigrationCLIOnCluster` without using the user's active context.
+The runner supports Linux hosts on amd64 and arm64.
 It is not included in `test-e2e-backup`: the migration path has an independent
 45-minute suite budget (55 minutes for CI setup and cleanup) because it covers
 the complete backup/restore/verification and manual-handover protocol.

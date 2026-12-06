@@ -50,6 +50,11 @@ migration-specific credential projections. The migration controller never adopts
 
 Cancellation stops owned local worker Jobs first. It does not delete the archive or target PVC, undo an accepted Home Assistant request, restart the source, or alter traffic routing. Deleting the migration after local cleanup allows Kubernetes garbage collection of its owned resources; preserve the operation and archive while investigating `Unknown`.
 
+The migration also owns the target `<target>-data` PVC it creates for restore.
+Deleting the migration can make this PVC eligible for garbage collection, and
+restored data may be lost depending on the storage reclaim policy. Retain the
+migration until you have secured any target data you need.
+
 After restore, recovered target data is not a configuration input for the
 ordinary controller. A `migrationRestore` target does not create or apply a synthetic configuration that would overwrite recovered files. Resume and manual cutover are deliberate, separate user approvals; neither transfers ownership of the source workload or routing resources to the operator.
 

@@ -35,9 +35,12 @@ migration in a trusted homelab.*
   Secret. Create the Secrets from protected local files, not command arguments:
 
   ```sh
-  kubectl -n home create secret generic ha-source-token --from-file=token=<SOURCE-TOKEN-FILE>
-  kubectl -n home create secret generic ha-recovery-key --from-file=key=<RECOVERY-KEY-FILE>
-  kubectl -n home create secret generic ha-target-verification-token --from-file=token=<TARGET-TOKEN-FILE>
+  SOURCE_TOKEN_FILE=path/to/source-token
+  RECOVERY_KEY_FILE=path/to/recovery-key
+  TARGET_TOKEN_FILE=path/to/target-token
+  kubectl -n home create secret generic ha-source-token --from-file="token=$SOURCE_TOKEN_FILE"
+  kubectl -n home create secret generic ha-recovery-key --from-file="key=$RECOVERY_KEY_FILE"
+  kubectl -n home create secret generic ha-target-verification-token --from-file="token=$TARGET_TOKEN_FILE"
   ```
 - Plan manual traffic cutover and rollback. Keep the source stopped while
   validating a restored target.
@@ -49,10 +52,12 @@ migration in a trusted homelab.*
   `migration-worker-backup` instead also selects `migration-worker-upload` and
   `migration-worker-restore`, which must each exist and have suitable access.
 
-Use the packaged Linux CLI when available; it needs no Go installation. Pass
-`--kubeconfig <path>` and `--context <name>` to `scan`, `import`, and
-`preflight` when the default Kubernetes context is not the intended trusted
-cluster. For a local development build:
+Use the packaged Linux CLI when available; it needs no Go installation. Set
+`MIGRATION_KUBECONFIG` to the intended kubeconfig path and `MIGRATION_CONTEXT`
+to the trusted cluster context before running the examples. Each cluster-reading
+CLI invocation needs its own `--kubeconfig` and `--context` flags; selections do
+not carry over between commands. Ensure `kubectl` also targets that cluster.
+For a local development build:
 
 ```sh
 go build -o ./bin/ha-operator-migrate ./cmd/migrate
@@ -68,6 +73,7 @@ instead of building it, for example `mkdir -p bin` followed by
 
 ```sh
 ./bin/ha-operator-migrate scan \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --source-url https://ha-source.example \
   --source-token-secret ha-source-token \
   --namespace home \
@@ -92,11 +98,17 @@ Before applying the sample RBAC files, replace all `<...>` values in local
 copies. Use the actual namespace, operation name, Secret names and archive PVC;
 the worker Role allows ConfigMap writes because receipt names are generated.
 It is for the trusted homelab profile, not a shared/untrusted namespace.
+The CLI sample also grants cluster-scoped preflight access to PersistentVolumes,
+StorageClasses, and SelfSubjectAccessReviews; applying it requires a cluster
+administrator's approval.
 
 ```sh
+cp migration-guide/cli-rbac.yaml cli-rbac.yaml
+cp migration-guide/worker-rbac.yaml worker-rbac.yaml
+# Edit the copies and replace every placeholder before continuing.
 kubectl apply -f migration-guide/target.yaml
-kubectl apply -f migration-guide/cli-rbac.yaml
-kubectl apply -f migration-guide/worker-rbac.yaml
+kubectl apply -f cli-rbac.yaml
+kubectl apply -f worker-rbac.yaml
 cp migration-guide/migration-input.yaml migration-input.yaml
 ```
 
@@ -109,6 +121,7 @@ from authoritative sources; it does not create verification data in HA.
 
 ```sh
 ./bin/ha-operator-migrate import \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --report migration-report.json \
   --report-id sha256:... \
   --namespace home \
@@ -131,6 +144,7 @@ kubectl -n home get homeassistantmigration ha-existing-migration -o yaml
 
 ```sh
 ./bin/ha-operator-migrate preflight \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --output json
@@ -145,13 +159,25 @@ Before each approval, check the current operation:
 
 ```sh
 ./bin/ha-operator-migrate status \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --output json
 ```
 
-Approve only the stage named in `nextActions`. Each command rereads current
-bindings before writing its approval; do not edit approvals in the CR directly.
+`nextActions` contains action IDs, not `approve --stage` values:
+
+| Action ID | What to do |
+| --- | --- |
+| `approve-backup` | Approve the required `backup-settings-stable` and `backup` stages. |
+| `stop-source-and-approve-restore` | Stop the source, then approve `source-stop` and `restore`. |
+| `stop-source` | Stop the source and verify its Pods have terminated. |
+| `approve-resume` | Approve `resume` after verification. |
+| `confirm-manual-cutover` | Perform manual cutover, then approve `manual-cutover`. |
+| `inspect-status`, `repair-preflight`, `resolve-or-abort` | Inspect status and address the reported cause; do not force progress. |
+
+Each approval command rereads current bindings before writing its approval;
+do not edit approvals in the CR directly.
 After backup approval, wait for `BackupReady`. Then stop the source with the
 workload owner's tooling and confirm that all source Pods have terminated
 before approving source-stop and restore. If a stage is blocked, inspect its
@@ -161,15 +187,19 @@ status and correct the reported cause; never remove evidence to force a retry.
 # Optionally save and review a preview with --stage ID --out <REVIEW-FILE>.
 # The following commands approve directly:
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage backup-settings-stable --confirm
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage backup --confirm
 
 # Stop the source yourself only when status asks for source-stop, then approve:
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage source-stop --confirm
 
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage restore --confirm
 ```
 
@@ -184,6 +214,7 @@ After the controller reports verification, read the published result:
 
 ```sh
 ./bin/ha-operator-migrate verify \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --output json
@@ -195,6 +226,7 @@ then approve `resume` using the actual result digest bound by the controller:
 
 ```sh
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage resume --confirm
 ```
 
@@ -203,6 +235,7 @@ Then record that human action separately:
 
 ```sh
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage manual-cutover --confirm
 ```
 
@@ -216,6 +249,7 @@ data. The pseudonym mapping exists only while the command runs:
 
 ```sh
 ./bin/ha-operator-migrate diagnostics --namespace home \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --name ha-existing-migration --out diagnostics.json
 ```
 
@@ -269,6 +303,7 @@ Request cancellation through the CLI:
 
 ```sh
 ./bin/ha-operator-migrate cancel \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --confirm

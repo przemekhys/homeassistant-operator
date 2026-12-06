@@ -415,13 +415,13 @@ verification:
     id: todo.fixture_todo
 EOF
 
-cat >"${HA_MIGRATION_CLI_FIXTURE_ENV:?fixture env path is required}" <<EOF
-export HA_MIGRATION_CLI_NAMESPACE=${namespace}
-export HA_MIGRATION_CLI_NAME=${name}
-export HA_MIGRATION_CLI_HA_VERSION=${ha_version}
-export HA_MIGRATION_CLI_SOURCE_URL=http://${HA_MIGRATION_CLI_SOURCE_HOST:?source host is required}:8123
-export HA_MIGRATION_CLI_EXECUTION_CONFIG=${HA_MIGRATION_CLI_FIXTURE_DIR}/migration-input.yaml
-export HA_MIGRATION_CLI_REPORT=${HA_MIGRATION_CLI_FIXTURE_DIR}/migration-report.json
-EOF
+{
+  printf 'export HA_MIGRATION_CLI_NAMESPACE=%q\n' "$namespace"
+  printf 'export HA_MIGRATION_CLI_NAME=%q\n' "$name"
+  printf 'export HA_MIGRATION_CLI_HA_VERSION=%q\n' "$ha_version"
+  printf 'export HA_MIGRATION_CLI_SOURCE_URL=%q\n' "http://${HA_MIGRATION_CLI_SOURCE_HOST:?source host is required}:8123"
+  printf 'export HA_MIGRATION_CLI_EXECUTION_CONFIG=%q\n' "${HA_MIGRATION_CLI_FIXTURE_DIR}/migration-input.yaml"
+  printf 'export HA_MIGRATION_CLI_REPORT=%q\n' "${HA_MIGRATION_CLI_FIXTURE_DIR}/migration-report.json"
+} >"${HA_MIGRATION_CLI_FIXTURE_ENV:?fixture env path is required}"
 
 echo "fixture prepared: chart/manager, target, source HA Service, CLI RBAC, and input manifest"

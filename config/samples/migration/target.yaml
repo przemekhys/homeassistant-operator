@@ -1,8 +1,8 @@
 apiVersion: ha.homeassistant.io/v1
 kind: HomeAssistant
 metadata:
-  name: migrated-home-assistant
-  namespace: home-assistant
+  name: ha-new
+  namespace: home
 spec:
   image: ghcr.io/home-assistant/home-assistant
   version: 2026.11.0

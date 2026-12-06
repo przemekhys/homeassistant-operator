@@ -470,9 +470,7 @@ $(KUBECONFORM): $(LOCALBIN)
 .PHONY: yq
 yq: $(YQ) ## Download mikefarah yq locally if necessary.
 $(YQ): $(LOCALBIN)
-	@tmp="$$(mktemp)"; trap 'rm -f "$$tmp"' EXIT; \
-		curl -fsSL "https://github.com/mikefarah/yq/releases/download/$(YQ_VERSION)/yq_linux_amd64" -o "$$tmp"; \
-		chmod +x "$$tmp"; mv "$$tmp" "$(YQ)"
+	$(call go-install-tool,$(YQ),github.com/mikefarah/yq/v4,$(YQ_VERSION))
 
 .PHONY: helm-unittest-plugin
 helm-unittest-plugin: ## Install/verify the helm-unittest plugin (pinned to HELM_UNITTEST_VERSION).

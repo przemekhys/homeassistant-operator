@@ -22,12 +22,26 @@ trap cleanup EXIT INT TERM
 command -v k3d >/dev/null || { echo "k3d is required" >&2; exit 1; }
 command -v kubectl >/dev/null || { echo "kubectl is required" >&2; exit 1; }
 
+[[ "$(uname -s)" == "Linux" ]] || { echo "migration CLI E2E requires Linux" >&2; exit 1; }
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) echo "unsupported migration CLI E2E architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+dist="${DIST_DIR:-"$root/dist"}"
+version="${VERSION:-$(sed -n 's/^VERSION[[:space:]]*?=[[:space:]]*//p' "$root/Makefile" | head -n1)}"
+[[ -n "$version" ]] || { echo "could not determine packaged CLI version" >&2; exit 1; }
+VERSION="$version" DIST_DIR="$dist" "$root/hack/package-migrate.sh"
+binary="$dist/ha-operator-migrate_${version}_linux_${arch}"
+[[ -x "$binary" ]] || { echo "missing packaged CLI: $binary" >&2; exit 1; }
+
 if k3d cluster list -o json | grep -Fq "\"$cluster\""; then
   echo "refusing to replace existing k3d cluster: $cluster" >&2
   exit 1
 fi
 k3d cluster create "$cluster" --image "rancher/k3s:$k3s_version" --agents 0 \
-  --port "8123:30081@loadbalancer"
+  --port "8123:30081@loadbalancer" \
+  --kubeconfig-update-default=false --kubeconfig-switch-context=false
 cluster_created=true
 k3d kubeconfig get "$cluster" >"$kubeconfig"
 sed -i 's#https://0\.0\.0\.0:#https://127.0.0.1:#g' "$kubeconfig"
@@ -53,13 +67,6 @@ if [[ -z "$ha_imported_image" ]]; then
   exit 1
 fi
 docker exec "$node" ctr -n k8s.io images tag "$ha_imported_image" "$ha_image"
-
-dist="${DIST_DIR:-"$root/dist"}"
-version="${VERSION:-$(sed -n 's/^VERSION[[:space:]]*?=[[:space:]]*//p' "$root/Makefile" | head -n1)}"
-[[ -n "$version" ]] || { echo "could not determine packaged CLI version" >&2; exit 1; }
-VERSION="$version" DIST_DIR="$dist" "$root/hack/package-migrate.sh"
-binary="$dist/ha-operator-migrate_${version}_linux_amd64"
-[[ -x "$binary" ]] || { echo "missing packaged CLI: $binary" >&2; exit 1; }
 
 fixture="${MIGRATION_CLI_E2E_FIXTURE:-"$root/hack/migration-cli-e2e-fixture.sh"}"
 if [[ ! -x "$fixture" ]]; then
@@ -98,18 +105,18 @@ HA_MIGRATION_CLI_NAME="${HA_MIGRATION_CLI_NAME:?fixture must export migration na
 HA_MIGRATION_CLI_SOURCE_OWNER_KUBECONFIG="$owner_kubeconfig" \
 HA_MIGRATION_CLI_ADMIN_KUBECONFIG="$kubeconfig" \
 KUBECONFIG="$cli_kubeconfig" \
-go test "$root/test/e2e" -run TestMigrationCLIOnCluster -count=1; then
+go test "$root/test/e2e" -run TestMigrationCLIOnCluster -count=1 -timeout=25m; then
   echo "Migration fixture diagnostics (no Secret contents):" >&2
   kubectl --kubeconfig "$kubeconfig" -n "$HA_MIGRATION_CLI_NAMESPACE" get pods,jobs,pvc,events >&2 || true
   kubectl --kubeconfig "$kubeconfig" -n "$HA_MIGRATION_CLI_NAMESPACE" logs -l ha.homeassistant.io/migration-worker --all-containers --prefix --tail=80 >&2 || true
   kubectl --kubeconfig "$kubeconfig" -n "$HA_MIGRATION_CLI_NAMESPACE" logs deployment/migration-source -c home-assistant --tail=100 >&2 || true
   # Report structure only: never print HA configuration or archive contents.
   kubectl --kubeconfig "$kubeconfig" -n "$HA_MIGRATION_CLI_NAMESPACE" exec deployment/migration-source -c home-assistant -- \
-    python -c 'import glob,json,tarfile; files=glob.glob("/config/migration-cli-backups/*.tar"); print("source archive count:",len(files)); [(lambda t: print("archive members:",[(m.name,m.size,m.type,sorted(m.pax_headers)) for m in t.getmembers()],"metadata shape:",[(lambda x: {k:(sorted(v) if isinstance(v,dict) else v if k in ("version","type","compressed","protected") else type(v).__name__) for k,v in x.items()})(json.load(t.extractfile(m))) for m in t.getmembers() if m.name.lstrip("./")=="backup.json"]))(tarfile.open(p)) for p in files]' >&2 || true
+    python -c 'import glob,json,tarfile; files=glob.glob("/config/backups/*.tar"); print("source archive count:",len(files)); [(lambda t: print("archive members:",[(m.name,m.size,m.type,sorted(m.pax_headers)) for m in t.getmembers()],"metadata shape:",[(lambda x: {k:(sorted(v) if isinstance(v,dict) else v if k in ("version","type","compressed","protected") else type(v).__name__) for k,v in x.items()})(json.load(t.extractfile(m))) for m in t.getmembers() if m.name.lstrip("./")=="backup.json"]))(tarfile.open(p)) for p in files]' >&2 || true
   if [[ "${MIGRATION_CLI_CAPTURE_ARCHIVE:-false}" == "true" ]]; then
     captured="$(mktemp /tmp/opencode/migration-fixture-archive.XXXXXX)"
     if kubectl --kubeconfig "$kubeconfig" -n "$HA_MIGRATION_CLI_NAMESPACE" exec deployment/migration-source -c home-assistant -- \
-      python -c 'import glob,sys; p=glob.glob("/config/migration-cli-backups/*.tar"); assert len(p)==1; sys.stdout.buffer.write(open(p[0],"rb").read())' >"$captured"; then
+      python -c 'import glob,sys; p=glob.glob("/config/backups/*.tar"); assert len(p)==1; sys.stdout.buffer.write(open(p[0],"rb").read())' >"$captured"; then
       echo "Disposable fixture archive saved to $captured" >&2
     fi
   fi

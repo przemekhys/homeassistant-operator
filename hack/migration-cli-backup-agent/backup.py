@@ -43,9 +43,13 @@ class FixtureBackupAgent(LocalBackupAgent):
 
     async def async_download_backup(self, backup_id: str, **kwargs: Any):
         path = self.get_backup_path(backup_id)
-        with path.open("rb") as stream:
-            while chunk := stream.read(65536):
-                yield chunk
+
+        async def chunks():
+            with path.open("rb") as stream:
+                while chunk := stream.read(65536):
+                    yield chunk
+
+        return chunks()
 
     async def async_delete_backup(self, backup_id: str, **kwargs: Any) -> None:
         self.get_backup_path(backup_id).unlink()

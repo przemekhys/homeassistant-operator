@@ -81,11 +81,8 @@ func mapsEqual(left, right map[string]string) bool {
 }
 
 func TestImportPartialResultWritesSafeJSON(t *testing.T) {
-	report := `{"id":"report","sourceID":"source","target":{"namespace":"default","name":"target","uid":"target-uid"}}`
-	reportPath := filepath.Join(t.TempDir(), "report.json")
-	if err := os.WriteFile(reportPath, []byte(report), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	useOfflineKubeconfig(t)
+	reportPath, reportID := writeTestImportReport(t, "https://ha.example.test")
 	original := importOperation
 	t.Cleanup(func() { importOperation = original })
 	importOperation = func(_ context.Context, _ client.Client, _ migration.ImportRequest) (*migration.ImportResult, error) {
@@ -104,7 +101,7 @@ func TestImportPartialResultWritesSafeJSON(t *testing.T) {
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetArgs([]string{"--report", reportPath, "--report-id", "report", "--namespace", "default", "--target", "target", "--name", "migration", "--confirm"})
+	cmd.SetArgs([]string{"--report", reportPath, "--report-id", reportID, "--namespace", "default", "--target", "target", "--name", "migration", "--confirm"})
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "partial") {
 		t.Fatalf("partial import should report failure: %v", err)
 	}
@@ -171,12 +168,9 @@ func TestImportCommandExposesOptionalExecutionConfig(t *testing.T) {
 }
 
 func TestImportExecutionConfigRequiresSourceCredentialReference(t *testing.T) {
-	report := `{"id":"report","sourceID":"https://ha.example.test","target":{"namespace":"default","name":"target","uid":"target-uid"}}`
-	reportPath := filepath.Join(t.TempDir(), "report.json")
+	useOfflineKubeconfig(t)
+	reportPath, reportID := writeTestImportReport(t, "https://ha.example.test")
 	configPath := filepath.Join(t.TempDir(), "migration-input.yaml")
-	if err := os.WriteFile(reportPath, []byte(report), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(configPath, []byte(`
 schemaVersion: migration-input/v1
 sourceWorkload:
@@ -193,7 +187,7 @@ verification:
 	}
 	cmd := newImportCommand()
 	cmd.SetArgs([]string{
-		"--report", reportPath, "--report-id", "report", "--namespace", "default", "--target", "target",
+		"--report", reportPath, "--report-id", reportID, "--namespace", "default", "--target", "target",
 		"--name", "migration", "--execution-config", configPath, "--confirm",
 	})
 	err := cmd.Execute()
@@ -242,14 +236,11 @@ func TestImportRejectsMissingReportWithoutSecretLeak(t *testing.T) {
 }
 
 func TestImportRejectsMissingExecutionConfigWithoutSecretLeak(t *testing.T) {
-	report := `{"id":"report","sourceID":"https://ha.example.test","target":{"namespace":"default","name":"target","uid":"target-uid"}}`
-	reportPath := filepath.Join(t.TempDir(), "report.json")
-	if err := os.WriteFile(reportPath, []byte(report), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	useOfflineKubeconfig(t)
+	reportPath, reportID := writeTestImportReport(t, "https://ha.example.test")
 	cmd := newImportCommand()
 	cmd.SetArgs([]string{
-		"--report", reportPath, "--report-id", "report", "--namespace", "default", "--target", "target",
+		"--report", reportPath, "--report-id", reportID, "--namespace", "default", "--target", "target",
 		"--name", "migration", "--source-token-secret", "secret-canary", "--execution-config", "/missing/config.yaml", "--confirm",
 	})
 	err := cmd.Execute()
@@ -262,18 +253,15 @@ func TestImportRejectsMissingExecutionConfigWithoutSecretLeak(t *testing.T) {
 }
 
 func TestImportRejectsInvalidExecutionConfigWithoutSecretLeak(t *testing.T) {
-	report := `{"id":"report","sourceID":"https://ha.example.test","target":{"namespace":"default","name":"target","uid":"target-uid"}}`
-	reportPath := filepath.Join(t.TempDir(), "report.json")
+	useOfflineKubeconfig(t)
+	reportPath, reportID := writeTestImportReport(t, "https://ha.example.test")
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(reportPath, []byte(report), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(configPath, []byte("schemaVersion: migration-input/v2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := newImportCommand()
 	cmd.SetArgs([]string{
-		"--report", reportPath, "--report-id", "report", "--namespace", "default", "--target", "target",
+		"--report", reportPath, "--report-id", reportID, "--namespace", "default", "--target", "target",
 		"--name", "migration", "--source-token-secret", "secret-canary", "--execution-config", configPath, "--confirm",
 	})
 	err := cmd.Execute()
@@ -304,6 +292,114 @@ func TestPreparationGoldenFixturesAreValidRedactedJSON(t *testing.T) {
 		if strings.Contains(strings.ToLower(string(raw)), "real-secret") {
 			t.Fatalf("%s contains unredacted secret", name)
 		}
+	}
+}
+
+func TestVerificationFixtureMatchesProjection(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "verification.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("0", 64)
+	if !verificationDigestPattern.MatchString(digest) {
+		t.Fatal("fixture digest does not satisfy verification contract")
+	}
+	want, err := json.Marshal(verificationView{
+		SchemaVersion: "migration-verification/v1",
+		ResultDigest:  digest,
+		Verified:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotJSON, wantJSON map[string]any
+	if err := json.Unmarshal(raw, &gotJSON); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(want, &wantJSON); err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(gotJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := json.Marshal(wantJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, expected) {
+		t.Fatalf("fixture = %s, want projection %s", got, expected)
+	}
+}
+
+func useOfflineKubeconfig(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	config := `apiVersion: v1
+kind: Config
+clusters:
+- name: offline
+  cluster:
+    server: https://127.0.0.1:1
+contexts:
+- name: offline
+  context:
+    cluster: offline
+    user: offline
+current-context: offline
+users:
+- name: offline
+  user: {}
+`
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", path)
+}
+
+func writeTestImportReport(t *testing.T, source string) (string, string) {
+	t.Helper()
+	report := migration.Report{
+		SourceID: source,
+		Target:   migration.Target{Namespace: "default", Name: "target", UID: "target-uid"},
+	}
+	if err := report.Finalize(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "report.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, report.ID
+}
+
+func TestImportRejectsUnapprovedReportAndUnsafeSourceBeforeKubernetes(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, reportID, want string
+	}{
+		{name: "unapproved", source: "https://ha.example.test", reportID: "wrong", want: "report ID"},
+		{name: "unsafe source", source: "not-an-http-url", want: "source URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, id := writeTestImportReport(t, tc.source)
+			if tc.reportID != "" {
+				id = tc.reportID
+			}
+			cmd := newImportCommand()
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			cmd.SetArgs([]string{
+				"--report", path, "--report-id", id, "--namespace", "default", "--target", "target",
+				"--name", "migration", "--source-token-secret", "token", "--execution-config", "missing",
+				"--kubeconfig", "/definitely/missing-kubeconfig", "--confirm",
+			})
+			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q before Kubernetes access", err, tc.want)
+			}
+		})
 	}
 }
 
