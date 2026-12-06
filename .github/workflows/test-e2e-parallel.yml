@@ -189,6 +189,47 @@ jobs:
         timeout-minutes: 2
         run: k3d cluster delete e2e-backup
 
+  e2e-migration-cli:
+    needs: build
+    runs-on: ubuntu-latest
+    # The migration path includes backup, restore, verification, and a target
+    # restart. Keep this deliberately separate from native-backup coverage.
+    timeout-minutes: 55
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Download k3d binary artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: k3d-binary
+          path: /tmp/k3d-bin
+      - name: Install k3d
+        run: |
+          chmod +x /tmp/k3d-bin/k3d
+          echo "/tmp/k3d-bin" >> "$GITHUB_PATH"
+      - name: Download operator image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: operator-image
+      - name: Download Home Assistant image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ha-image
+      - name: Run isolated packaged migration CLI E2E
+        timeout-minutes: 45
+        env:
+          K3S_VERSION: ${{ env.K3S_VERSION }}
+          HA_VERSION: "2026.11.0"
+          MIGRATION_CLI_E2E_CLUSTER: e2e-migration-cli
+        run: |
+          docker load -i operator-e2e.tar
+          docker load -i ha-image.tar
+          make test-e2e-migration-cli
+
   e2e-critical-a:
     needs: build
     runs-on: ubuntu-latest
