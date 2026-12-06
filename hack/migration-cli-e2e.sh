@@ -29,6 +29,7 @@ case "$(uname -m)" in
   *) echo "unsupported migration CLI E2E architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 dist="${DIST_DIR:-"$root/dist"}"
+[[ "$dist" = /* ]] || dist="$PWD/$dist"
 version="${VERSION:-$(sed -n 's/^VERSION[[:space:]]*?=[[:space:]]*//p' "$root/Makefile" | head -n1)}"
 [[ -n "$version" ]] || { echo "could not determine packaged CLI version" >&2; exit 1; }
 VERSION="$version" DIST_DIR="$dist" "$root/hack/package-migrate.sh"
