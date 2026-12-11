@@ -107,8 +107,10 @@ kubectl patch hacr my-custom-theme --type=merge -p '{"spec":{"ref":"v2.2.0"}}'
 ```
 
 `status.installedVersion` is updated after repository validation and Home Assistant
-activation. For plugins, activation confirms Lovelace resource registration; it
-does not confirm that the sidecar has downloaded the requested file or version.
+activation. For plugins using storage-managed dashboards, activation confirms
+Lovelace resource registration. YAML-managed dashboards require manual resource
+registration. In either case, `installedVersion` does not confirm that the sidecar
+has downloaded the requested file or version.
 
 ## What cannot be changed
 
