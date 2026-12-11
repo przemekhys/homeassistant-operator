@@ -93,6 +93,11 @@ You can change the source without changing `ref`:
 kubectl patch hacr my-custom-plugin --type=merge -p '{"spec":{"source":"archive"}}'
 ```
 
+The sidecar installs desired files before removing old targets. If any install
+fails, cleanup is deferred for that sync cycle, including cleanup of unrelated
+deleted repositories. Cleanup resumes once all desired installs succeed or the
+failing repository is removed.
+
 ## Update to a newer version
 
 Change `ref` and apply again:
@@ -101,10 +106,9 @@ Change `ref` and apply again:
 kubectl patch hacr my-custom-theme --type=merge -p '{"spec":{"ref":"v2.2.0"}}'
 ```
 
-`status.installedVersion` keeps reporting the old ref until the new one has been
-fetched, validated **and** activated. A failed update therefore leaves you with a
-working installation and an honest status, rather than a broken one that claims
-to be fine.
+`status.installedVersion` is updated after repository validation and Home Assistant
+activation. For plugins, activation confirms Lovelace resource registration; it
+does not confirm that the sidecar has downloaded the requested file or version.
 
 ## What cannot be changed
 

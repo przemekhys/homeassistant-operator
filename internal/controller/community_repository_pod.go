@@ -636,13 +636,7 @@ def sync_once(state):
     wanted = {entry_key(e): e for e in entries}
 
     changed = False
-
-    for key in list(state.keys()):
-        if key not in wanted:
-            remove_installed(state[key])
-            del state[key]
-            changed = True
-            print('removed {}'.format(key))
+    install_failed = False
 
     for key, entry in wanted.items():
         current = state.get(key)
@@ -658,10 +652,20 @@ def sync_once(state):
             fetch_and_place(entry)
         except Exception as e:
             print('WARNING: failed to materialize {}: {}'.format(key, e), file=sys.stderr)
+            install_failed = True
             continue
         state[key] = {'ref': entry['ref'], 'dest': dest_path(entry), 'source': source}
         changed = True
         print('materialized {} from {}@{}'.format(key, entry['repository'], entry['ref']))
+
+    # Keep old targets until replacements succeed; any failed install defers cleanup.
+    if not install_failed:
+        for key in list(state.keys()):
+            if key not in wanted:
+                remove_installed(state[key])
+                del state[key]
+                changed = True
+                print('removed {}'.format(key))
 
     if changed:
         save_state(state)

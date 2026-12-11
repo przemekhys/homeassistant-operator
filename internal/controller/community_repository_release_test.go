@@ -161,6 +161,68 @@ var _ = Describe("Plugin release materialization", func() {
 		Entry("redirect outside GitHub download hosts", "redirect", "unexpected release download URL"),
 	)
 
+	It("defers cleanup until a renamed release replacement succeeds", func() {
+		archive := buildFixtureTarball("example-card-v1", map[string]string{
+			"example-card.js": "old bundle", "retired-card.js": "retired bundle",
+		})
+		var fail atomic.Bool
+		var releaseCalls, siblingCalls atomic.Int32
+		fail.Store(true)
+		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/acme/example-card/tar.gz/v1":
+				_, _ = w.Write(archive)
+			case "/repos/acme/example-card/releases/assets/42":
+				releaseCalls.Add(1)
+				if fail.Load() {
+					http.Error(w, "temporary failure", http.StatusServiceUnavailable)
+					return
+				}
+				_, _ = w.Write([]byte("new bundle"))
+			case "/repos/acme/other-card/releases/assets/43":
+				siblingCalls.Add(1)
+				_, _ = w.Write([]byte("new bundle"))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		configDir := GinkgoT().TempDir()
+		dir := filepath.Join(configDir, "www", "community")
+		statePath := filepath.Join(configDir, ".community_repositories_sidecar_state.json")
+		runScript(configDir, `{"repositories":[
+            {"category":"plugin","repository":"acme/example-card","ref":"v1",
+             "resolvedTarget":"example-card","sourcePath":"example-card.js"},
+            {"category":"plugin","repository":"acme/example-card","ref":"v1",
+             "resolvedTarget":"retired-card","sourcePath":"retired-card.js"}]}`)
+		wanted := `{"repositories":[
+            {"category":"plugin","repository":"acme/example-card","ref":"v1",
+             "resolvedTarget":"example-card-bundle","sourcePath":"example-card-bundle.js",
+             "sourceType":"release","releaseAssetID":42,"releaseAssetSize":10},
+            {"category":"plugin","repository":"acme/other-card","ref":"v1",
+             "resolvedTarget":"other-card","sourcePath":"other-card.js",
+             "sourceType":"release","releaseAssetID":43,"releaseAssetSize":10}]}`
+		for range 2 {
+			output := runScript(configDir, wanted)
+			Expect(string(output)).To(ContainSubstring("failed to materialize"))
+			Expect(readFile(filepath.Join(dir, "example-card.js"))).To(Equal("old bundle"))
+			Expect(readFile(filepath.Join(dir, "retired-card.js"))).To(Equal("retired bundle"))
+			Expect(filepath.Join(dir, "example-card-bundle.js")).NotTo(BeAnExistingFile())
+			Expect(readFile(filepath.Join(dir, "other-card.js"))).To(Equal("new bundle"))
+		}
+		Expect(releaseCalls.Load()).To(Equal(int32(2)))
+		Expect(siblingCalls.Load()).To(Equal(int32(1)))
+		fail.Store(false)
+		runScript(configDir, wanted)
+		Expect(readFile(filepath.Join(dir, "example-card-bundle.js"))).To(Equal("new bundle"))
+		Expect(filepath.Join(dir, "example-card.js")).NotTo(BeAnExistingFile())
+		Expect(filepath.Join(dir, "retired-card.js")).NotTo(BeAnExistingFile())
+		previousState := readFile(statePath)
+		runScript(configDir, wanted)
+		Expect(readFile(statePath)).To(Equal(previousState))
+		Expect(releaseCalls.Load()).To(Equal(int32(3)))
+		Expect(siblingCalls.Load()).To(Equal(int32(1)))
+	})
+
 	It("keeps previously installed archive entries readable without new source fields", func() {
 		var calls atomic.Int32
 		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
