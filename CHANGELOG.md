@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.7.3] - 2026-12-11
+
+### Security
+
+- Updated the Go toolchain from `go1.27.4` to `go1.27.5` to address reported
+  standard-library vulnerabilities in `net/http`, `net/http/httputil`,
+  `mime/multipart` and `encoding/json`.
+- Updated `golang.org/x/net` from `v0.62.0` to `v0.64.0`, together with the
+  matching `golang.org/x/*` transitive updates, to address a reported IDNA
+  processing vulnerability.
+
 ## [v1.7.2] - 2026-11-22
 
 ### Fixed
@@ -637,7 +648,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Primary: k3s on Raspberry Pi 4/5 (ARM64)
 - Also supported: Any Kubernetes cluster (AMD64/ARM64)
 
-[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.2...HEAD
+[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.3...HEAD
+[v1.7.3]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.2...v1.7.3
 [v1.7.2]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.1...v1.7.2
 [v1.7.1]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.0...v1.7.1
 [v1.7.0]: https://github.com/przemekhys/homeassistant-operator/compare/v1.6.1...v1.7.0
