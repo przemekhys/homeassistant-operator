@@ -23,6 +23,8 @@ spec:
               value: homeassistant-operator-webhook-server-cert
             - name: WEBHOOK_CONFIG_NAME
               value: homeassistant-operator-validating-webhook-configuration
+            - name: MIGRATION_WEBHOOK_CONFIG_NAME
+              value: homeassistant-operator-migration-execution-validating-webhook-configuration
           volumeMounts:
             - mountPath: /tmp/k8s-webhook-server/serving-certs
               name: webhook-certs

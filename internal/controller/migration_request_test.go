@@ -9,6 +9,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	corev1 "k8s.io/api/core/v1"
@@ -30,6 +31,9 @@ func (c loseMigrationUpdateResponse) Update(ctx context.Context, obj client.Obje
 func requestTestObjects(t *testing.T) (client.Client, *hav1alpha1.HomeAssistantMigration) {
 	t.Helper()
 	s := runtime.NewScheme()
+	if err := hav1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
 	if err := hav1alpha1.AddToScheme(s); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +60,7 @@ func requestTestObjects(t *testing.T) (client.Client, *hav1alpha1.HomeAssistantM
 	}
 	token := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "token", Namespace: "default", UID: "token-uid"}, Data: map[string][]byte{"token": []byte("sensitive-token")}}
 	key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "default", UID: "key-uid"}, Data: map[string][]byte{"key": []byte("sensitive-key")}}
-	kube := fake.NewClientBuilder().WithScheme(s).WithObjects(op, token, key).Build()
+	kube := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(op).WithObjects(op, token, key).Build()
 	if err := kube.Get(context.Background(), client.ObjectKeyFromObject(op), op); err != nil {
 		t.Fatal(err)
 	}

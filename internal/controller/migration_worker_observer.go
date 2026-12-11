@@ -35,6 +35,10 @@ func (o *migrationWorkerObserver) Observe(ctx context.Context, op *ha.HomeAssist
 	}
 	observation := migrationStageObservation{OperationUID: receipt.OperationUID, RequestID: receipt.RequestID, Stage: request.Stage, SourceID: request.SourceID, TargetUID: receipt.TargetUID, Phase: receipt.Phase, JobID: receipt.JobID}
 	if receipt.BlockedReason != "" {
+		if backupTerminalReason(receipt.BlockedReason) {
+			observation.Phase, observation.BlockedReason = "Blocked", receipt.BlockedReason
+			return observation, nil
+		}
 		if receipt.BlockedReason != "StoredArchiveAuthenticationUnavailable" || !migrationprotocol.ValidDigest(receipt.ArchiveDigest) || receipt.ArchiveSize <= 0 || receipt.ArchivePVCUID == "" {
 			return migrationStageObservation{}, fmt.Errorf("worker blocker evidence invalid")
 		}

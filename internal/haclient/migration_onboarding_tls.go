@@ -39,3 +39,17 @@ func NewMigrationOnboardingClient(endpoint string, roots *x509.CertPool, serverC
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
+
+// NewHomelabMigrationOnboardingClient provides the explicitly trusted,
+// single-cluster HTTP profile. It deliberately does not add retry behaviour:
+// upload and restore remain one-shot operations protected by durable receipts.
+func NewHomelabMigrationOnboardingClient(endpoint string) (*Client, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("homelab migration HTTP configuration invalid")
+	}
+	return &Client{baseURL: u.String(), httpClient: &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}

@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	migrationpkg "github.com/przemekhys/homeassistant-operator/internal/migration"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -28,16 +29,16 @@ func buildMigrationRequest(ctx context.Context, reader client.Reader, op *ha.Hom
 		r.SourceEndpoint = op.Spec.SourceEndpoint
 		r.ScopeDigest = op.Spec.BackupScopeDigest
 		r.ArchiveStorage = op.Spec.ArchiveStorage
-		token, err := migrationSecretRefIdentity(ctx, reader, op.Namespace, op.Spec.SourceTokenSecretRef)
+		token, err := migrationpkg.ReadSecretIdentity(ctx, reader, op.Namespace, op.Spec.SourceTokenSecretRef)
 		if err != nil {
 			return nil, err
 		}
-		key, err := migrationSecretRefIdentity(ctx, reader, op.Namespace, op.Spec.RecoveryKeySecretRef)
+		key, err := migrationpkg.ReadSecretIdentity(ctx, reader, op.Namespace, op.Spec.RecoveryKeySecretRef)
 		if err != nil {
 			return nil, err
 		}
-		r.SourceToken = &ha.MigrationSecretIdentity{Name: token.Name, Key: token.Key, UID: token.UID, ResourceVersion: token.ResourceVersion}
-		r.RecoveryKey = &ha.MigrationSecretIdentity{Name: key.Name, Key: key.Key, UID: key.UID, ResourceVersion: key.ResourceVersion}
+		r.SourceToken = token
+		r.RecoveryKey = key
 	} else {
 		r.ScopeDigest = op.Spec.RestoreScopeDigest
 		r.ArchiveRef = observed.ArchiveRef
@@ -50,11 +51,11 @@ func buildMigrationRequest(ctx context.Context, reader client.Reader, op *ha.Hom
 					r.UploadRequestID = u.RequestID
 				}
 			}
-			key, err := migrationSecretRefIdentity(ctx, reader, op.Namespace, op.Spec.RecoveryKeySecretRef)
+			key, err := migrationpkg.ReadSecretIdentity(ctx, reader, op.Namespace, op.Spec.RecoveryKeySecretRef)
 			if err != nil {
 				return nil, err
 			}
-			r.RecoveryKey = &ha.MigrationSecretIdentity{Name: key.Name, Key: key.Key, UID: key.UID, ResourceVersion: key.ResourceVersion}
+			r.RecoveryKey = key
 		}
 	}
 	r.RequestID, err = migrationprotocol.RequestID(r)

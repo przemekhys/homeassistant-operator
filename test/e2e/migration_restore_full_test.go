@@ -55,9 +55,6 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 	if image == "" {
 		t.Fatal("unique MIGRATION_WORKER_IMAGE is required")
 	}
-	if os.Getenv("MIGRATION_ISOLATION_ADMISSION_ENABLED") != "true" {
-		t.Skip("MIGRATION_ISOLATION_ADMISSION_ENABLED=true is required so the deployed operator starts the target StatefulSet")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 

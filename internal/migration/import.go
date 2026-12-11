@@ -33,14 +33,43 @@ type ImportRequest struct {
 	// the caller. It is optional and never originates from a Report.
 	SecretData map[string][]byte
 	Scheme     *runtime.Scheme
+	// ExecutionInput is resolved from a strict migration-input/v1 document
+	// before this write path is invoked.
+	ExecutionInput *ResolvedExecutionInput
+}
+
+// ResolvedExecutionInput contains authoritative, non-secret observations.
+type ResolvedExecutionInput struct {
+	SourceWorkload               *hav1alpha1.MigrationSourceWorkload
+	ArchiveStorage               *hav1alpha1.MigrationArchiveStorage
+	TargetVerificationCredential *hav1alpha1.MigrationSecretIdentity
+	Verification                 []hav1alpha1.MigrationVerificationItem
 }
 
 type ImportResult struct {
-	Migration *hav1alpha1.HomeAssistantMigration
-	Reused    bool
-	Secret    *corev1.Secret `json:"-"`
-	Partial   bool
+	Migration           *hav1alpha1.HomeAssistantMigration `json:"-"`
+	Name                string                             `json:"name,omitempty"`
+	UID                 string                             `json:"uid,omitempty"`
+	Reused              bool                               `json:"reused"`
+	Secret              *corev1.Secret                     `json:"-"`
+	Partial             bool                               `json:"partial"`
+	CreatedDeclarations int                                `json:"createdDeclarations"`
 }
+
+// PartialImportError preserves the recoverable operation identity when a
+// declaration import fails after the migration operation was created.
+type PartialImportError struct {
+	OperationName       string
+	OperationUID        string
+	CreatedDeclarations int
+	Cause               error
+}
+
+func (e *PartialImportError) Error() string {
+	return fmt.Sprintf("migration import is partial for operation %s: %v", e.OperationName, e.Cause)
+}
+
+func (e *PartialImportError) Unwrap() error { return e.Cause }
 
 // Import creates the durable migration operation only after validating the
 // exact report and target. Only mapped kinds can be imported; this is
@@ -70,6 +99,14 @@ func Import(
 	}
 	if request.Namespace != report.Target.Namespace {
 		return nil, fmt.Errorf("migration import namespace does not match approved report")
+	}
+	if request.ExecutionInput != nil {
+		if request.ExecutionInput.SourceWorkload == nil || request.ExecutionInput.ArchiveStorage == nil {
+			return nil, fmt.Errorf("migration import execution input is incomplete")
+		}
+		if err := ValidateVerification(request.ExecutionInput.Verification); err != nil {
+			return nil, err
+		}
 	}
 	if request.SourceTokenSecretRef != nil &&
 		(strings.TrimSpace(request.SourceTokenSecretRef.Name) == "" || strings.TrimSpace(request.SourceTokenSecretRef.Key) == "" ||
@@ -111,8 +148,7 @@ func Import(
 	migration := &hav1alpha1.HomeAssistantMigration{
 		ObjectMeta: metav1.ObjectMeta{Name: request.Name, Namespace: request.Namespace},
 		Spec: hav1alpha1.HomeAssistantMigrationSpec{
-			ExecutionProtocol: "v1",
-			SourceID:          report.SourceID,
+			SourceID: report.SourceID,
 			Target: hav1alpha1.MigrationTarget{
 				Name: report.Target.Name,
 				UID:  report.Target.UID,
@@ -126,13 +162,20 @@ func Import(
 			},
 		},
 	}
+	if request.ExecutionInput != nil {
+		migration.Spec.ExecutionProtocol = "v1"
+		migration.Spec.SourceWorkload = request.ExecutionInput.SourceWorkload
+		migration.Spec.ArchiveStorage = request.ExecutionInput.ArchiveStorage
+		migration.Spec.TargetVerificationCredential = request.ExecutionInput.TargetVerificationCredential
+		migration.Spec.Verification = FreezeVerification(request.ExecutionInput.Verification)
+	}
 	// The CLI uses the validated URL as the report's source identity. Legacy
 	// reports with opaque identities remain importable but cannot start backup.
 	if u, err := url.Parse(report.SourceID); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" {
 		migration.Spec.SourceEndpoint = report.SourceID
 	}
 	createErr := kube.Create(ctx, migration)
-	result := &ImportResult{Migration: migration}
+	result := importResultFor(migration)
 	if createErr != nil {
 		if !apierrors.IsAlreadyExists(createErr) {
 			return nil, fmt.Errorf("create migration operation: %w", createErr)
@@ -154,15 +197,26 @@ func Import(
 				"migration operation name collides with different approved intent",
 			)
 		}
+		if !reflect.DeepEqual(existing.Spec.TargetVerificationCredential, migration.Spec.TargetVerificationCredential) ||
+			!reflect.DeepEqual(existing.Spec.SourceWorkload, migration.Spec.SourceWorkload) ||
+			!reflect.DeepEqual(existing.Spec.ArchiveStorage, migration.Spec.ArchiveStorage) ||
+			!reflect.DeepEqual(existing.Spec.Verification, migration.Spec.Verification) {
+			return nil, fmt.Errorf("migration operation name collides with different execution input")
+		}
 		result.Migration, result.Reused = existing, true
+		result.Name, result.UID = existing.Name, string(existing.UID)
 	}
 	for _, object := range report.Objects {
 		if object.Classification != ClassificationImportable {
 			continue
 		}
-		if err := importFloor(ctx, kube, request.Scheme, result.Migration, report.Target, object); err != nil {
+		created, err := importFloor(ctx, kube, request.Scheme, result.Migration, report.Target, object)
+		if err != nil {
 			result.Partial = true
-			return result, fmt.Errorf("migration import is partial: %w", err)
+			return result, partialImportError(result, err)
+		}
+		if created {
+			result.CreatedDeclarations++
 		}
 	}
 	if len(request.SecretData) != 0 {
@@ -175,22 +229,43 @@ func Import(
 		)
 		if err != nil {
 			result.Partial = true
-			return result, fmt.Errorf("migration import is partial: %w", err)
+			return result, partialImportError(result, err)
 		}
 		result.Secret = secret
 	}
 	return result, nil
 }
 
+func importResultFor(operation *hav1alpha1.HomeAssistantMigration) *ImportResult {
+	result := &ImportResult{Migration: operation}
+	if operation != nil {
+		result.Name = operation.Name
+		result.UID = string(operation.UID)
+	}
+	return result
+}
+
+func partialImportError(result *ImportResult, cause error) error {
+	uid := ""
+	name := ""
+	if result != nil && result.Migration != nil {
+		uid = string(result.Migration.UID)
+		name = result.Migration.Name
+	}
+	return &PartialImportError{
+		OperationName: name, OperationUID: uid, CreatedDeclarations: result.CreatedDeclarations, Cause: cause,
+	}
+}
+
 func importFloor(ctx context.Context, kube client.Client, scheme *runtime.Scheme,
 	operation *hav1alpha1.HomeAssistantMigration, target Target, object ReportObject,
-) error {
+) (bool, error) {
 	if operation.UID == "" {
-		return fmt.Errorf("migration UID is missing")
+		return false, fmt.Errorf("migration UID is missing")
 	}
 	proposal, err := decodeFloorProposal(object)
 	if err != nil {
-		return err
+		return false, err
 	}
 	floor := &hav1.HomeAssistantFloor{
 		ObjectMeta: metav1.ObjectMeta{
@@ -211,15 +286,15 @@ func importFloor(ctx context.Context, kube client.Client, scheme *runtime.Scheme
 		},
 	}
 	if err := controllerutil.SetControllerReference(operation, floor, scheme); err != nil {
-		return fmt.Errorf("cannot set resource owner")
+		return false, fmt.Errorf("cannot set resource owner")
 	}
 	if err := kube.Create(ctx, floor); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("create floor: %w", err)
+			return false, fmt.Errorf("create floor: %w", err)
 		}
 		current := &hav1.HomeAssistantFloor{}
 		if err := kube.Get(ctx, client.ObjectKeyFromObject(floor), current); err != nil {
-			return fmt.Errorf("read existing floor: %w", err)
+			return false, fmt.Errorf("read existing floor: %w", err)
 		}
 		owner := metav1.GetControllerOf(current)
 		if owner == nil || owner.UID != operation.UID ||
@@ -228,8 +303,9 @@ func importFloor(ctx context.Context, kube client.Client, scheme *runtime.Scheme
 			current.Annotations["ha.homeassistant.io/migration-paused"] != "true" ||
 			current.Annotations["ha.homeassistant.io/migration-source-id"] != object.SourceID ||
 			current.Annotations["ha.homeassistant.io/migration-target-uid"] != target.UID {
-			return fmt.Errorf("floor name collides with existing resource")
+			return false, fmt.Errorf("floor name collides with existing resource")
 		}
+		return false, nil
 	}
-	return nil
+	return true, nil
 }

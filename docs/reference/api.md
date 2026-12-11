@@ -2260,6 +2260,7 @@ _Appears in:_
 | `reportID` _string_ |  |  | MaxLength: 128 <br /> |
 | `backupScopeDigest` _string_ | BackupScopeDigest is the redacted scope observed in the approved report.<br />It must be rechecked against the source before any backup is submitted. |  | Optional: \{\} <br /> |
 | `sourceTokenSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | SourceTokenSecretRef identifies the source API token without storing its<br />value in the migration operation. The Secret is in this namespace. |  | Optional: \{\} <br /> |
+| `targetVerificationCredential` _[MigrationSecretIdentity](#migrationsecretidentity)_ | TargetVerificationCredential pins an independently supplied target token<br />without placing its value in the operation. |  | Optional: \{\} <br /> |
 | `recoveryKeySecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | RecoveryKeySecretRef identifies the separately stored backup recovery key.<br />The value is never copied to the migration object or its status. |  | Optional: \{\} <br /> |
 | `sourceWorkload` _[MigrationSourceWorkload](#migrationsourceworkload)_ | SourceWorkload is optional for external sources. When present, it must be<br />stopped and have no running or terminating selected Pods before cutover. |  | Optional: \{\} <br /> |
 | `archive` _[MigrationArchive](#migrationarchive)_ | Archive and RestoreScopeDigest bind the destructive restore approval to<br />one exact archive and declared restore scope. |  | Optional: \{\} <br /> |
@@ -2285,6 +2286,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `phase` _string_ |  |  |  |
+| `execution` _[MigrationExecutionStatus](#migrationexecutionstatus)_ | Execution contains rebuildable, non-secret observations for user-facing<br />migration tooling. It is deliberately not an authorization boundary:<br />requests, attempts, dispatches and approvals remain in spec. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
 
 
@@ -2434,6 +2436,45 @@ _Appears in:_
 | `uploadRequestID` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
 
 
+#### MigrationExecutionStatus
+
+
+
+MigrationExecutionStatus is a typed projection of execution readiness and
+restore verification. Every field can be rebuilt from durable intent and
+independently observed evidence.
+
+
+
+_Appears in:_
+- [HomeAssistantMigrationStatus](#homeassistantmigrationstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `observedGeneration` _integer_ |  |  |  |
+| `preflight` _[MigrationPreflightStatus](#migrationpreflightstatus)_ |  |  |  |
+| `verification` _[MigrationVerificationStatus](#migrationverificationstatus)_ |  |  |  |
+| `nextActions` _[MigrationNextAction](#migrationnextaction) array_ |  |  |  |
+
+
+#### MigrationNextAction
+
+
+
+MigrationNextAction describes a possible next user-visible action. It is
+informational and cannot authorize controller execution by itself.
+
+
+
+_Appears in:_
+- [MigrationExecutionStatus](#migrationexecutionstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `id` _string_ |  |  |  |
+| `reason` _string_ |  |  |  |
+
+
 #### MigrationObjectReference
 
 
@@ -2450,6 +2491,43 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `name` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br /> |
 | `uid` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+
+
+#### MigrationPreflightCheck
+
+
+
+MigrationPreflightCheck is a non-secret readiness observation.
+
+
+
+_Appears in:_
+- [MigrationPreflightStatus](#migrationpreflightstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `id` _string_ |  |  |  |
+| `result` _string_ |  |  |  |
+| `reason` _string_ |  |  |  |
+| `remediation` _string_ |  |  |  |
+
+
+#### MigrationPreflightStatus
+
+
+
+MigrationPreflightStatus reports whether all preparation checks are proven.
+Unknown is intentionally distinct from Fail: missing evidence is never Pass.
+
+
+
+_Appears in:_
+- [MigrationExecutionStatus](#migrationexecutionstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `ready` _boolean_ |  |  |  |
+| `checks` _[MigrationPreflightCheck](#migrationpreflightcheck) array_ |  |  |  |
 
 
 #### MigrationProxyCredentialBinding
@@ -2502,6 +2580,7 @@ MigrationSecretIdentity pins credentials without storing their values.
 
 
 _Appears in:_
+- [HomeAssistantMigrationSpec](#homeassistantmigrationspec)
 - [MigrationExecutionRequest](#migrationexecutionrequest)
 
 | Field | Description | Default | Validation |
@@ -2566,3 +2645,25 @@ _Appears in:_
 | `kind` _string_ |  |  | Enum: [EntityRegistryIdentity IntegrationEntryIdentity TodoItems] <br /> |
 | `id` _string_ |  |  | MaxLength: 256 <br />MinLength: 1 <br /> |
 | `expectedDigest` _string_ | ExpectedDigest identifies the approved non-secret data to compare. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
+
+
+#### MigrationVerificationStatus
+
+
+
+MigrationVerificationStatus records the exact restore result that may bind
+a later resume approval. It never contains projections or credentials.
+
+
+
+_Appears in:_
+- [MigrationExecutionStatus](#migrationexecutionstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `restoreRequestID` _string_ |  |  |  |
+| `targetUID` _string_ |  |  |  |
+| `archiveDigest` _string_ |  |  |  |
+| `verificationDigest` _string_ |  |  |  |
+| `resultDigest` _string_ |  |  |  |
+| `accessVerified` _boolean_ |  |  |  |

@@ -187,6 +187,28 @@ func TestResolutionAbortBlocksAllStagesWithoutSuccess(t *testing.T) {
 	}
 }
 
+func TestResolutionAbortPreservesAcceptedHistoryAfterStatusLoss(t *testing.T) {
+	op := &ha.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{UID: "operation"},
+		Spec: ha.HomeAssistantMigrationSpec{
+			ExecutionProtocol: "v1", SourceID: "source", Target: ha.MigrationTarget{UID: "target"},
+			ExecutionRequests: []ha.MigrationExecutionRequest{{
+				Stage: "upload", RequestID: "request", OperationUID: "operation", SourceID: "source", Target: ha.MigrationTarget{UID: "target"},
+			}},
+			ExecutionAttempts:   []ha.MigrationExecutionAttempt{{Stage: "upload", RequestID: "request"}},
+			ExecutionDispatches: []ha.MigrationExecutionAttempt{{Stage: "upload", RequestID: "request"}},
+			Resolutions:         []ha.MigrationResolution{{Version: "v1", Stage: "upload", RequestID: "request", Decision: "Abort"}},
+		},
+	}
+	phase, reason, err := migrationModelPhase(context.Background(), op, &modelTestExecutor{})
+	if err != nil || phase != "Blocked" || reason != "AbortRequested" {
+		t.Fatalf("phase=%s reason=%s err=%v", phase, reason, err)
+	}
+	if len(op.Spec.ExecutionRequests) != 1 || len(op.Spec.ExecutionAttempts) != 1 || len(op.Spec.ExecutionDispatches) != 1 {
+		t.Fatalf("abort erased accepted history: %#v", op.Spec)
+	}
+}
+
 func TestResolutionReconstructsVerifiedStageAfterStatusLoss(t *testing.T) {
 	ctx := context.Background()
 	kube, op := requestTestObjects(t)

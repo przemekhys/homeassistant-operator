@@ -40,9 +40,17 @@ func run() error {
 		"dispatch-backup, observe-backup, dispatch-onboarding, or onboarding-proxy",
 	)
 	flag.Parse()
-	if *mode == "onboarding-proxy" {
+	if *mode == "verification-proxy" {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
+		return runVerificationProxy(ctx)
+	}
+	if *mode == "onboarding-proxy" || *mode == "onboarding-proxy-homelab" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if *mode == "onboarding-proxy-homelab" {
+			return runHomelabOnboardingProxy(ctx)
+		}
 		return runOnboardingProxy(ctx)
 	}
 	if *namespace == "" || *name == "" || *stage == "" || *id == "" {
@@ -129,6 +137,9 @@ func waitForOnboardingProxy(ctx context.Context, onboarding *haclient.Client) er
 }
 
 func migrationOnboardingClient() (*haclient.Client, error) {
+	if os.Getenv("MIGRATION_TRUSTED_HOMELAB_HTTP") == "true" {
+		return haclient.NewHomelabMigrationOnboardingClient(os.Getenv("MIGRATION_ONBOARDING_ENDPOINT"))
+	}
 	const dir = "/var/run/migration-worker"
 	endpoint := os.Getenv("MIGRATION_ONBOARDING_ENDPOINT")
 	if endpoint == "" {

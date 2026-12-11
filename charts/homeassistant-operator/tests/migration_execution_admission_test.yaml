@@ -1,0 +1,25 @@
+suite: migration execution admission webhook
+templates:
+  - templates/webhook.yaml
+tests:
+  - it: renders a fail-closed execution history boundary
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: webhooks[4].name
+          value: vmigrationexecution.ha.homeassistant.io
+      - equal:
+          path: webhooks[4].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[4].matchPolicy
+          value: Equivalent
+  - it: routes execution admission to its dedicated endpoint
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: webhooks[4].clientConfig.service.path
+          value: /validate-migration-execution
+      - equal:
+          path: webhooks[4].rules[0].resources[1]
+          value: homeassistantmigrations/status

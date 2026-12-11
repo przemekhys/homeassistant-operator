@@ -12,8 +12,8 @@ import (
 )
 
 // sourceStopVerified checks direct Kubernetes evidence when supplied, in
-// addition to the administrator's explicit confirmation. For external sources
-// only that confirmation is available; it is never inferred from networking.
+// addition to the administrator's explicit confirmation. The MVP requires
+// an observable in-cluster source workload; an absent reference is not proof.
 func sourceStopVerified(
 	ctx context.Context,
 	reader client.Reader,
@@ -33,7 +33,7 @@ func sourceStopVerified(
 	}
 	ref := m.Spec.SourceWorkload
 	if ref == nil {
-		return true, nil
+		return false, nil
 	}
 	if ref.Name == "" || ref.UID == "" || approval.SourceUID != ref.UID {
 		return false, nil

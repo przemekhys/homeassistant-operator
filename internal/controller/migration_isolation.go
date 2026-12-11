@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 
@@ -166,9 +167,17 @@ func MigrationTargetIsolationPolicy(namespace, name, targetID, workerID string) 
 		return nil
 	}
 	tcp := corev1.ProtocolTCP
-	// HA's unauthenticated port remains unreachable. Only the mTLS proxy port
-	// is exposed to the pinned worker identity.
+	managerNamespace := os.Getenv("OPERATOR_NAMESPACE")
+	if managerNamespace == "" {
+		managerNamespace = namespace
+	}
+	if len(validation.IsDNS1123Label(managerNamespace)) != 0 {
+		return nil
+	}
+	// HA's unauthenticated port remains unreachable. The worker may reach only
+	// onboarding; the manager may reach only the verification endpoint.
 	port := intstr.FromInt32(8124)
+	verifyPort := intstr.FromInt32(8125)
 	return &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: networkingv1.NetworkPolicySpec{
@@ -177,6 +186,12 @@ func MigrationTargetIsolationPolicy(namespace, name, targetID, workerID string) 
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
 				From:  []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"ha.homeassistant.io/migration-worker": workerID}}}},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}},
+			}, {
+				From: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": managerNamespace}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"control-plane": "controller-manager"}},
+				}},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &verifyPort}},
 			}},
 		},
 	}
@@ -189,7 +204,7 @@ func MigrationPolicySetExclusive(want *networkingv1.NetworkPolicy, policies []ne
 	if want == nil || want.UID == "" || want.Namespace == "" || len(podLabels) == 0 {
 		return false
 	}
-	if len(want.Spec.Ingress) != 1 || len(want.Spec.Ingress[0].From) != 1 || want.Spec.Ingress[0].From[0].PodSelector == nil {
+	if len(want.Spec.Ingress) != 2 || len(want.Spec.Ingress[0].From) != 1 || want.Spec.Ingress[0].From[0].PodSelector == nil {
 		return false
 	}
 	targetID := want.Spec.PodSelector.MatchLabels[migrationTargetLabel]

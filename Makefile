@@ -153,6 +153,14 @@ cleanup-test-e2e: ## Tear down the k3d cluster used for e2e tests
 	@echo "Cleaning up k3d cluster $(K3D_CLUSTER_E2E)..."
 	@k3d cluster delete $(K3D_CLUSTER_E2E) 2>/dev/null || true
 
+.PHONY: test-e2e-migration-cli
+test-e2e-migration-cli: build-migrate package-migrate ## Run packaged migration CLI E2E on its own disposable k3d cluster
+	./hack/migration-cli-e2e.sh
+
+.PHONY: test-helm-migration-config
+test-helm-migration-config: ## Test migration default-off -> enabled Helm upgrade on a disposable k3d cluster
+	./hack/helm-migration-config-e2e.sh
+
 # Local, single-job reproductions of the six concurrent CI jobs defined in
 # .github/workflows/test-e2e-parallel.yml. See docs/development/testing.md
 # for what each label-filter subset covers.
@@ -371,6 +379,20 @@ dupl-check: ## Check for duplicate code (excluding tests and generated files)
 build: manifests generate fmt vet ## Build manager binary.
 	go build -ldflags "$(LDFLAGS)" -o bin/manager cmd/main.go
 
+.PHONY: build-migrate
+build-migrate: ## Build the migration CLI for the current platform.
+	go build -ldflags "$(LDFLAGS)" -o bin/ha-operator-migrate ./cmd/migrate
+
+.PHONY: build-migrate-linux
+build-migrate-linux: ## Cross-build the migration CLI for Linux amd64 and arm64.
+	mkdir -p dist
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o dist/ha-operator-migrate_$(VERSION)_linux_amd64 ./cmd/migrate
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o dist/ha-operator-migrate_$(VERSION)_linux_arm64 ./cmd/migrate
+
+.PHONY: package-migrate
+package-migrate: build-migrate-linux ## Validate Linux migration CLI binaries for packaging.
+	VERSION=$(VERSION) DIST_DIR=dist ./hack/package-migrate.sh
+
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
 	go run -ldflags "$(LDFLAGS)" ./cmd/main.go
@@ -422,15 +444,18 @@ HELM_REGISTRY ?= $(shell echo $(IMAGE_TAG_BASE) | rev | cut -d/ -f2- | rev)
 ## Helm dev/CI tooling (never a runtime dependency of the chart or operator)
 HELM_DOCS ?= $(LOCALBIN)/helm-docs
 KUBECONFORM ?= $(LOCALBIN)/kubeconform
+YQ ?= $(LOCALBIN)/yq
 # renovate: datasource=github-releases depName=norwoodj/helm-docs
 HELM_DOCS_VERSION ?= v1.14.2
 # renovate: datasource=github-releases depName=yannh/kubeconform
 KUBECONFORM_VERSION ?= v0.8.0
+# renovate: datasource=github-releases depName=mikefarah/yq
+YQ_VERSION ?= v4.45.4
 # renovate: datasource=github-releases depName=helm-unittest/helm-unittest
 HELM_UNITTEST_VERSION ?= v1.2.1
 
 .PHONY: helm-tools
-helm-tools: helm-docs-bin kubeconform helm-unittest-plugin ## Install Helm dev/CI tooling (helm-docs, kubeconform, helm-unittest plugin).
+helm-tools: helm-docs-bin kubeconform yq helm-unittest-plugin ## Install Helm dev/CI tooling (helm-docs, kubeconform, yq, helm-unittest plugin).
 
 .PHONY: helm-docs-bin
 helm-docs-bin: $(HELM_DOCS) ## Download helm-docs locally if necessary.
@@ -441,6 +466,11 @@ $(HELM_DOCS): $(LOCALBIN)
 kubeconform: $(KUBECONFORM) ## Download kubeconform locally if necessary.
 $(KUBECONFORM): $(LOCALBIN)
 	$(call go-install-tool,$(KUBECONFORM),github.com/yannh/kubeconform/cmd/kubeconform,$(KUBECONFORM_VERSION))
+
+.PHONY: yq
+yq: $(YQ) ## Download mikefarah yq locally if necessary.
+$(YQ): $(LOCALBIN)
+	$(call go-install-tool,$(YQ),github.com/mikefarah/yq/v4,$(YQ_VERSION))
 
 .PHONY: helm-unittest-plugin
 helm-unittest-plugin: ## Install/verify the helm-unittest plugin (pinned to HELM_UNITTEST_VERSION).

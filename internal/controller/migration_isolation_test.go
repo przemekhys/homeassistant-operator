@@ -327,10 +327,17 @@ func TestTargetPolicyBindsAcceptedUploadAndOwner(t *testing.T) {
 }
 
 func TestMigrationIsolationRejectsAdditionalIngressPolicies(t *testing.T) {
+	t.Setenv("OPERATOR_NAMESPACE", "operators")
 	if MigrationTargetIsolationPolicy("test", "isolate", "", "worker-label") != nil || MigrationTargetIsolationPolicy("test", "isolate", "target-label", "") != nil {
 		t.Fatal("empty security selector accepted")
 	}
 	want := MigrationTargetIsolationPolicy("test", "isolate", "target-label", "worker-label")
+	if len(want.Spec.Ingress) != 2 || want.Spec.Ingress[0].Ports[0].Port.IntVal != 8124 ||
+		want.Spec.Ingress[1].Ports[0].Port.IntVal != 8125 ||
+		want.Spec.Ingress[1].From[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "operators" ||
+		want.Spec.Ingress[1].From[0].PodSelector.MatchLabels["control-plane"] != "controller-manager" {
+		t.Fatal("worker and manager ingress are not restricted to their respective ports")
+	}
 	want.UID = "policy-uid"
 	labels := map[string]string{"ha.homeassistant.io/migration-target": "target-label"}
 	if !MigrationPolicySetExclusive(want, []networkingv1.NetworkPolicy{*want.DeepCopy()}, labels) {

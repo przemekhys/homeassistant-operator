@@ -36,6 +36,7 @@ func TestBackupWorkerRBACBindsAcceptedRequest(t *testing.T) {
 	if binding.RoleRef.Name != role.Name || len(binding.Subjects) != 1 || binding.Subjects[0].Name != sa.Name || binding.Subjects[0].Namespace != op.Namespace {
 		t.Fatal("binding is not scoped")
 	}
+	receiptRead := false
 	for _, rule := range role.Rules {
 		for _, resource := range rule.Resources {
 			if resource == "secrets" && (!reflect.DeepEqual(rule.Verbs, []string{"get"}) || len(rule.ResourceNames) == 0) {
@@ -50,7 +51,30 @@ func TestBackupWorkerRBACBindsAcceptedRequest(t *testing.T) {
 			if resource == "configmaps" && containsName(rule.Verbs, "update") && !reflect.DeepEqual(rule.ResourceNames, []string{migration.WorkerReceiptName(r.RequestID)}) {
 				t.Fatal("worker can update other configmaps")
 			}
+			if resource == "configmaps" && containsName(rule.Verbs, "get") && reflect.DeepEqual(rule.ResourceNames, []string{migration.WorkerReceiptName(r.RequestID)}) {
+				receiptRead = true
+			}
 		}
+	}
+	if !receiptRead {
+		t.Fatal("worker cannot read its own dispatch receipt")
+	}
+	if err := createOwnedOrVerify(ctx, kube, op, role); err != nil {
+		t.Fatal(err)
+	}
+	if err := createOwnedOrVerify(ctx, kube, op, role); err != nil {
+		t.Fatalf("identical owned role rejected: %v", err)
+	}
+	existing := &rbacv1.Role{}
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(role), existing); err != nil {
+		t.Fatal(err)
+	}
+	existing.Rules = append(existing.Rules, rbacv1.PolicyRule{Verbs: []string{"*"}, Resources: []string{"secrets"}})
+	if err := kube.Update(ctx, existing); err != nil {
+		t.Fatal(err)
+	}
+	if err := createOwnedOrVerify(ctx, kube, op, role); err == nil {
+		t.Fatal("owned role with altered permissions accepted")
 	}
 	foreign := *r
 	foreign.OperationUID = "foreign"

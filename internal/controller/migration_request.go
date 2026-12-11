@@ -45,17 +45,6 @@ func acceptBackupRequest(ctx context.Context, writer client.Client, reader clien
 	return acceptMigrationRequest(ctx, writer, reader, observed, "backup", migrationRequestObservation{})
 }
 
-func migrationSecretRefIdentity(ctx context.Context, reader client.Reader, namespace string, ref *corev1.SecretKeySelector) (migrationSecretIdentity, error) {
-	if ref == nil || strings.TrimSpace(ref.Name) == "" || strings.TrimSpace(ref.Key) == "" || (ref.Optional != nil && *ref.Optional) {
-		return migrationSecretIdentity{}, fmt.Errorf("required credential reference is missing")
-	}
-	secret := &corev1.Secret{}
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, secret); err != nil || secret.UID == "" || secret.ResourceVersion == "" || len(secret.Data[ref.Key]) == 0 {
-		return migrationSecretIdentity{}, fmt.Errorf("required credential is unavailable")
-	}
-	return migrationSecretIdentity{Name: ref.Name, Key: ref.Key, UID: string(secret.UID), ResourceVersion: secret.ResourceVersion}, nil
-}
-
 // Accepted inputs remain immutable even when later approvals change generation.
 func validateAcceptedBackupRequest(op *hav1alpha1.HomeAssistantMigration) error {
 	raw := op.Annotations[migrationRequestBackupAnnotation]

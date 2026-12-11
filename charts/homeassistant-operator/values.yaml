@@ -11,6 +11,17 @@ image:
 # each Secret in every namespace where a migration can run.
 imagePullSecrets: []
 
+# -- Optional migration execution is disabled by default. The trusted homelab
+# profile does not require the admission webhook; enable it separately when
+# additional admission protection is desired.
+migration:
+  execution:
+    enabled: false
+    # Existing worker ServiceAccount in each migration namespace.
+    serviceAccount: migration-worker-backup
+    # Capacity of operator-created restore archive PVCs.
+    archiveSize: 1Gi
+
 # -- Number of operator replicas. The operator has no leader election across
 # replicas, so values above 1 are not supported.
 replicaCount: 1
