@@ -116,10 +116,9 @@ fi
 # In cert-manager mode the CA is injected by cert-manager (inject-ca-from) — assert
 # the wiring is present. The webhook's admission behaviour is covered by the Go E2E
 # suite; asserting it here on a self-managed→cert-manager transition is timing-fragile.
-if kubectl get validatingwebhookconfiguration "$VWC_NAME" -o yaml | grep -q "cert-manager.io/inject-ca-from"; then
+if hh_assert_ca_injection "$VWC_NAME" "$NS/${VWC_NAME%-validating-webhook-configuration}-webhook-serving-cert"; then
   echo "    ✅ cert-manager CA injection annotation present"
 else
-  echo "❌ cert-manager inject-ca-from annotation missing" >&2
   exit 1
 fi
 echo "    ✅ PART 1b OK (cert-manager webhook wiring)"
