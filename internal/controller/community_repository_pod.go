@@ -165,6 +165,9 @@ func communityRepositoryBaseEnv() []corev1.EnvVar {
 	if base := os.Getenv("COMMUNITY_REPOSITORY_CODELOAD_BASE_URL"); base != "" {
 		env = append(env, corev1.EnvVar{Name: "CODELOAD_BASE_URL", Value: base})
 	}
+	if base := os.Getenv("COMMUNITY_REPOSITORY_GITHUB_API_BASE_URL"); base != "" {
+		env = append(env, corev1.EnvVar{Name: "GITHUB_API_BASE_URL", Value: base})
+	}
 	return env
 }
 
@@ -426,11 +429,12 @@ if __name__ == '__main__':
 // which path) is tracked in a small JSON file on the shared /config PVC so it
 // survives sidecar container restarts without needing any Kubernetes API access.
 const communityRepositorySidecarScript = `
-import json, os, shutil, sys, tarfile, tempfile, time, urllib.request
+import json, os, shutil, sys, tarfile, tempfile, time, urllib.parse, urllib.request
 
 REPO_FILE = os.environ.get('COMMUNITY_REPOSITORIES_FILE', '/etc/community-repositories/repositories.json')
 CONFIG_DIR = os.environ.get('HA_CONFIG_DIR', '/config')
 CODELOAD_BASE = os.environ.get('CODELOAD_BASE_URL', 'https://codeload.github.com')
+GITHUB_API_BASE = os.environ.get('GITHUB_API_BASE_URL', 'https://api.github.com')
 STATE_FILE = os.path.join(CONFIG_DIR, '.community_repositories_sidecar_state.json')
 POLL_INTERVAL_SECONDS = int(os.environ.get('COMMUNITY_REPOSITORIES_POLL_INTERVAL', '30'))
 
@@ -514,7 +518,79 @@ def safe_extractall(tar, path):
         tar.extractall(path)
 
 
+def validate_release_url(url):
+    parsed = urllib.parse.urlsplit(url)
+    fixture = urllib.parse.urlsplit(GITHUB_API_BASE)
+    if parsed.username or parsed.password:
+        raise RuntimeError('credentials are not allowed in release download URLs')
+    if GITHUB_API_BASE != 'https://api.github.com':
+        if parsed.scheme in ('http', 'https') and (parsed.scheme, parsed.netloc) == (fixture.scheme, fixture.netloc):
+            return
+    if parsed.scheme != 'https' or parsed.port not in (None, 443) or parsed.hostname not in (
+        'api.github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com',
+    ):
+        raise RuntimeError('unexpected release download URL')
+
+
+class ReleaseRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_release_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_release(entry, staged):
+    asset_id = entry.get('releaseAssetID')
+    size = entry.get('releaseAssetSize')
+    if type(asset_id) is not int or asset_id <= 0:
+        raise RuntimeError('invalid release asset identity')
+    if type(size) is not int or size <= 0 or size > MAX_DOWNLOAD_BYTES:
+        raise RuntimeError('release asset exceeds download size limits')
+    parts = entry['repository'].split('/')
+    if len(parts) != 2 or any(not part or part in ('.', '..') for part in parts):
+        raise RuntimeError('invalid release repository')
+    repository = '/'.join(urllib.parse.quote(part, safe='') for part in parts)
+    url = '{}/repos/{}/releases/assets/{}'.format(GITHUB_API_BASE, repository, asset_id)
+    validate_release_url(url)
+    request = urllib.request.Request(url, headers={'Accept': 'application/octet-stream'})
+    opener = urllib.request.build_opener(ReleaseRedirectHandler())
+    with opener.open(request, timeout=30) as resp:
+        length = resp.headers.get('Content-Length')
+        if length is not None and int(length) != size:
+            raise RuntimeError('release asset size does not match metadata')
+        copy_limited(resp, staged, MAX_DOWNLOAD_BYTES)
+        if staged.tell() != size:
+            raise RuntimeError('release asset size does not match metadata')
+
+
+def fetch_release_and_place(entry):
+    filename = entry['sourcePath']
+    if (entry['category'] != 'plugin' or not filename or '/' in filename or '\\' in filename
+            or not filename.endswith('.js')):
+        raise RuntimeError('invalid plugin release asset filename')
+    dest = dest_path(entry)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(dest), prefix='.community-', delete=False) as f:
+            staged = f.name
+            download_release(entry, f)
+        os.chmod(staged, 0o644)
+        os.replace(staged, dest)
+        staged = None
+    finally:
+        if staged is not None:
+            os.unlink(staged)
+
+
 def fetch_and_place(entry):
+    source_type = entry.get('sourceType', '')
+    if source_type == 'release':
+        fetch_release_and_place(entry)
+        return
+    if source_type not in ('', 'archive'):
+        raise RuntimeError('unsupported repository source type')
     url = "{}/{}/tar.gz/{}".format(CODELOAD_BASE, entry['repository'], entry['ref'])
     with urllib.request.urlopen(url, timeout=30) as resp:
         with tempfile.TemporaryDirectory() as tmp:
@@ -560,26 +636,36 @@ def sync_once(state):
     wanted = {entry_key(e): e for e in entries}
 
     changed = False
-
-    for key in list(state.keys()):
-        if key not in wanted:
-            remove_installed(state[key])
-            del state[key]
-            changed = True
-            print('removed {}'.format(key))
+    install_failed = False
 
     for key, entry in wanted.items():
         current = state.get(key)
+        source = {key: entry.get(key) for key in (
+            'repository', 'ref', 'sourcePath', 'sourceType', 'releaseAssetID', 'releaseAssetSize',
+        )}
         if current is not None and current.get('ref') == entry['ref']:
-            continue
+            if current.get('source') == source:
+                continue
+            if current.get('source') is None and not entry.get('sourceType'):
+                continue
         try:
             fetch_and_place(entry)
         except Exception as e:
             print('WARNING: failed to materialize {}: {}'.format(key, e), file=sys.stderr)
+            install_failed = True
             continue
-        state[key] = {'ref': entry['ref'], 'dest': dest_path(entry)}
+        state[key] = {'ref': entry['ref'], 'dest': dest_path(entry), 'source': source}
         changed = True
         print('materialized {} from {}@{}'.format(key, entry['repository'], entry['ref']))
+
+    # Keep old targets until replacements succeed; any failed install defers cleanup.
+    if not install_failed:
+        for key in list(state.keys()):
+            if key not in wanted:
+                remove_installed(state[key])
+                del state[key]
+                changed = True
+                print('removed {}'.format(key))
 
     if changed:
         save_state(state)

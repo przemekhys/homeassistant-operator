@@ -46,9 +46,10 @@ var (
 
 // hacsManifest is the subset of hacs.json this package reads.
 type hacsManifest struct {
-	Name     string `json:"name,omitempty"`
-	Category string `json:"category,omitempty"`
-	Filename string `json:"filename,omitempty"` // optional, used by the plugin category when multiple .js files exist
+	Name          string `json:"name,omitempty"`
+	Category      string `json:"category,omitempty"`
+	Filename      string `json:"filename,omitempty"` // optional, used by the plugin category when multiple .js files exist
+	ContentInRoot bool   `json:"content_in_root,omitempty"`
 }
 
 // componentManifest is the subset of a Home Assistant custom_components/*/manifest.json this package reads.
@@ -60,12 +61,18 @@ type componentManifest struct {
 // category: where its content lives inside the fetched tree (SourcePath) and what
 // it should be installed as (ResolvedTarget).
 type Resolved struct {
-	// SourcePath is the path (relative to the fetched repo root) to copy into place:
-	// a directory for "integration", a single file for the other four categories.
+	// SourcePath is the path within the source archive, or the selected release
+	// asset filename. Integrations use a directory; other categories use a file.
 	SourcePath string
 	// ResolvedTarget is the install target name: the integration's domain, or the
 	// theme/plugin/python_script/template's file name (without extension).
 	ResolvedTarget string
+	// SourceType is empty for archive content, or "release" for a GitHub release asset.
+	SourceType string
+	// ReleaseAssetID identifies the exact GitHub asset selected during validation.
+	ReleaseAssetID int64
+	// ReleaseAssetSize is the expected download size in bytes.
+	ReleaseAssetSize int64
 }
 
 // ValidateAndResolve reads the fetched repo's hacs.json (if present) and the
