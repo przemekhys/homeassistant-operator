@@ -1,14 +1,7 @@
 # Run with: kyverno test hack/kyverno/kyverno-test/
 #
-# Only the negative case (reject an unsigned/nonexistent digest) is covered
-# here — it is deterministic and does not depend on any real published
-# artifact, so it stays stable regardless of when it runs.
-#
-# The positive case (admit a genuinely-signed image) is NOT included as a
-# static fixture: verifyImages needs a real Rekor/registry lookup, and no
-# image is signed by this project until its own release pipeline has run at
-# least once. That path is exercised for real against an actual published
-# release, not here.
+# Uses immutable published images and performs real signature verification.
+# Registry and Sigstore access are required; errors must not count as rejection.
 apiVersion: cli.kyverno.io/v1alpha1
 kind: Test
 metadata:
@@ -19,8 +12,14 @@ resources:
   - resources.yaml
 results:
   - policy: verify-homeassistant-operator-image
-    rule: verify-signature
     resources:
       - unsigned-pod
+      - unsigned-init-pod
+      - unsigned-ephemeral-pod
     kind: Pod
     result: fail
+  - policy: verify-homeassistant-operator-image
+    resources:
+      - signed-pod
+    kind: Pod
+    result: pass

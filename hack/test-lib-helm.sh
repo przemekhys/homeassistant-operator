@@ -54,4 +54,27 @@ fi
 HELM_N1_VERSION=v1.5.1 assert_version 1.5.1
 HELM_N1_VERSION=1.5.0 assert_version 1.5.0
 
+kubectl() {
+  if [ "$*" != 'get validatingwebhookconfiguration test-webhook -o jsonpath={.metadata.annotations.cert-manager\.io/inject-ca-from}' ]; then
+    echo "Unexpected kubectl arguments: $*" >&2
+    return 2
+  fi
+  [ "${TEST_KUBECTL_STATUS:-0}" -eq 0 ] || return "$TEST_KUBECTL_STATUS"
+  printf '%s' "${TEST_CA_ANNOTATION:-}"
+}
+
+TEST_CA_ANNOTATION=operator-ns/serving-cert hh_assert_ca_injection test-webhook operator-ns/serving-cert
+if TEST_CA_ANNOTATION='' hh_assert_ca_injection test-webhook operator-ns/serving-cert 2>/dev/null; then
+  echo "Missing CA injection annotation was accepted" >&2
+  exit 1
+fi
+if TEST_CA_ANNOTATION=wrong/cert hh_assert_ca_injection test-webhook operator-ns/serving-cert 2>/dev/null; then
+  echo "Incorrect CA injection annotation was accepted" >&2
+  exit 1
+fi
+if TEST_KUBECTL_STATUS=1 hh_assert_ca_injection test-webhook operator-ns/serving-cert 2>/dev/null; then
+  echo "kubectl failure was ignored" >&2
+  exit 1
+fi
+
 echo "✅ Helm release baseline regression checks passed."

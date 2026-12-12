@@ -106,6 +106,18 @@ hh_assert_crds() {
   echo "    ✅ $n homeassistant.io CRDs present"
 }
 
+# hh_assert_ca_injection <webhook-name> <expected-certificate> — verify the
+# actual annotation value without piping a potentially large object to grep -q.
+hh_assert_ca_injection() {
+  local webhook="$1" expected="$2" actual
+  actual="$(kubectl get validatingwebhookconfiguration "$webhook" \
+    -o 'jsonpath={.metadata.annotations.cert-manager\.io/inject-ca-from}')" || return 1
+  if [ "$actual" != "$expected" ]; then
+    echo "❌ cert-manager inject-ca-from annotation: expected '$expected', got '$actual'" >&2
+    return 1
+  fi
+}
+
 # hh_previous_version — echo the N-1 released chart version (semver, no leading v).
 # Order of resolution:
 #   1) HELM_N1_VERSION env override (explicit)

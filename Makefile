@@ -121,9 +121,9 @@ test: manifests generate fmt vet setup-envtest ## Run unit tests.
 K3D_CLUSTER_E2E ?= homeassistant-operator-test-e2e
 K3D_MEMORY_E2E ?= 12g
 # renovate: datasource=docker depName=rancher/k3s
-K3S_VERSION ?= v1.37.2-k3s1
+K3S_VERSION ?= v1.37.3-k3s1
 # renovate: datasource=docker depName=ghcr.io/home-assistant/home-assistant
-HA_VERSION ?= 2026.11.3
+HA_VERSION ?= 2026.12.2
 
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a k3d cluster for e2e tests (always creates fresh cluster)
@@ -297,7 +297,7 @@ docs-verify: helm-verify-docs docs-build ## Pre-PR gate for docs: generated-refe
 ## --- Observability gates ---------------------------------------------------------
 
 # renovate: datasource=docker depName=prom/prometheus
-PROMETHEUS_VERSION ?= v3.5.0
+PROMETHEUS_VERSION ?= v3.17.0
 PROMTOOL_IMAGE ?= prom/prometheus:$(PROMETHEUS_VERSION)
 PROMTOOL ?= $(shell command -v promtool 2>/dev/null)
 
@@ -446,13 +446,13 @@ HELM_DOCS ?= $(LOCALBIN)/helm-docs
 KUBECONFORM ?= $(LOCALBIN)/kubeconform
 YQ ?= $(LOCALBIN)/yq
 # renovate: datasource=github-releases depName=norwoodj/helm-docs
-HELM_DOCS_VERSION ?= v1.14.2
+HELM_DOCS_VERSION ?= v1.15.1
 # renovate: datasource=github-releases depName=yannh/kubeconform
 KUBECONFORM_VERSION ?= v0.8.0
 # renovate: datasource=github-releases depName=mikefarah/yq
-YQ_VERSION ?= v4.45.4
+YQ_VERSION ?= v4.54.3
 # renovate: datasource=github-releases depName=helm-unittest/helm-unittest
-HELM_UNITTEST_VERSION ?= v1.2.1
+HELM_UNITTEST_VERSION ?= v1.3.0
 
 .PHONY: helm-tools
 helm-tools: helm-docs-bin kubeconform yq helm-unittest-plugin ## Install Helm dev/CI tooling (helm-docs, kubeconform, yq, helm-unittest plugin).
@@ -607,7 +607,7 @@ ENVTEST_VERSION ?= $(shell go list -m -f "{{ .Version }}" sigs.k8s.io/controller
 #ENVTEST_K8S_VERSION is the version of Kubernetes to use for setting up ENVTEST binaries (i.e. 1.31)
 ENVTEST_K8S_VERSION ?= $(shell go list -m -f "{{ .Version }}" k8s.io/api | awk -F'[v.]' '{printf "1.%d", $$3}')
 # renovate: datasource=github-releases depName=golangci/golangci-lint
-GOLANGCI_LINT_VERSION ?= v2.15.0
+GOLANGCI_LINT_VERSION ?= v2.16.0
 #GINKGO_VERSION is derived from go.mod (not a hardcoded/renovate-tracked value) so the
 #CLI installed by `make ginkgo` can never drift from the github.com/onsi/ginkgo/v2
 #package version imported by the test code — a mismatch produces a noisy but harmless
