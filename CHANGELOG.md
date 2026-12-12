@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Topology spread constraints (`spec.scheduling.topologySpreadConstraints`):**
+  a `HomeAssistant` resource can now spread its pod across zones, nodes or any
+  other node label using Kubernetes' own `TopologySpreadConstraint` semantics,
+  copied verbatim onto the generated pod template (Kubernetes' effective
+  defaults for unset `nodeAffinityPolicy`/`nodeTaintsPolicy` — Honor and
+  Ignore respectively — are materialized so repeated reconciliation does not
+  see a perpetual diff). Editing the constraints on a
+  running instance recreates the pod, and the CRD schema rejects a constraint
+  without the required `labelSelector`.
+
 ## [v1.8.0] - 2026-12-12
 
 ### Added

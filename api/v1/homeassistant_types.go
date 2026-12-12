@@ -123,11 +123,11 @@ type HomeAssistantSpec struct {
 	// Scheduling controls where the Home Assistant pod is eligible to run and
 	// how it is treated under resource contention, using Kubernetes' own
 	// well-tested scheduling primitives directly (node selector, node/pod
-	// affinity and anti-affinity, tolerations, priority class) rather than a
-	// project-specific abstraction. Ships on the stable spec (not
-	// spec.alpha.*): the operator only passes these fields through to the
-	// generated pod template unchanged, it does not implement any new
-	// scheduling behavior of its own.
+	// affinity and anti-affinity, tolerations, topology spread constraints,
+	// priority class) rather than a project-specific abstraction. Ships on the
+	// stable spec (not spec.alpha.*): the operator only passes these fields
+	// through to the generated pod template unchanged, it does not implement
+	// any new scheduling behavior of its own.
 	// +optional
 	Scheduling *SchedulingSpec `json:"scheduling,omitempty"`
 
@@ -160,6 +160,18 @@ type SchedulingSpec struct {
 	// taints that would otherwise repel it.
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// TopologySpreadConstraints spreads the pod across topology domains
+	// (zones, nodes, or any other node label), using Kubernetes' own
+	// TopologySpreadConstraint semantics unchanged. Each constraint counts
+	// pods matching its labelSelector when the scheduler decides where to
+	// place the Home Assistant pod, e.g. spreading the pods of several related
+	// HomeAssistant instances across zones when they share a label selector.
+	// labelSelector is required by
+	// Kubernetes, so the operator's schema rejects a constraint without one.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self.all(c, has(c.labelSelector))",message="spec.scheduling.topologySpreadConstraints[*].labelSelector is required"
+	TopologySpreadConstraints []corev1.TopologySpreadConstraint `json:"topologySpreadConstraints,omitempty"`
 
 	// PriorityClassName assigns a PriorityClass to the pod, influencing
 	// scheduling preemption and eviction order under resource contention.
