@@ -5,7 +5,7 @@ A Kubernetes operator for deploying and managing Home Assistant instances with d
 **Homepage:** <https://przemekhys.github.io/homeassistant-operator/>
 ## Maintainers
 
-| Name | Email | Url |
+| Name | Email | URL |
 | ---- | ------ | --- |
 | przemekhys |  | <https://github.com/przemekhys> |
 ## Source Code
