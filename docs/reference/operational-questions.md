@@ -259,7 +259,7 @@ dashboard table (the `kind` filter selects the resource type).
 ### `homeassistantcommunityrepository`
 
 *Metric label:* `homeassistantcommunityrepository`. *Condition:* `Ready`, `Reconciling`,
-`Degraded`. *Status:* `phase`, `installedVersion`, `installingSince`.
+`Degraded`. *Status:* `phase`, `installedVersion`, `installingSince`, `nextRetryTime`.
 
 | Question | Status | How to answer | Limits |
 |----------|--------|---------------|--------|
@@ -268,7 +268,7 @@ dashboard table (the `kind` filter selects the resource type).
 | API-1 | available | Shared method counts Home Assistant activation reloads and polls. | The repository download goes to GitHub, not Home Assistant, so it is not in this counter. |
 | API-2 | available | Shared method plus the condition reasons. A `network` class means a transport failure on a Home Assistant call; the condition reason distinguishes the stage. | GitHub download failures are not counted in this metric. |
 | API-3 | available | Shared method for Home Assistant calls. | The GitHub download is not timed by this histogram. |
-| DEG-1 | available | `Degraded=True` exactly when `status.phase=Failed`, and the 10-minute degradation alert fires. `Reconciling=True` distinguishes progress. | Degraded is a phase mirror, so read `reason` for the cause. |
+| DEG-1 | available | `Degraded=True` exactly when `status.phase=Failed`, and the 10-minute degradation alert fires. `Reconciling=True` distinguishes progress. For transient repository fetch or release lookup failures, `status.nextRetryTime` gives the earliest retry, including the default delay or a longer GitHub-requested delay. | Degraded is a phase mirror, so read `reason` for the cause. A spec change bypasses the retry deadline; this field does not cover installer-side download retries. |
 | READY-1 | partial | Shared method. `status.installingSince` marks when installation started; `installedVersion` confirms which ref succeeded. | `installingSince` is not the CR-change time, and it is reset on a new attempt. |
 
 **Related signals:** `Repository*` events, `status.phase` in

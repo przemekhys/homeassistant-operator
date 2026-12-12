@@ -179,6 +179,11 @@ func main() {
 		setupLog.Info("overriding community repository codeload base URL (test-only)", "url", codeloadBaseURL)
 	}
 
+	// Override the release API for fixture tests, alongside codeload.
+	if apiBaseURL := os.Getenv("COMMUNITY_REPOSITORY_GITHUB_API_BASE_URL"); apiBaseURL != "" {
+		communityrepo.GitHubAPIBaseURL = apiBaseURL
+	}
+
 	// The self-managed webhook serving-cert Secret (and its ValidatingWebhookConfiguration
 	// CA injection) always lives in the operator's own namespace, regardless of which
 	// namespaces are watched for HomeAssistant CRs. Scope this to a Secret-only ByObject

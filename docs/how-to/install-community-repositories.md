@@ -57,6 +57,47 @@ Only `integration` costs you a restart. The operator triggers it by changing a
 hash annotation on the StatefulSet, the same mechanism a configuration change
 uses — see [hot reload versus restart](../explanation/reload-vs-restart.md).
 
+## Plugin release assets
+
+Use `spec.source` to select how content is installed:
+
+| `source` | Behavior |
+|----------|----------|
+| `auto` (default) | For plugins, prefer a matching exact-tag release asset, then fall back to the source archive. Other categories use the archive. |
+| `archive` | Use only the source archive, preserving the existing file lookup rules. Make no release API requests. |
+| `release` | Require a matching exact-tag JavaScript release asset. Supported only for plugins; no archive fallback. |
+
+The operator selects one JavaScript asset: the `filename` basename from
+`hacs.json`, or a filename HACS derives from the repository name, including
+`<repository>-bundle.js`. It never substitutes the latest release or another
+tag. Branches and commits remain usable through archive fallback in `auto`, or
+explicitly through `archive`. The source archive is still fetched to inspect
+repository metadata, including in `release` mode.
+
+In `auto`, `content_in_root: true` in `hacs.json` keeps archive-only resolution.
+Explicit `release` overrides that hint. Explicit relative filenames such as
+`dist/example-card.js` remain archive paths; they cannot match release assets.
+Only the selected file is installed; ZIP assets and companion files are not yet
+supported.
+
+The default is release-first, including for existing plugins on their next
+validation. Set `source: archive` to retain archive selection when both are available.
+Missing releases or matching assets permit automatic archive fallback; network
+errors, rate limits, and invalid metadata fail the attempt instead. Release
+lookup uses the unauthenticated GitHub API and respects server-requested retry
+delays.
+
+You can change the source without changing `ref`:
+
+```sh
+kubectl patch hacr my-custom-plugin --type=merge -p '{"spec":{"source":"archive"}}'
+```
+
+The sidecar installs desired files before removing old targets. If any install
+fails, cleanup is deferred for that sync cycle, including cleanup of unrelated
+deleted repositories. Cleanup resumes once all desired installs succeed or the
+failing repository is removed.
+
 ## Update to a newer version
 
 Change `ref` and apply again:
@@ -65,10 +106,11 @@ Change `ref` and apply again:
 kubectl patch hacr my-custom-theme --type=merge -p '{"spec":{"ref":"v2.2.0"}}'
 ```
 
-`status.installedVersion` keeps reporting the old ref until the new one has been
-fetched, validated **and** activated. A failed update therefore leaves you with a
-working installation and an honest status, rather than a broken one that claims
-to be fine.
+`status.installedVersion` is updated after repository validation and Home Assistant
+activation. For plugins using storage-managed dashboards, activation confirms
+Lovelace resource registration. YAML-managed dashboards require manual resource
+registration. In either case, `installedVersion` does not confirm that the sidecar
+has downloaded the requested file or version.
 
 ## What cannot be changed
 

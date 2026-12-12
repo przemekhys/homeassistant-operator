@@ -378,6 +378,25 @@ _Appears in:_
 | `Removing` |  |
 
 
+#### CommunityRepositorySource
+
+_Underlying type:_ _string_
+
+CommunityRepositorySource controls whether content comes from a source archive or release asset.
+
+_Validation:_
+- Enum: [auto archive release]
+
+_Appears in:_
+- [HomeAssistantCommunityRepositorySpec](#homeassistantcommunityrepositoryspec)
+
+| Field | Description |
+| --- | --- |
+| `auto` |  |
+| `archive` |  |
+| `release` |  |
+
+
 #### ConfigurationReloadStrategy
 
 _Underlying type:_ _string_
@@ -874,6 +893,7 @@ _Appears in:_
 | `category` _[CommunityRepositoryCategory](#communityrepositorycategory)_ | Category is the HACS repository category. appdaemon and netdaemon require a<br />separate runtime this operator does not deploy. |  | Enum: [integration plugin theme python_script template] <br />Required: \{\} <br /> |
 | `repository` _string_ | Repository is the GitHub "owner/repo" shorthand, not a full URL. |  | Pattern: `^[\w.-]+/[\w.-]+$` <br />Required: \{\} <br /> |
 | `ref` _string_ | Ref is the explicit tag, branch, or commit SHA to install. |  | MinLength: 1 <br />Pattern: `^[\w][\w.\-/]*$` <br />Required: \{\} <br /> |
+| `source` _[CommunityRepositorySource](#communityrepositorysource)_ | Source selects the installation source. auto prefers matching plugin release<br />assets unless hacs.json sets content_in_root, then falls back to the archive.<br />archive uses only the source archive. release requires a matching exact-tag<br />JavaScript asset and is supported only for plugins. | auto | Enum: [auto archive release] <br />Optional: \{\} <br /> |
 
 
 #### HomeAssistantCommunityRepositoryStatus
@@ -892,9 +912,10 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `phase` _[CommunityRepositoryPhase](#communityrepositoryphase)_ | Phase is the current lifecycle phase. |  | Optional: \{\} <br /> |
 | `installedVersion` _string_ | InstalledVersion is the last ref that was successfully validated and activated. |  | Optional: \{\} <br /> |
-| `resolvedTarget` _string_ | ResolvedTarget is the source-manifest install target used for conflict detection. |  | Optional: \{\} <br /> |
+| `resolvedTarget` _string_ | ResolvedTarget is the install target used for conflict detection. |  | Optional: \{\} <br /> |
 | `lastError` _string_ | LastError contains a human-readable error message from the last failed operation. |  | Optional: \{\} <br /> |
 | `installingSince` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | InstallingSince records when the resource most recently entered Installing. |  | Optional: \{\} <br /> |
+| `nextRetryTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | NextRetryTime is the earliest retry after a transient repository fetch or release lookup failure.<br />It includes the default retry delay and any longer delay requested by GitHub.<br />A spec change bypasses this delay. |  | Optional: \{\} <br /> |
 | `observedGeneration` _integer_ | ObservedGeneration reflects the generation most recently observed by the controller. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions represent the latest available observations of repository state. |  | Optional: \{\} <br /> |
 
