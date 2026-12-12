@@ -352,6 +352,13 @@ spec:
         operator: Equal
         value: "true"
         effect: NoSchedule
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: home-assistant
     priorityClassName: ha-critical
 ```
 
@@ -360,9 +367,10 @@ Fields:
 - `nodeSelector` (optional): restricts the pod to nodes matching all of these labels — the simplest way to pin the pod to a specific node (see `spec.alpha.devices` below).
 - `affinity` (optional): node affinity/anti-affinity and pod affinity/anti-affinity rules, using Kubernetes' own `Affinity` semantics unchanged (`nodeAffinity`, `podAffinity`, `podAntiAffinity`).
 - `tolerations` (optional): allows the pod onto nodes with matching taints that would otherwise repel it (e.g. a node pool dedicated to hardware-attached workloads).
+- `topologySpreadConstraints` (optional): spreads the pod across topology domains (zones, nodes, or any other node label), using Kubernetes' own `TopologySpreadConstraint` semantics unchanged. `labelSelector` is required by Kubernetes, so the schema rejects a constraint without one. A `HomeAssistant` resource always runs a single pod, so this spreads it relative to other pods matching the selector — e.g. several related `HomeAssistant` instances sharing a label can be kept in different zones.
 - `priorityClassName` (optional): assigns a `PriorityClass` to the pod, influencing preemption/eviction order under resource contention. Must name an existing `PriorityClass` — the operator rejects the resource at admission time if it doesn't exist.
 
-The `HomeAssistant` resource's `SchedulingReady` status condition reports whether the pod's declared constraints are currently satisfiable (mirroring the pod's own `PodScheduled` condition), so an impossible-to-satisfy `nodeSelector`/`affinity` combination is diagnosable straight from `kubectl describe homeassistant` instead of a generic "not ready".
+The `HomeAssistant` resource's `SchedulingReady` status condition reports whether the pod's declared constraints are currently satisfiable (mirroring the pod's own `PodScheduled` condition), so an impossible-to-satisfy `nodeSelector`/`affinity`/`topologySpreadConstraints` combination is diagnosable straight from `kubectl describe homeassistant` instead of a generic "not ready".
 
 !!! note
     Kubernetes only evaluates scheduling constraints when a pod is placed — editing `spec.scheduling` on an already-running instance triggers a pod recreation so the new constraint actually takes effect; it does not live-migrate the running pod.

@@ -1211,6 +1211,8 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 		sts.Spec.Template.Spec.NodeSelector = ha.Spec.Scheduling.NodeSelector
 		sts.Spec.Template.Spec.Affinity = ha.Spec.Scheduling.Affinity
 		sts.Spec.Template.Spec.Tolerations = ha.Spec.Scheduling.Tolerations
+		sts.Spec.Template.Spec.TopologySpreadConstraints = defaultTopologySpreadConstraintPolicies(
+			ha.Spec.Scheduling.TopologySpreadConstraints)
 		sts.Spec.Template.Spec.PriorityClassName = ha.Spec.Scheduling.PriorityClassName
 	}
 
@@ -1777,7 +1779,8 @@ func schedulingConstraintsDeclared(s *hav1.SchedulingSpec) bool {
 	if s == nil {
 		return false
 	}
-	return len(s.NodeSelector) > 0 || s.Affinity != nil || len(s.Tolerations) > 0 || s.PriorityClassName != ""
+	return len(s.NodeSelector) > 0 || s.Affinity != nil || len(s.Tolerations) > 0 ||
+		len(s.TopologySpreadConstraints) > 0 || s.PriorityClassName != ""
 }
 
 // publishSchedulingReadyEarly best-effort publishes SchedulingReady ahead of
@@ -1785,8 +1788,8 @@ func schedulingConstraintsDeclared(s *hav1.SchedulingSpec) bool {
 // (never reaching updateStatusFromStatefulSet, which republishes this same
 // condition as part of the full status update) as long as HA never becomes
 // ready — which never happens for a pod stuck Pending on an unsatisfiable
-// nodeSelector/affinity/toleration. Without this early publish, that state
-// would never surface on status at all.
+// nodeSelector/affinity/toleration/topology spread constraint. Without this
+// early publish, that state would never surface on status at all.
 func (r *HomeAssistantReconciler) publishSchedulingReadyEarly(ctx context.Context, ha *hav1.HomeAssistant) error {
 	if !schedulingConstraintsDeclared(ha.Spec.Scheduling) {
 		return nil
@@ -1975,7 +1978,7 @@ func needsUpdate(current, desired *appsv1.StatefulSet) bool {
 		return true
 	}
 
-	// Check spec.scheduling.* (NodeSelector/Affinity/Tolerations/PriorityClassName).
+	// Check spec.scheduling.* (NodeSelector/Affinity/Tolerations/TopologySpreadConstraints/PriorityClassName).
 	// Extracted to its own function to keep this function's cyclomatic
 	// complexity in check, matching the volumeContentDiffers precedent.
 	if schedulingFieldsDiffer(current, desired) {
@@ -2352,12 +2355,39 @@ func normalizeVolumeDefaults(volume corev1.Volume) corev1.Volume {
 	return volume
 }
 
-// schedulingFieldsDiffer compares spec.scheduling's four fields
-// (NodeSelector/Affinity/Tolerations/PriorityClassName) between the current
-// and desired pod templates. Kubernetes only evaluates these at pod
-// creation, so an edit here must trigger a rollout or it silently has no
-// effect on the already-running pod. Split out of needsUpdate to keep its
-// cyclomatic complexity in check, matching the volumeContentDiffers
+// defaultTopologySpreadConstraintPolicies materializes the documented
+// semantics of unset nodeAffinityPolicy/nodeTaintsPolicy fields: nil means
+// Honor for nodeAffinityPolicy and Ignore for nodeTaintsPolicy. Writing the
+// effective values into the desired StatefulSet keeps schedulingFieldsDiffer
+// stable if the API server or an admission plugin ever writes those defaults
+// back (nil vs the effective value would otherwise look like a change on
+// every reconcile and roll the pod forever). Explicitly supplied policies are
+// preserved.
+func defaultTopologySpreadConstraintPolicies(
+	in []corev1.TopologySpreadConstraint,
+) []corev1.TopologySpreadConstraint {
+	if in == nil {
+		return nil
+	}
+	out := make([]corev1.TopologySpreadConstraint, len(in))
+	copy(out, in)
+	for i := range out {
+		if out[i].NodeAffinityPolicy == nil {
+			out[i].NodeAffinityPolicy = ptr.To(corev1.NodeInclusionPolicyHonor)
+		}
+		if out[i].NodeTaintsPolicy == nil {
+			out[i].NodeTaintsPolicy = ptr.To(corev1.NodeInclusionPolicyIgnore)
+		}
+	}
+	return out
+}
+
+// schedulingFieldsDiffer compares spec.scheduling's fields
+// (NodeSelector/Affinity/Tolerations/TopologySpreadConstraints/PriorityClassName)
+// between the current and desired pod templates. Kubernetes only evaluates
+// these at pod creation, so an edit here must trigger a rollout or it
+// silently has no effect on the already-running pod. Split out of needsUpdate
+// to keep its cyclomatic complexity in check, matching the volumeContentDiffers
 // precedent.
 func schedulingFieldsDiffer(current, desired *appsv1.StatefulSet) bool {
 	currentSpec := current.Spec.Template.Spec
@@ -2372,10 +2402,20 @@ func schedulingFieldsDiffer(current, desired *appsv1.StatefulSet) bool {
 	// directly: unlike SchedulerName/container defaulting fields, neither the
 	// API server nor any admission plugin mutates Affinity/Tolerations at
 	// StatefulSet-persistence time, only at Pod-realization time.
+	// For TopologySpreadConstraints, buildStatefulSet materializes Kubernetes'
+	// effective defaults for unset nodeAffinityPolicy/nodeTaintsPolicy (Honor
+	// and Ignore) via defaultTopologySpreadConstraintPolicies. Use the
+	// semantic comparison here: a declared but empty collection (e.g.
+	// `topologySpreadConstraints: []`, or an empty nested label selector) is
+	// serialized away and reads back as nil, which reflect.DeepEqual would
+	// report as a change on every reconcile.
 	if !reflect.DeepEqual(currentSpec.Affinity, desiredSpec.Affinity) {
 		return true
 	}
 	if !reflect.DeepEqual(currentSpec.Tolerations, desiredSpec.Tolerations) {
+		return true
+	}
+	if !equality.Semantic.DeepEqual(currentSpec.TopologySpreadConstraints, desiredSpec.TopologySpreadConstraints) {
 		return true
 	}
 	return currentSpec.PriorityClassName != desiredSpec.PriorityClassName
