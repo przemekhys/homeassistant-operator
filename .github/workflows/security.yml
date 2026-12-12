@@ -97,4 +97,4 @@ jobs:
           echo "${PWD}" >> "$GITHUB_PATH"
 
       - name: Test sample verification policy
-        run: kyverno test hack/kyverno/kyverno-test/
+        run: kyverno test hack/kyverno/kyverno-test/ --require-tests --detailed-results
