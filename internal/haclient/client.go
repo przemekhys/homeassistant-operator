@@ -1158,6 +1158,20 @@ func (c *Client) postServiceWithToken(
 	return nil
 }
 
+// CallService invokes a Home Assistant service with an empty JSON body.
+// It is used for idempotent reload actions selected from a configuration diff.
+func (c *Client) CallService(
+	ctx context.Context,
+	token, domain, service string,
+) error {
+	return c.postServiceWithToken(
+		ctx,
+		fmt.Sprintf("/api/services/%s/%s", domain, service),
+		token,
+		fmt.Sprintf("failed to call %s.%s", domain, service),
+	)
+}
+
 // ReloadCoreConfig triggers a hot-reload of Home Assistant core
 // configuration. Returns nil if reload successful, error if failed.
 // Requires authenticated API call with long-lived token.

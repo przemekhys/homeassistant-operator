@@ -470,7 +470,8 @@ func TestValidateAdditionalVolumes(t *testing.T) {
 	}
 
 	for _, mountPath := range []string{
-		"/config", "/config/configuration.yaml", "/config/recorder_db_url.yaml", "/config/secrets.yaml",
+		"/config", "/config/configuration.yaml", "/config/configuration.d",
+		"/config/recorder_db_url.yaml", "/config/secrets.yaml",
 	} {
 		t.Run("reserved mount path "+mountPath, func(t *testing.T) {
 			spec := valid()

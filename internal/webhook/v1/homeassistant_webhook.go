@@ -107,7 +107,7 @@ var (
 		"ha-secrets": {}, "community-repositories": {},
 	}
 	reservedMountPaths = map[string]struct{}{
-		"/config": {}, "/config/configuration.yaml": {},
+		"/config": {}, "/config/configuration.yaml": {}, "/config/configuration.d": {},
 		"/config/recorder_db_url.yaml": {}, "/config/secrets.yaml": {},
 	}
 	deviceVolumeNamePattern = regexp.MustCompile(`^device-[0-9]+$`)

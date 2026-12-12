@@ -13,10 +13,16 @@ Home Assistant can genuinely apply without a restart.
 
 When `reloadStrategy: auto` is set, the operator parses the YAML diff between the old and new configuration:
 
-- **Hot-reload** (no restart): `automation`, `script`, `scene`, `group`, `logger`, `timer`, `counter`, `input_boolean`, `input_number`, `input_text`, `input_select`, `input_datetime`
-- **Restart** (rolling restart): `homeassistant`, `mqtt`, and any unknown top-level key. Also `template` and `zone`: Home Assistant reloads those through dedicated services the operator does not call, so it takes the safe path rather than reporting a reload that did not happen. `http` too — **but only on the YAML delivery path**. On Home Assistant 2026.8+ the `http:` section is delivered through the API (see [HTTP configuration](../how-to/manage-configuration.md#http-configuration-on-home-assistant-20268)) and is excluded from this diff entirely; Home Assistant restarts its own process if the change needs it, without a pod rollout from the operator.
+- **Hot-reload** (no restart): `automation`, `script`, `scene`, `input_boolean`, `input_button`, `input_number`, `input_select`, `input_text`, `input_datetime`, `timer`, `counter`, `zone`, `person`. Each section is applied through its own Home Assistant reload service. Changes to the non-critical keys of `homeassistant:` (for example `latitude`, `longitude`, `customize`) use `homeassistant.reload_core_config`.
+- **`homeassistant.reload_all`**: `template` and `group`. That service reloads every domain that supports a reload action (including templates and groups) together with the core configuration, so it covers both sections without a restart.
+- **Restart** (rolling restart): the `homeassistant:` keys `name`, `time_zone` and `auth_providers`, new or removed integrations, and any other top-level key without a reload service. `http:` also requires a restart **on the YAML delivery path** (older Home Assistant); on the API path Home Assistant restarts its own process when needed and the operator does not roll the pod.
 
-If a single change touches both categories, the operator restarts (safer path).
+Before calling any reload service, the operator reads `/config/configuration.yaml` from the running pod and compares its SHA-256 checksum with the generated ConfigMap content. A reload is issued only when they match, so Home Assistant can never re-read the previous file while the operator reports success. If kubelet has not propagated the update in time, `auto` falls back to a restart.
+
+The generated file is delivered through a directory-mounted ConfigMap, with `/config/configuration.yaml` as a symlink into that directory. Unlike a `subPath` file mount, this lets kubelet refresh the file in a running pod without a restart.
+
+If a single change also touches a section that has no reload service, the operator
+restarts (safer path).
 
 ## Why not always restart
 
