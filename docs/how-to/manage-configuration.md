@@ -56,6 +56,39 @@ Before calling a reload service the operator confirms the file inside the contai
 
 The checksum is served by a small sidecar on TCP port 8099. When `hostNetwork: true` and a node process already uses that port, set `configChecksumPort` in the Helm values (it becomes the operator's `CONFIG_CHECKSUM_PORT` environment variable); the sidecar, checksum client and NetworkPolicy use the same value.
 
+## Clean up removed helpers
+
+Helpers declared inline in `spec.configuration` — `input_boolean`, `input_number`,
+`input_text`, `input_select`, `input_datetime`, `input_button`, `timer`,
+`counter`, and `template` — have no CRD. Removing one from the YAML removes the
+entity from Home Assistant after a reload, but Home Assistant keeps the old entry
+in its entity registry, where the entity remains visible as `unavailable`.
+
+Set `spec.pruneOrphanedHelpers: true` to let the operator remove those registry
+entries. It is disabled by default.
+
+```yaml
+spec:
+  pruneOrphanedHelpers: true
+  configuration: |
+    input_boolean:
+      guest_mode:
+```
+
+Pruning is deliberately narrow:
+
+- only helper platforms are considered, matched by both platform and unique ID;
+- entities that belong to an integration config entry (for example MQTT, SUPLA,
+  Shelly, or a helper created in the UI) are never removed;
+- an entry is removed only when the entity is `unavailable` or `unknown`; an
+  entity that is still live is kept and retried on a later reconcile;
+- helper definitions loaded through `!include` are not interpreted, so the
+  operator never guesses which entities that file contains.
+
+The operator records the helper references it has seen in the
+`ha.homeassistant.io/helper-entity-refs` annotation so cleanup still works after
+a controller restart. Removing that annotation only resets the cleanup baseline.
+
 ## HTTP configuration on Home Assistant 2026.8+
 
 Home Assistant 2026.8 moved the `http` integration out of `configuration.yaml`

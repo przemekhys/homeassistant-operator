@@ -105,6 +105,11 @@ type HomeAssistantConfigurationReconciler struct {
 	ChecksumReader ConfigChecksumFunc
 }
 
+// haClientFor returns a HA API client for the given HomeAssistant instance.
+func (r *HomeAssistantConfigurationReconciler) haClientFor(ha *hav1.HomeAssistant) *haclient.Client {
+	return newHAClientForHA(ha, r.NewHAClient)
+}
+
 // +kubebuilder:rbac:groups=ha.homeassistant.io,resources=homeassistantconfigurations,verbs=get;list;watch
 // +kubebuilder:rbac:groups=ha.homeassistant.io,resources=homeassistantconfigurations,verbs=create;update;patch;delete
 // +kubebuilder:rbac:groups=ha.homeassistant.io,resources=homeassistantconfigurations/status,verbs=get;update;patch
@@ -273,6 +278,23 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 		return ctrl.Result{}, err
 	}
 
+	// Track helper definitions and, when opted in, prune entity registry entries
+	// for helpers that no longer exist in the configuration. This is independent
+	// of the reload outcome above: a failed prune is retried with a requeue so it
+	// never blocks the configuration status from reporting a successful apply.
+	// An externally modified ConfigMap is excluded from the baseline: its extra
+	// helpers were never managed through this resource.
+	helperBaseline := oldConfig
+	if syncedContent {
+		helperBaseline = ""
+	}
+	var helperRegistryErr error
+	if err := r.reconcileHelperRegistry(ctx, config, ha, canonicalContent, helperBaseline); err != nil {
+		helperRegistryErr = err
+		log.Error(err, "Failed to reconcile helper entity registry")
+	}
+	setHelperPruneCondition(config, helperRegistryErr)
+
 	// Update status
 	config.Status.ConfigHash = configHash
 	config.Status.ObservedGeneration = config.Generation
@@ -297,6 +319,10 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 	if err := r.Status().Update(ctx, config); err != nil {
 		log.Error(err, "Failed to update HomeAssistantConfiguration status")
 		return ctrl.Result{}, err
+	}
+
+	if helperRegistryErr != nil {
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 
 	log.Info("Successfully reconciled HomeAssistantConfiguration")
