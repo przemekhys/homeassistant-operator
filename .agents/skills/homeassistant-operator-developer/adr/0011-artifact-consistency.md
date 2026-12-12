@@ -6,9 +6,9 @@ The operator is distributed through Helm and Kubernetes manifests. CRDs, RBAC, s
 
 ## Decision
 
-Source definitions and generated artifacts must have an explicit source of truth and automated consistency checks. `config/` is the source for Helm artifacts. CRD upgrade is an explicit part of the procedure; do not assume `helm upgrade` alone upgrades CRDs.
+Source definitions and generated artifacts must have an explicit source of truth and automated consistency checks. `config/` is the source for synchronized Helm artifacts such as CRDs and RBAC. CRD upgrade is an explicit part of the procedure; do not assume `helm upgrade` alone upgrades CRDs.
 
-API references and Helm values are also generated from definition sources, and CI checks their currency.
+API references are generated from their definition sources. For Helm values, `charts/homeassistant-operator/values.yaml` is the source of truth; the chart README is the generated reference. CI checks the generated documentation for drift.
 
 ## Consequences
 
