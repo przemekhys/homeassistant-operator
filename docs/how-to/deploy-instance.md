@@ -246,6 +246,7 @@ It also reserves these mount paths in the Home Assistant container:
 
 - `/config`
 - `/config/configuration.yaml`
+- `/config/configuration.d`
 - `/config/recorder_db_url.yaml`
 - `/config/secrets.yaml`
 

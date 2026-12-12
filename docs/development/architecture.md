@@ -106,13 +106,16 @@ flowchart LR
     A[CR change] --> B[Generate ConfigMap]
     B --> C{reloadStrategy?}
     C -->|auto| D{sections changed?}
-    D -->|automation/script/logger| E[Hot-reload via REST API]
-    D -->|homeassistant/http/mqtt| F[Annotate StatefulSet → rolling restart]
+    D -->|helpers, template, group| E[Wait for pod checksum]
+    E --> F[Reload matching HA services]
+    D -->|homeassistant critical keys / unknown| G[Annotate StatefulSet → rolling restart]
     C -->|hot-reload| E
-    C -->|restart| F
+    C -->|restart| G
 ```
 
 Auto-include: the controller automatically injects `automation: !include automations.yaml`, `scene: !include scenes.yaml`, and `script: !include scripts.yaml` into `configuration.yaml` if missing — required for HA to load resources managed by the operator.
+
+Delivery: the generated ConfigMap is mounted at `/config/configuration.d` (a directory mount, refreshed in a running pod) and `config-init` creates `/config/configuration.yaml` as a symlink to it. A small `configuration-checksum` sidecar exposes the file's SHA-256 over a pod-local HTTP endpoint; the configuration controller only reloads when the digest matches the generated content, and a stale file falls back to a restart under `auto`. The operator does not use `pods/exec`.
 
 ### HomeAssistantAutomation / Scene / Script
 

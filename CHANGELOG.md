@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running instance recreates the pod, and the CRD schema rejects a constraint
   without the required `labelSelector`.
 
+### Fixed
+
+- **Helper configuration changes reload instead of always restarting Home Assistant.** `configuration.yaml` was mounted with `subPath`, which kubelet never refreshes after the ConfigMap changes, so every `input_*`, `template` or `group` edit ended as a pod recreation. The generated ConfigMap is now mounted as a directory at `/config/configuration.d` and `config-init` links `/config/configuration.yaml` to it, so the running pod sees the update. The configuration controller dispatches each changed section to the matching Home Assistant reload service (`automation.reload`, `script.reload`, `input_*.reload`, `timer.reload`, `counter.reload`, `zone.reload`, `person.reload`; `homeassistant.reload_all` for `template` and `group`), and only `name`, `time_zone` and `auth_providers` under `homeassistant:` force a restart. Reloads are gated on the SHA-256 checksum of `/config/configuration.yaml` exposed by a small `configuration-checksum` sidecar, so Home Assistant never reloads a stale file; the operator does not gain `pods/exec`. Existing pods roll once on upgrade to pick up the new mount and sidecar; later helper changes no longer roll them.
+
 ## [v1.8.0] - 2026-12-12
 
 ### Added

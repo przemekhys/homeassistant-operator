@@ -67,6 +67,17 @@ const (
 	defaultInitImage      = "busybox"
 	defaultInitTag        = "1.36"
 
+	// generatedConfigurationVolumeName is the pod volume that projects the
+	// HomeAssistantConfiguration ConfigMap into the HA container.
+	generatedConfigurationVolumeName = "ha-configuration"
+	// generatedConfigurationMountPath is a directory mount, not a subPath file
+	// mount: kubelet refreshes a directory mount when the ConfigMap changes,
+	// while a subPath file mount never does. The init container links the
+	// stable /config/configuration.yaml path to the file inside this directory,
+	// so a ConfigMap update reaches the running HA process without a restart.
+	generatedConfigurationMountPath = "/config/configuration.d"
+	generatedConfigurationFilePath  = "/config/configuration.yaml"
+
 	// operatorIPConfigMapSuffix is appended to the HA name to form the ConfigMap
 	// that holds the operator's current pod IP for the unban init-container.
 	// Using a ConfigMap (instead of embedding the IP directly in the pod template)
@@ -842,6 +853,7 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 	// Add ConfigMap volume for configuration.yaml
 	// HomeAssistantConfiguration CRD is REQUIRED - always add the volume
 	generatedConfigMapName := ""
+	configurationMounted := false
 	var configErr error
 	if !restorePreparation {
 		generatedConfigMapName, configErr = r.getGeneratedConfigMapName(ctx, ha)
@@ -853,7 +865,7 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 	} else if !restorePreparation {
 		// Always add the ConfigMap volume (ConfigMap is guaranteed to exist by HomeAssistantConfiguration controller)
 		volumes = append(volumes, corev1.Volume{
-			Name: "ha-configuration",
+			Name: generatedConfigurationVolumeName,
 			VolumeSource: corev1.VolumeSource{
 				ConfigMap: &corev1.ConfigMapVolumeSource{
 					LocalObjectReference: corev1.LocalObjectReference{
@@ -863,10 +875,11 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 			},
 		})
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
-			Name:      "ha-configuration",
-			MountPath: "/config/configuration.yaml",
-			SubPath:   "configuration.yaml",
+			Name:      generatedConfigurationVolumeName,
+			MountPath: generatedConfigurationMountPath,
+			ReadOnly:  true,
 		})
+		configurationMounted = true
 	}
 
 	// Add Secret volume for recorder_db_url.yaml when databaseSecretRef is configured.
@@ -1038,6 +1051,9 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 			},
 			SecurityContext: homeAssistantSecurityContext,
 		},
+	}
+	if configurationMounted {
+		containers = append(containers, r.buildConfigChecksumSidecar(ha))
 	}
 	hasCR := false
 	if !restorePreparation {
@@ -1460,13 +1476,41 @@ func (r *HomeAssistantReconciler) buildNetworkPolicy(ha *hav1.HomeAssistant) *ne
 	}
 
 	// The operator's own namespace, so it can keep reaching the HA API
-	// (bootstrap, hot-reload, health checks). Uses the well-known
-	// kubernetes.io/metadata.name label present on every namespace.
+	// (bootstrap, hot-reload, health checks) and the configuration-checksum
+	// sidecar. Uses the well-known kubernetes.io/metadata.name label present on
+	// every namespace.
+	var operatorPeers []networkingv1.NetworkPolicyPeer
 	if operatorNamespace := os.Getenv("OPERATOR_NAMESPACE"); operatorNamespace != "" {
-		peers = append(peers, networkingv1.NetworkPolicyPeer{
+		operatorPeer := networkingv1.NetworkPolicyPeer{
 			NamespaceSelector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{
 					corev1.LabelMetadataName: operatorNamespace,
+				},
+			},
+		}
+		peers = append(peers, operatorPeer)
+		operatorPeers = append(operatorPeers, operatorPeer)
+	}
+
+	ingress := []networkingv1.NetworkPolicyIngressRule{
+		{
+			From: peers,
+			Ports: []networkingv1.NetworkPolicyPort{
+				{
+					Protocol: &protocol,
+					Port:     &tcpPort,
+				},
+			},
+		},
+	}
+	if len(operatorPeers) > 0 {
+		checksumPort := intstr.FromInt(configChecksumPort)
+		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
+			From: operatorPeers,
+			Ports: []networkingv1.NetworkPolicyPort{
+				{
+					Protocol: &protocol,
+					Port:     &checksumPort,
 				},
 			},
 		})
@@ -1483,17 +1527,7 @@ func (r *HomeAssistantReconciler) buildNetworkPolicy(ha *hav1.HomeAssistant) *ne
 				MatchLabels: labels,
 			},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{
-				{
-					From: peers,
-					Ports: []networkingv1.NetworkPolicyPort{
-						{
-							Protocol: &protocol,
-							Port:     &tcpPort,
-						},
-					},
-				},
-			},
+			Ingress:     ingress,
 		},
 	}
 }
@@ -2624,7 +2658,14 @@ func (r *HomeAssistantReconciler) buildInitContainers(
 					// it unconditionally, independent of whether any community
 					// repository CR exists, so "python_script:" in the user's own
 					// configuration.yaml always works.
-					"mkdir -p /config/python_scripts",
+					"mkdir -p /config/python_scripts; " +
+					// /config/configuration.yaml must be a symlink into the
+					// directory-mounted ConfigMap so kubelet can refresh the file
+					// while HA is running. Replacing any pre-existing regular file
+					// (from the previous subPath mount or an old installation) is
+					// safe: the HomeAssistantConfiguration is the source of truth.
+					"ln -sfn " + generatedConfigurationMountPath + "/" + configurationYamlKey +
+					" " + generatedConfigurationFilePath,
 			},
 			VolumeMounts: []corev1.VolumeMount{
 				{

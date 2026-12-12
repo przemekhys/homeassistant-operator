@@ -57,11 +57,10 @@ func (c testClientWithWatch) Watch(
 var _ = Describe("HomeAssistant Controller", func() {
 	Context("When reconciling a HomeAssistant resource", func() {
 		const (
-			resourceName            = "test-homeassistant"
-			namespace               = "default"
-			timeout                 = time.Second * 10
-			interval                = time.Millisecond * 250
-			configurationVolumeName = "ha-configuration"
+			resourceName = "test-homeassistant"
+			namespace    = "default"
+			timeout      = time.Second * 10
+			interval     = time.Millisecond * 250
 		)
 
 		AfterEach(func() {
@@ -142,8 +141,9 @@ var _ = Describe("HomeAssistant Controller", func() {
 					Name:      resourceName,
 					Namespace: namespace,
 				}, sts)).To(Succeed())
-				g.Expect(sts.Spec.Template.Spec.Containers).To(HaveLen(1))
+				g.Expect(sts.Spec.Template.Spec.Containers).To(HaveLen(2))
 				g.Expect(sts.Spec.Template.Spec.Containers[0].Image).To(ContainSubstring("2024.1"))
+				g.Expect(sts.Spec.Template.Spec.Containers[1].Name).To(Equal(configChecksumContainerName))
 			}, timeout, interval).Should(Succeed())
 		})
 
@@ -1133,7 +1133,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 				// Check volumes
 				var hasConfigVolume bool
 				for _, vol := range sts.Spec.Template.Spec.Volumes {
-					if vol.Name == configurationVolumeName && vol.ConfigMap != nil {
+					if vol.Name == generatedConfigurationVolumeName && vol.ConfigMap != nil {
 						hasConfigVolume = vol.ConfigMap.Name == resourceName+"-configuration"
 						break
 					}
@@ -1145,12 +1145,36 @@ var _ = Describe("HomeAssistant Controller", func() {
 				container := sts.Spec.Template.Spec.Containers[0]
 				var hasConfigMount bool
 				for _, mount := range container.VolumeMounts {
-					if mount.Name == configurationVolumeName && mount.MountPath == "/config/configuration.yaml" {
+					if mount.Name == generatedConfigurationVolumeName && mount.MountPath == generatedConfigurationMountPath && mount.SubPath == "" {
 						hasConfigMount = true
 						break
 					}
 				}
-				g.Expect(hasConfigMount).To(BeTrue(), "Container should mount configuration.yaml at /config/configuration.yaml")
+				g.Expect(hasConfigMount).To(BeTrue(),
+					"Container should mount the ConfigMap directory at /config/configuration.d without subPath")
+
+				// The checksum sidecar must see the same file through the same
+				// stable path, so the operator can verify the running pod.
+				var hasChecksumSidecar bool
+				for _, sidecar := range sts.Spec.Template.Spec.Containers {
+					if sidecar.Name != configChecksumContainerName {
+						continue
+					}
+					hasChecksumSidecar = true
+					var mountsConfig bool
+					for _, mount := range sidecar.VolumeMounts {
+						if mount.Name == generatedConfigurationVolumeName &&
+							mount.MountPath == generatedConfigurationMountPath {
+							mountsConfig = true
+						}
+					}
+					g.Expect(mountsConfig).To(BeTrue(),
+						"checksum sidecar must mount the generated configuration directory")
+					g.Expect(sidecar.Ports).To(ContainElement(Satisfy(func(port corev1.ContainerPort) bool {
+						return port.ContainerPort == configChecksumPort
+					})))
+				}
+				g.Expect(hasChecksumSidecar).To(BeTrue(), "checksum sidecar should be present")
 			}, timeout, interval).Should(Succeed())
 		})
 
@@ -1206,7 +1230,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 				// Check volumes - should use generated ConfigMap
 				var hasGeneratedConfigVolume bool
 				for _, vol := range sts.Spec.Template.Spec.Volumes {
-					if vol.Name == configurationVolumeName && vol.ConfigMap != nil {
+					if vol.Name == generatedConfigurationVolumeName && vol.ConfigMap != nil {
 						hasGeneratedConfigVolume = vol.ConfigMap.Name == resourceName+"-configuration"
 						break
 					}
@@ -2553,7 +2577,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 					Name: testName, Namespace: namespace,
 				}, np)).To(Succeed())
 
-				g.Expect(np.Spec.Ingress).To(HaveLen(1))
+				g.Expect(np.Spec.Ingress).To(HaveLen(2))
 				peers := np.Spec.Ingress[0].From
 				g.Expect(peers).To(HaveLen(2))
 
@@ -2569,6 +2593,11 @@ var _ = Describe("HomeAssistant Controller", func() {
 						},
 					},
 				))
+
+				checksumRule := np.Spec.Ingress[1]
+				g.Expect(checksumRule.From).To(HaveLen(1))
+				g.Expect(checksumRule.Ports).To(HaveLen(1))
+				g.Expect(checksumRule.Ports[0].Port.IntValue()).To(Equal(configChecksumPort))
 			}, timeout, interval).Should(Succeed())
 		})
 
@@ -2783,6 +2812,11 @@ var _ = Describe("HomeAssistant Controller", func() {
 					Expect(c.Args[0]).To(ContainSubstring("mkdir -p /config/python_scripts"),
 						"python_script's own setup() never registers its reload service if "+
 							"this directory is missing at HA's first boot")
+					Expect(c.Args[0]).To(ContainSubstring(
+						"ln -sfn "+generatedConfigurationMountPath+"/configuration.yaml "+
+							generatedConfigurationFilePath),
+						"configuration.yaml must be a symlink into the directory-mounted "+
+							"ConfigMap so kubelet can refresh it without a pod restart")
 				}
 			}
 		})

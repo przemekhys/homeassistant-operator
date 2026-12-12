@@ -48,6 +48,12 @@ script: !include scripts.yaml
 
 These lines are required for Home Assistant to load resources managed by `HomeAssistantAutomation`, `HomeAssistantScene`, and `HomeAssistantScript`. You do not need to add them manually.
 
+## How changes reach the running pod
+
+The generated `configuration.yaml` is mounted as a **directory**, and `/config/configuration.yaml` is a symlink into that directory. A `subPath` file mount is never refreshed after the ConfigMap changes; the directory mount is, so a helper change no longer requires recreating the pod.
+
+Before calling a reload service the operator confirms the file inside the container has the expected SHA-256 checksum. If kubelet has not caught up yet, it waits; under `reloadStrategy: auto` it falls back to a restart only when the file still does not match after the wait window.
+
 ## HTTP configuration on Home Assistant 2026.8+
 
 Home Assistant 2026.8 moved the `http` integration out of `configuration.yaml`
@@ -133,8 +139,8 @@ Controls how changes are applied.
 
 | Value | Behaviour |
 |-------|-----------|
-| `auto` (default) | Hot-reload for `automation`, `script`, `scene`, `group`, `logger`, `timer`, `counter` and `input_*`. Restart for `homeassistant`, `mqtt`, `template`, `zone`, and unknown sections. `http` triggers a pod restart **only on the YAML delivery path** (older Home Assistant); on the API path Home Assistant restarts its own process when needed and the operator does not roll the pod. |
-| `hot-reload` | Always attempt hot-reload, regardless of which sections changed. |
+| `auto` (default) | Hot-reload for `automation`, `script`, `scene`, `input_*`, `timer`, `counter`, `zone`, `person`, and the non-critical `homeassistant:` keys. `template` and `group` use `homeassistant.reload_all`. Restart only for the `homeassistant:` keys `name`, `time_zone`, `auth_providers`, new/removed integrations, and unknown sections. `http` triggers a pod restart **only on the YAML delivery path** (older Home Assistant); on the API path Home Assistant restarts its own process when needed and the operator does not roll the pod. Every hot reload is gated on the checksum of `/config/configuration.yaml` inside the pod. |
+| `hot-reload` | Always attempt a reload, even when the diff would normally require a restart. Critical `homeassistant:` keys cannot take effect this way; use `auto` or `restart` for those. |
 | `restart` | Always trigger a rolling restart. |
 
 ## Turn automatic reloading off
