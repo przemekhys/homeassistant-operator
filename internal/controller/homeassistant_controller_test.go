@@ -2684,7 +2684,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 			script = r.buildUnbanInitContainer(ha).Command[2]
 		})
 
-		runUnbanScript := func(operatorIP, fileContent string) (string, error) {
+		runUnbanScript := func(fileContent string) (string, error) {
 			f, err := os.CreateTemp("", "ip_bans_*.yaml")
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() { _ = os.Remove(f.Name()) })
@@ -2692,7 +2692,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(f.Close()).NotTo(HaveOccurred())
 			cmd := exec.Command("python3", "-c", script)
-			cmd.Env = append(os.Environ(), "OPERATOR_IP="+operatorIP, "UNBAN_IP_BANS_PATH="+f.Name())
+			cmd.Env = append(os.Environ(), "OPERATOR_IP=10.42.1.5", "UNBAN_IP_BANS_PATH="+f.Name())
 			_, runErr := cmd.Output()
 			data, readErr := os.ReadFile(f.Name())
 			Expect(readErr).NotTo(HaveOccurred())
@@ -2704,7 +2704,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 			// yaml.safe_load crashes on this input — verify the {} prefix is stripped first.
 			content := "{}\n\n10.42.1.5:\n  banned_at: '2026-07-03T12:11:50+00:00'\n" +
 				"1.2.3.4:\n  banned_at: '2026-07-03T09:00:00+00:00'\n"
-			result, err := runUnbanScript("10.42.1.5", content)
+			result, err := runUnbanScript(content)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).NotTo(ContainSubstring("10.42.1.5"))
 			Expect(result).To(ContainSubstring("1.2.3.4"))
@@ -2713,7 +2713,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 		It("exits cleanly when file contains only {}", func() {
 			// A file reset to '{}' with no bans must not cause a crash or modify the file.
 			content := "{}"
-			result, err := runUnbanScript("10.42.1.5", content)
+			result, err := runUnbanScript(content)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).To(Equal("{}"))
 		})
@@ -2721,7 +2721,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 		It("strips repeated {} prefixes before parsing", func() {
 			// HA may append after multiple resets, producing {}\n{}\n<ip>: ...
 			content := "{}\n{}\n10.42.1.5:\n  banned_at: '2026-07-03T12:11:50+00:00'\n"
-			result, err := runUnbanScript("10.42.1.5", content)
+			result, err := runUnbanScript(content)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).NotTo(ContainSubstring("10.42.1.5"))
 		})
@@ -2729,14 +2729,14 @@ var _ = Describe("HomeAssistant Controller", func() {
 		It("exits cleanly on unparseable YAML content", func() {
 			// Corrupted or otherwise invalid YAML must not crash the init-container.
 			content := "key: [unclosed bracket\n"
-			_, err := runUnbanScript("10.42.1.5", content)
+			_, err := runUnbanScript(content)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
 		It("does not modify file when operator IP is not present", func() {
 			// Verifies the ip-not-in-d early-exit: other IPs must remain untouched.
 			content := "1.2.3.4:\n  banned_at: '2026-07-03T09:00:00+00:00'\n"
-			result, err := runUnbanScript("10.42.1.5", content)
+			result, err := runUnbanScript(content)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result).To(Equal(content))
 		})
