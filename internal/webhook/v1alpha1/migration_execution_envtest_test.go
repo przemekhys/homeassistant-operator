@@ -1,0 +1,166 @@
+package v1alpha1
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	"github.com/przemekhys/homeassistant-operator/internal/migration/testutil"
+	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
+)
+
+func TestMigrationExecutionAdmissionEnvtest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := rbacv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	env := &envtest.Environment{
+		CRDDirectoryPaths: []string{filepath.Join("..", "..", "..", "config", "crd", "bases")},
+		WebhookInstallOptions: envtest.WebhookInstallOptions{
+			Paths: []string{filepath.Join("..", "..", "..", "config", "webhook")},
+		},
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := env.Stop(); err != nil {
+			t.Error(err)
+		}
+	}()
+	operatorUsername := "system:serviceaccount:default:operator"
+	adminClient, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantMigrationOperator(t, ctx, adminClient)
+	startMigrationExecutionWebhook(t, ctx, cfg, scheme, env, operatorUsername)
+	operatorConfig := rest.CopyConfig(cfg)
+	operatorConfig.Impersonate = rest.ImpersonationConfig{UserName: operatorUsername}
+	k8sClient, err := client.New(operatorConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := testutil.ValidOperation()
+	op.Name, op.Namespace, op.UID = "migration", "default", ""
+	if err := k8sClient.Create(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8sClient.Get(ctx, client.ObjectKey{Name: op.Name, Namespace: op.Namespace}, op); err != nil {
+		t.Fatal(err)
+	}
+	request := testutil.AcceptedBackupRequest(op)
+	verification, err := migrationprotocol.VerificationDigest(op.Spec.Verification)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Spec.Approvals = []hav1alpha1.MigrationApproval{
+		{ID: "backup-settings-stable", Digest: op.Spec.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: op.Spec.Target.UID, Approved: true},
+		{ID: "backup", Digest: op.Spec.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: op.Spec.Target.UID, VerificationDigest: verification, Approved: true},
+	}
+	op.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
+	op.Spec.ExecutionAttempts = []hav1alpha1.MigrationExecutionAttempt{{Stage: "backup", RequestID: request.RequestID}}
+	if err := k8sClient.Update(ctx, op); err != nil {
+		t.Fatalf("operator request/attempt update must pass real admission: %v", err)
+	}
+	if err := k8sClient.Get(ctx, client.ObjectKey{Name: op.Name, Namespace: op.Namespace}, op); err != nil {
+		t.Fatal(err)
+	}
+	op.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{{Stage: "backup", RequestID: request.RequestID}}
+	if err := k8sClient.Update(ctx, op); err != nil {
+		t.Fatalf("operator update must pass real admission: %v", err)
+	}
+	workerConfig := rest.CopyConfig(cfg)
+	workerConfig.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:default:migration-worker"}
+	workerClient, err := client.New(workerConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerObject := op.DeepCopy()
+	workerObject.Spec.Approvals[0].Approved = false
+	if err := workerClient.Update(ctx, workerObject); err == nil ||
+		!strings.Contains(err.Error(), "forbidden") {
+		t.Fatalf("worker approval update must be forbidden before admission, got %v", err)
+	}
+}
+
+func grantMigrationOperator(t *testing.T, ctx context.Context, k8sClient client.Client) {
+	t.Helper()
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration-operator", Namespace: "default"},
+		Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{"ha.homeassistant.io"},
+			Resources: []string{"homeassistantmigrations", "homeassistantmigrations/status"},
+			Verbs:     []string{"create", "get", "update"},
+		}},
+	}
+	if err := k8sClient.Create(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration-operator", Namespace: "default"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "default", Name: "operator"}},
+	}
+	if err := k8sClient.Create(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func startMigrationExecutionWebhook(t *testing.T, ctx context.Context, cfg *rest.Config, scheme *runtime.Scheme, env *envtest.Environment, operatorUsername string) {
+	t.Helper()
+	options := env.WebhookInstallOptions
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme: scheme,
+		WebhookServer: webhook.NewServer(webhook.Options{
+			Host: options.LocalServingHost, Port: options.LocalServingPort, CertDir: options.LocalServingCertDir,
+		}),
+		Metrics: server.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetupMigrationExecutionAdmissionWithManager(
+		mgr,
+		operatorUsername,
+		[]string{"system:serviceaccount:default:migration-cli"},
+		[]string{"system:serviceaccount:default:migration-worker"},
+		"migration-worker",
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetupHomeAssistantMigrationWebhookWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = mgr.Start(ctx) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := tls.Dial("tcp", fmt.Sprintf("%s:%d", options.LocalServingHost, options.LocalServingPort), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // test-only server readiness
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("migration execution webhook server did not become ready")
+}

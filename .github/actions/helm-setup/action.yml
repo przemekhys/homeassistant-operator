@@ -5,11 +5,11 @@ inputs:
   helm-docs-version:
     description: "helm-docs version"
     required: false
-    default: "1.14.2"
+    default: "1.15.1"
   helm-docs-sha256:
     description: "SHA-256 for the Linux x86_64 helm-docs archive"
     required: false
-    default: "a8cf72ada34fad93285ba2a452b38bdc5bd52cc9a571236244ec31022928d6cc"
+    default: "cf91a800baa3da3443ffb0842317b0f9d2ecffb2deb598ddefd2bc53cd634b88"
   kubeconform-version:
     description: "kubeconform version"
     required: false
@@ -35,9 +35,9 @@ runs:
   using: "composite"
   steps:
     - name: Install Helm
-      uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5
+      uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
       with:
-        version: v4.3.1
+        version: v4.3.3
 
     - name: Install helm-docs
       shell: bash

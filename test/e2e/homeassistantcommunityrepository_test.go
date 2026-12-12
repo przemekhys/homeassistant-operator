@@ -280,6 +280,7 @@ var _ = Describe("HomeAssistantCommunityRepository E2E",
 			namespace       string
 			haName          string
 			origCodeloadEnv string
+			origAPIEnv      string
 		)
 
 		getPhase := func(name string) string {
@@ -316,6 +317,10 @@ var _ = Describe("HomeAssistantCommunityRepository E2E",
 				"-n", "homeassistant-operator-system",
 				"-o", "jsonpath={.spec.template.spec.containers[?(@.name=='manager')].env[?"+
 					"(@.name=='COMMUNITY_REPOSITORY_CODELOAD_BASE_URL')].value}")
+			origAPIEnv = utils.Kubectl("get", "deployment", "homeassistant-operator-controller-manager",
+				"-n", "homeassistant-operator-system",
+				"-o", "jsonpath={.spec.template.spec.containers[?(@.name=='manager')].env[?"+
+					"(@.name=='COMMUNITY_REPOSITORY_GITHUB_API_BASE_URL')].value}")
 			// A trailing dot marks the hostname fully-qualified, skipping resolver
 			// search-domain expansion — harmless everywhere and avoids environments
 			// (observed on at least one dev machine) where an inherited non-cluster
@@ -324,7 +329,8 @@ var _ = Describe("HomeAssistantCommunityRepository E2E",
 			cmd := exec.Command("kubectl", "set", "env",
 				"deployment/homeassistant-operator-controller-manager",
 				"-n", "homeassistant-operator-system", "-c", "manager",
-				"COMMUNITY_REPOSITORY_CODELOAD_BASE_URL="+fixtureURL)
+				"COMMUNITY_REPOSITORY_CODELOAD_BASE_URL="+fixtureURL,
+				"COMMUNITY_REPOSITORY_GITHUB_API_BASE_URL="+fixtureURL)
 			_, err = utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred())
 			Eventually(func(g Gomega) {
@@ -417,6 +423,11 @@ spec:
 					"deployment/homeassistant-operator-controller-manager",
 					"-n", "homeassistant-operator-system", "-c", "manager",
 					"COMMUNITY_REPOSITORY_CODELOAD_BASE_URL="+origCodeloadEnv)
+			}
+			if origAPIEnv == "" {
+				cmd.Args = append(cmd.Args, "COMMUNITY_REPOSITORY_GITHUB_API_BASE_URL-")
+			} else {
+				cmd.Args = append(cmd.Args, "COMMUNITY_REPOSITORY_GITHUB_API_BASE_URL="+origAPIEnv)
 			}
 			_, envErr := utils.Run(cmd)
 

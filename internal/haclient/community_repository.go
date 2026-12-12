@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // ErrLovelaceYAMLMode indicates the default Lovelace dashboard is managed via YAML
@@ -67,7 +68,10 @@ func (c *Client) sendWebSocketCommandWithCode(
 	token string,
 	msgType string,
 	data map[string]interface{},
-) (json.RawMessage, string, error) {
+) (result json.RawMessage, code string, err error) {
+	start := time.Now()
+	defer func() { observeWebSocketOperation(ctx, operationForWebSocketMessage(msgType), start, err) }()
+
 	conn, err := c.wsAuthConnect(ctx, token)
 	if err != nil {
 		return nil, "", err
@@ -88,6 +92,9 @@ func (c *Client) sendWebSocketCommandWithCode(
 	var resp WebSocketResponse
 	if err := conn.ReadJSON(&resp); err != nil {
 		return nil, "", &Error{Type: ErrorTypeHTTP, Message: "failed to read websocket response", Err: err}
+	}
+	if resp.Type != "result" || resp.ID != 1 {
+		return nil, "", &Error{Type: ErrorTypeInvalidResponse, Message: "unexpected websocket command response"}
 	}
 
 	if !resp.Success {

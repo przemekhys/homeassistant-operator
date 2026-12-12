@@ -174,8 +174,9 @@ type Dashboard struct {
 
 // BackupSchedule represents the schedule section of HA backup config
 type BackupSchedule struct {
-	Recurrence string  `json:"recurrence"` // "daily", "mon", "tue", ..., "never"
-	Time       *string `json:"time"`       // "HH:MM:SS" or null
+	Recurrence string   `json:"recurrence"`
+	Days       []string `json:"days,omitempty"`
+	Time       *string  `json:"time"`
 }
 
 // BackupRetention represents the retention section of HA backup config
@@ -186,16 +187,75 @@ type BackupRetention struct {
 
 // BackupCreateConfig represents the create_backup section of HA backup config
 type BackupCreateConfig struct {
-	IncludeDatabase *bool    `json:"include_database,omitempty"`
-	AgentIDs        []string `json:"agent_ids,omitempty"`
-	Password        *string  `json:"password,omitempty"`
+	IncludeDatabase  *bool           `json:"include_database,omitempty"`
+	AgentIDs         []string        `json:"agent_ids,omitempty"`
+	Password         *string         `json:"password,omitempty"`
+	IncludeAddons    json.RawMessage `json:"include_addons,omitempty"`
+	IncludeAllAddons *bool           `json:"include_all_addons,omitempty"`
+	IncludeFolders   json.RawMessage `json:"include_folders,omitempty"`
 }
 
 // BackupConfig represents the full HA backup configuration
 type BackupConfig struct {
-	Schedule     BackupSchedule     `json:"schedule"`
-	Retention    BackupRetention    `json:"retention"`
-	CreateBackup BackupCreateConfig `json:"create_backup"`
+	Schedule     BackupSchedule               `json:"schedule"`
+	Retention    BackupRetention              `json:"retention"`
+	CreateBackup BackupCreateConfig           `json:"create_backup"`
+	Agents       map[string]BackupAgentConfig `json:"agents"`
+}
+
+// BackupAgentConfig represents the independently configured protection of an agent.
+type BackupAgentConfig struct {
+	Protected *bool `json:"protected"`
+}
+
+// BackupAgent is a destination advertised by Home Assistant. Its presence only
+// proves discovery; a later backup can still fail at that destination.
+type BackupAgent struct {
+	ID   string `json:"agent_id"`
+	Name string `json:"name"`
+}
+
+// BackupArchive records the observable part of a completed native backup.
+// Agent data is reconstructed by HA and is not a durable operation ledger.
+type BackupArchive struct {
+	ID                    string                     `json:"backup_id"`
+	Date                  string                     `json:"date"`
+	HomeAssistantVersion  string                     `json:"homeassistant_version"`
+	DatabaseIncluded      *bool                      `json:"database_included"`
+	HomeAssistantIncluded *bool                      `json:"homeassistant_included"`
+	Folders               []string                   `json:"folders"`
+	Addons                []json.RawMessage          `json:"addons"`
+	FailedFolders         []string                   `json:"failed_folders"`
+	FailedAddons          []json.RawMessage          `json:"failed_addons"`
+	Agents                map[string]BackupAgentCopy `json:"agents"`
+	FailedAgentIDs        []string                   `json:"failed_agent_ids"`
+	Automatic             bool                       `json:"with_automatic_settings"`
+}
+
+type BackupAgentCopy struct {
+	Protected bool  `json:"protected"`
+	Size      int64 `json:"size"`
+}
+
+// BackupInfo is deliberately narrow: it contains evidence HA exposes without
+// claiming that the response is a complete backup-attempt history.
+type BackupInfo struct {
+	State                        string          `json:"state"`
+	Backups                      []BackupArchive `json:"backups"`
+	AgentErrors                  map[string]any  `json:"agent_errors"`
+	LastAttemptedAutomaticBackup *string         `json:"last_attempted_automatic_backup"`
+	LastCompletedAutomaticBackup *string         `json:"last_completed_automatic_backup"`
+	LastActionEvent              map[string]any  `json:"last_action_event"`
+}
+
+// BackupDetails is the bounded response for one archive lookup.
+type BackupDetails struct {
+	Backup      BackupArchive  `json:"backup"`
+	AgentErrors map[string]any `json:"agent_errors"`
+}
+
+type BackupGenerateResult struct {
+	JobID string `json:"backup_job_id"`
 }
 
 // BackupConfigRequest represents the request for backup/config/update

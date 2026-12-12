@@ -121,9 +121,9 @@ test: manifests generate fmt vet setup-envtest ## Run unit tests.
 K3D_CLUSTER_E2E ?= homeassistant-operator-test-e2e
 K3D_MEMORY_E2E ?= 12g
 # renovate: datasource=docker depName=rancher/k3s
-K3S_VERSION ?= v1.37.1-k3s1
+K3S_VERSION ?= v1.37.3-k3s1
 # renovate: datasource=docker depName=ghcr.io/home-assistant/home-assistant
-HA_VERSION ?= 2026.10.4
+HA_VERSION ?= 2026.12.2
 
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a k3d cluster for e2e tests (always creates fresh cluster)
@@ -143,7 +143,7 @@ test-e2e: manifests generate fmt vet ginkgo ## Run all E2E tests sequentially (1
 	@echo "Running all E2E tests (1 bootstrap, sequential)..."
 	trap '$(MAKE) cleanup-test-e2e' EXIT INT TERM; \
 	$(MAKE) setup-test-e2e; \
-	K3D_CLUSTER=$(K3D_CLUSTER_E2E) $(GINKGO) run \
+	HA_VERSION=$(HA_VERSION) K3D_CLUSTER=$(K3D_CLUSTER_E2E) $(GINKGO) run \
 		-v \
 		--timeout=60m \
 		./test/e2e/ | tee test-e2e.log
@@ -152,6 +152,14 @@ test-e2e: manifests generate fmt vet ginkgo ## Run all E2E tests sequentially (1
 cleanup-test-e2e: ## Tear down the k3d cluster used for e2e tests
 	@echo "Cleaning up k3d cluster $(K3D_CLUSTER_E2E)..."
 	@k3d cluster delete $(K3D_CLUSTER_E2E) 2>/dev/null || true
+
+.PHONY: test-e2e-migration-cli
+test-e2e-migration-cli: build-migrate package-migrate ## Run packaged migration CLI E2E on its own disposable k3d cluster
+	./hack/migration-cli-e2e.sh
+
+.PHONY: test-helm-migration-config
+test-helm-migration-config: ## Test migration default-off -> enabled Helm upgrade on a disposable k3d cluster
+	./hack/helm-migration-config-e2e.sh
 
 # Local, single-job reproductions of the six concurrent CI jobs defined in
 # .github/workflows/test-e2e-parallel.yml. See docs/development/testing.md
@@ -169,7 +177,14 @@ test-e2e-critical-a: manifests generate fmt vet ginkgo ## Run the critical-path 
 	trap '$(MAKE) cleanup-test-e2e' EXIT INT TERM; \
 	$(MAKE) setup-test-e2e; \
 	CERT_MANAGER_INSTALL_SKIP=true K3D_CLUSTER=$(K3D_CLUSTER_E2E) $(GINKGO) run \
-		-v --label-filter="critical-path && group-a" --timeout=8m ./test/e2e/ | tee test-e2e.log
+		-v --label-filter="critical-path && group-a && !backup" --timeout=8m ./test/e2e/ | tee test-e2e.log
+
+.PHONY: test-e2e-backup
+test-e2e-backup: manifests generate fmt vet ginkgo ## Run the native backup scenario with one dedicated bootstrap
+	trap '$(MAKE) cleanup-test-e2e' EXIT INT TERM; \
+	$(MAKE) setup-test-e2e; \
+	CERT_MANAGER_INSTALL_SKIP=true HA_VERSION=$(HA_VERSION) K3D_CLUSTER=$(K3D_CLUSTER_E2E) $(GINKGO) run \
+		-v --label-filter="critical-path && group-a && backup" --timeout=15m ./test/e2e/ | tee test-e2e-backup.log
 
 .PHONY: test-e2e-critical-b
 test-e2e-critical-b: manifests generate fmt vet ginkgo ## Run the critical-path group-b e2e job locally
@@ -246,6 +261,7 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 ##@ Documentation
 
 DOCS_VENV ?= .venv
+CRD_REF_DOCS_MAX_DEPTH ?= 20
 
 .PHONY: docs-setup
 docs-setup: ## Create Python venv and install documentation dependencies
@@ -278,11 +294,37 @@ docs-verify: helm-verify-docs docs-build ## Pre-PR gate for docs: generated-refe
 	./hack/verify-docs-selfcontained.sh
 	./hack/verify-docs-shell.sh
 
+## --- Observability gates ---------------------------------------------------------
+
+# renovate: datasource=docker depName=prom/prometheus
+PROMETHEUS_VERSION ?= v3.17.0
+PROMTOOL_IMAGE ?= prom/prometheus:$(PROMETHEUS_VERSION)
+PROMTOOL ?= $(shell command -v promtool 2>/dev/null)
+
+.PHONY: verify-prometheus-rules
+verify-prometheus-rules: ## Validate and test the portable Prometheus alert rules (promtool local or pinned container).
+	@if [ -n "$(PROMTOOL)" ]; then \
+		echo "Using local promtool: $(PROMTOOL)"; \
+		"$(PROMTOOL)" check rules config/observability/alerts.yaml; \
+		"$(PROMTOOL)" test rules config/observability/alerts_test.yaml; \
+	else \
+		echo "promtool not found; using $(PROMTOOL_IMAGE)"; \
+		$(CONTAINER_TOOL) run --rm -w /rules -v "$(CURDIR)/config/observability:/rules:ro" \
+			--entrypoint promtool $(PROMTOOL_IMAGE) check rules alerts.yaml; \
+		$(CONTAINER_TOOL) run --rm -w /rules -v "$(CURDIR)/config/observability:/rules:ro" \
+			--entrypoint promtool $(PROMTOOL_IMAGE) test rules alerts_test.yaml; \
+	fi
+
+.PHONY: test-observability-integration
+test-observability-integration: ## Run the build-tagged observability integration test (fake HA + log + metric + promtool).
+	go test -tags=observability_integration ./test/observability/... -count=1
+
 .PHONY: docs-api
 docs-api: crd-ref-docs ## Regenerate docs/reference/api.md from Go types
 	$(CRD_REF_DOCS) \
 		--source-path=./api \
 		--config=./docs/crd-ref-docs.yaml \
+		--max-depth=$(CRD_REF_DOCS_MAX_DEPTH) \
 		--renderer=markdown \
 		--output-path=./docs/reference/api.md
 	@# Stamp in the type line every published page carries — crd-ref-docs has no
@@ -295,6 +337,9 @@ docs-api: crd-ref-docs ## Regenerate docs/reference/api.md from Go types
 	   tail -n +2 ./docs/reference/api.md; } > ./docs/reference/api.md.tmp
 	@printf '%s\n' "$$(cat ./docs/reference/api.md.tmp)" > ./docs/reference/api.md
 	@rm -f ./docs/reference/api.md.tmp
+	@# controller-tools preserves regex quantifiers, while crd-ref-docs escapes
+	@# their braces inside Markdown code spans. Restore the literal form.
+	@sed -E 's/\\\{([0-9]+(,[0-9]*)?)\\\}/\{\1\}/g; s|#quantity-resource-api|#quantity-resource-core|g' ./docs/reference/api.md > ./docs/reference/api.md.tmp && mv ./docs/reference/api.md.tmp ./docs/reference/api.md
 
 ##@ Security
 
@@ -333,6 +378,20 @@ dupl-check: ## Check for duplicate code (excluding tests and generated files)
 .PHONY: build
 build: manifests generate fmt vet ## Build manager binary.
 	go build -ldflags "$(LDFLAGS)" -o bin/manager cmd/main.go
+
+.PHONY: build-migrate
+build-migrate: ## Build the migration CLI for the current platform.
+	go build -ldflags "$(LDFLAGS)" -o bin/ha-operator-migrate ./cmd/migrate
+
+.PHONY: build-migrate-linux
+build-migrate-linux: ## Cross-build the migration CLI for Linux amd64 and arm64.
+	mkdir -p dist
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o dist/ha-operator-migrate_$(VERSION)_linux_amd64 ./cmd/migrate
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o dist/ha-operator-migrate_$(VERSION)_linux_arm64 ./cmd/migrate
+
+.PHONY: package-migrate
+package-migrate: build-migrate-linux ## Validate Linux migration CLI binaries for packaging.
+	VERSION=$(VERSION) DIST_DIR=dist ./hack/package-migrate.sh
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
@@ -385,15 +444,18 @@ HELM_REGISTRY ?= $(shell echo $(IMAGE_TAG_BASE) | rev | cut -d/ -f2- | rev)
 ## Helm dev/CI tooling (never a runtime dependency of the chart or operator)
 HELM_DOCS ?= $(LOCALBIN)/helm-docs
 KUBECONFORM ?= $(LOCALBIN)/kubeconform
+YQ ?= $(LOCALBIN)/yq
 # renovate: datasource=github-releases depName=norwoodj/helm-docs
-HELM_DOCS_VERSION ?= v1.14.2
+HELM_DOCS_VERSION ?= v1.15.1
 # renovate: datasource=github-releases depName=yannh/kubeconform
 KUBECONFORM_VERSION ?= v0.8.0
+# renovate: datasource=github-releases depName=mikefarah/yq
+YQ_VERSION ?= v4.54.3
 # renovate: datasource=github-releases depName=helm-unittest/helm-unittest
-HELM_UNITTEST_VERSION ?= v1.2.1
+HELM_UNITTEST_VERSION ?= v1.3.0
 
 .PHONY: helm-tools
-helm-tools: helm-docs-bin kubeconform helm-unittest-plugin ## Install Helm dev/CI tooling (helm-docs, kubeconform, helm-unittest plugin).
+helm-tools: helm-docs-bin kubeconform yq helm-unittest-plugin ## Install Helm dev/CI tooling (helm-docs, kubeconform, yq, helm-unittest plugin).
 
 .PHONY: helm-docs-bin
 helm-docs-bin: $(HELM_DOCS) ## Download helm-docs locally if necessary.
@@ -404,6 +466,11 @@ $(HELM_DOCS): $(LOCALBIN)
 kubeconform: $(KUBECONFORM) ## Download kubeconform locally if necessary.
 $(KUBECONFORM): $(LOCALBIN)
 	$(call go-install-tool,$(KUBECONFORM),github.com/yannh/kubeconform/cmd/kubeconform,$(KUBECONFORM_VERSION))
+
+.PHONY: yq
+yq: $(YQ) ## Download mikefarah yq locally if necessary.
+$(YQ): $(LOCALBIN)
+	$(call go-install-tool,$(YQ),github.com/mikefarah/yq/v4,$(YQ_VERSION))
 
 .PHONY: helm-unittest-plugin
 helm-unittest-plugin: ## Install/verify the helm-unittest plugin (pinned to HELM_UNITTEST_VERSION).
@@ -540,7 +607,7 @@ ENVTEST_VERSION ?= $(shell go list -m -f "{{ .Version }}" sigs.k8s.io/controller
 #ENVTEST_K8S_VERSION is the version of Kubernetes to use for setting up ENVTEST binaries (i.e. 1.31)
 ENVTEST_K8S_VERSION ?= $(shell go list -m -f "{{ .Version }}" k8s.io/api | awk -F'[v.]' '{printf "1.%d", $$3}')
 # renovate: datasource=github-releases depName=golangci/golangci-lint
-GOLANGCI_LINT_VERSION ?= v2.15.0
+GOLANGCI_LINT_VERSION ?= v2.16.0
 #GINKGO_VERSION is derived from go.mod (not a hardcoded/renovate-tracked value) so the
 #CLI installed by `make ginkgo` can never drift from the github.com/onsi/ginkgo/v2
 #package version imported by the test code — a mismatch produces a noisy but harmless

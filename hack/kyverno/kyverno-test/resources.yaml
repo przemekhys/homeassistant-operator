@@ -1,10 +1,8 @@
 # Test resources for the `kyverno test` fixture (see kyverno-test.yaml).
 #
-# unsigned-pod references a digest that was never signed by this project's
-# release workflow — verification MUST fail. This is deterministic and stable
-# over time (the digest below is not a real published tag), unlike testing
-# against a real image reference, which would eventually become signed for
-# every future release and stop exercising the "reject" path.
+# The 1.1.0 image predates release signing; the pinned digest exists but has no
+# signature. 1.7.3 is signed by the release workflow. Both tests need registry
+# access, and the positive case also needs Sigstore trust material.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -12,4 +10,39 @@ metadata:
 spec:
   containers:
     - name: operator
-      image: ghcr.io/przemekhys/homeassistant-operator@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+      image: ghcr.io/przemekhys/homeassistant-operator@sha256:9245957c8194823cd73ac14fd657bf8ec414e00d0d380d7709ce788216061aea
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: signed-pod
+spec:
+  containers:
+    - name: operator
+      image: ghcr.io/przemekhys/homeassistant-operator@sha256:4f3be30b5fc72fe613f561280871346c174fe6a382e32092a50e1070b7b8f152
+    - name: other
+      image: busybox:1.36
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: unsigned-init-pod
+spec:
+  initContainers:
+    - name: operator
+      image: ghcr.io/przemekhys/homeassistant-operator@sha256:9245957c8194823cd73ac14fd657bf8ec414e00d0d380d7709ce788216061aea
+  containers:
+    - name: other
+      image: busybox:1.36
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: unsigned-ephemeral-pod
+spec:
+  ephemeralContainers:
+    - name: operator
+      image: ghcr.io/przemekhys/homeassistant-operator@sha256:9245957c8194823cd73ac14fd657bf8ec414e00d0d380d7709ce788216061aea
+  containers:
+    - name: other
+      image: busybox:1.36

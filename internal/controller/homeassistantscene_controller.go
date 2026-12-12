@@ -45,9 +45,9 @@ const (
 	sceneFinalizerName = "ha.homeassistant.io/scene-finalizer"
 
 	// Condition reasons for HomeAssistantScene
-	reasonSceneGenerated = "SceneGenerated"
-	reasonSceneNotFound  = "SceneNotFound"
-	reasonInvalidScene   = "InvalidScene"
+	reasonSceneGenerated  = "SceneGenerated"
+	reasonSceneNotFound   = "SceneNotFound"
+	reasonSceneHANotReady = "HANotReady"
 )
 
 // HomeAssistantSceneReconciler reconciles a HomeAssistantScene object
@@ -74,7 +74,14 @@ func (r *HomeAssistantSceneReconciler) haClientFor(ha *hav1.HomeAssistant) *hacl
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantScene, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantSceneReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx, log := reconcileLogger(ctx, "HomeAssistantScene", "HomeAssistantScene", req)
 
 	// Fetch the HomeAssistantScene instance
 	scene := &hav1.HomeAssistantScene{}
@@ -86,6 +93,26 @@ func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.R
 		log.Error(err, "Failed to get HomeAssistantScene")
 		return ctrl.Result{}, err
 	}
+	haRef := types.NamespacedName{
+		Name:      scene.Spec.HomeAssistantRef.Name,
+		Namespace: scene.Namespace,
+	}
+	ctx, log = withHomeAssistant(ctx, haRef.Name)
+	if handled, err := removeBlockedMigrationFinalizer(ctx, r.Client, scene, sceneFinalizerName); handled ||
+		err != nil {
+		return ctrl.Result{}, err
+	}
+	if migrationWritesBlocked(scene) {
+		return observeImportedDefinition(
+			ctx,
+			r.Client,
+			scene,
+			"scene",
+			scene.Spec.HomeAssistantRef.Name,
+			scene.Spec.ID,
+			r.haClientFor,
+		)
+	}
 
 	// Handle finalizer for proper cleanup
 	if !scene.DeletionTimestamp.IsZero() {
@@ -94,10 +121,6 @@ func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.R
 			log.Info("Handling deletion - deleting scene via HA REST API")
 
 			// Delete scene via HA REST API (best effort — proceed even if HA is unavailable)
-			haRef := types.NamespacedName{
-				Name:      scene.Spec.HomeAssistantRef.Name,
-				Namespace: scene.Namespace,
-			}
 			if ha, haErr := r.validateHomeAssistantRef(ctx, haRef, scene); haErr == nil {
 				if token, tokenErr := getAPIToken(ctx, r.Client, ha); tokenErr == nil {
 					haClient := r.haClientFor(ha)
@@ -106,7 +129,11 @@ func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.R
 						id = scene.Name
 					}
 					if delErr := haClient.DeleteScene(ctx, token, id); delErr != nil {
-						log.Info("Failed to delete scene via HA API (proceeding with finalizer removal)", "error", delErr)
+						log.Info(
+							"Failed to delete scene via HA API (proceeding with finalizer removal)",
+							"error",
+							delErr,
+						)
 					}
 				} else {
 					log.Info("API token not available during deletion, proceeding with finalizer removal")
@@ -137,10 +164,6 @@ func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	// Validate HomeAssistant reference exists
-	haRef := types.NamespacedName{
-		Name:      scene.Spec.HomeAssistantRef.Name,
-		Namespace: scene.Namespace,
-	}
 	ha, err := r.validateHomeAssistantRef(ctx, haRef, scene)
 	if err != nil {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
@@ -171,6 +194,8 @@ func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.R
 			Reason:             reasonTokenNotAvailable,
 			Message:            errMsgTokenNotAvailable,
 		})
+		setReconcilingTransition(&scene.Status.Conditions, true,
+			errMsgTokenNotAvailable, scene.Generation)
 		if statusErr := r.Status().Update(ctx, scene); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -195,6 +220,8 @@ func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.R
 			Message:            fmt.Sprintf("Failed to POST scene via HA API: %v", err),
 			ObservedGeneration: scene.Generation,
 		})
+		setReconcilingTransition(&scene.Status.Conditions, false,
+			fmt.Sprintf("Failed to POST scene via HA API: %v", err), scene.Generation)
 		if statusErr := r.Status().Update(ctx, scene); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -230,6 +257,8 @@ func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.R
 		Message:            "Scene successfully generated and loaded",
 		ObservedGeneration: scene.Generation,
 	})
+	setReconcilingTransition(&scene.Status.Conditions, false,
+		"Scene successfully generated and loaded", scene.Generation)
 
 	if err := r.Status().Update(ctx, scene); err != nil {
 		log.Error(err, "Failed to update HomeAssistantScene status")
@@ -410,18 +439,11 @@ func (r *HomeAssistantSceneReconciler) validateHomeAssistantRef(
 	if err != nil {
 		if errors.IsNotFound(err) {
 			log.Error(err, "Referenced HomeAssistant not found",
-				"name", haRef.Name)
-			meta.SetStatusCondition(&scene.Status.Conditions,
-				metav1.Condition{
-					Type:   conditionTypeReady,
-					Status: metav1.ConditionFalse,
-					Reason: reasonInvalidScene,
-					Message: fmt.Sprintf(
-						"HomeAssistant %s not found",
-						haRef.Name,
-					),
-					ObservedGeneration: scene.Generation,
-				})
+				"homeAssistantName", haRef.Name)
+			message := fmt.Sprintf("HomeAssistant %s not found", haRef.Name)
+			setReadyTransition(&scene.Status.Conditions, metav1.ConditionFalse,
+				reasonSceneHANotReady, message, scene.Generation)
+			setReconcilingTransition(&scene.Status.Conditions, true, message, scene.Generation)
 			if err := r.Status().Update(ctx, scene); err != nil {
 				log.Error(err, "Failed to update status")
 			}

@@ -1,0 +1,7 @@
+{
+  "domain": "migration_cli_backup_agent",
+  "name": "Migration CLI fixture backup agent",
+  "version": "1.0.0",
+  "requirements": [],
+  "codeowners": []
+}

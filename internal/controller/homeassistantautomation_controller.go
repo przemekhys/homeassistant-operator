@@ -86,7 +86,14 @@ func (r *HomeAssistantAutomationReconciler) haClientFor(ha *hav1.HomeAssistant) 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantAutomationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantAutomation, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantAutomationReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx, log := reconcileLogger(ctx, "HomeAssistantAutomation", "HomeAssistantAutomation", req)
 
 	// Fetch the HomeAssistantAutomation instance
 	automation := &hav1.HomeAssistantAutomation{}
@@ -97,6 +104,21 @@ func (r *HomeAssistantAutomationReconciler) Reconcile(ctx context.Context, req c
 		}
 		log.Error(err, "Failed to get HomeAssistantAutomation")
 		return ctrl.Result{}, err
+	}
+	if handled, err := removeBlockedMigrationFinalizer(ctx, r.Client, automation, automationFinalizerName); handled ||
+		err != nil {
+		return ctrl.Result{}, err
+	}
+	if migrationWritesBlocked(automation) {
+		return observeImportedDefinition(
+			ctx,
+			r.Client,
+			automation,
+			"automation",
+			automation.Spec.HomeAssistantRef.Name,
+			automation.Spec.ID,
+			r.haClientFor,
+		)
 	}
 
 	// Handle finalizer for proper cleanup
@@ -118,7 +140,11 @@ func (r *HomeAssistantAutomationReconciler) Reconcile(ctx context.Context, req c
 						id = automation.Name
 					}
 					if delErr := haClient.DeleteAutomation(ctx, token, id); delErr != nil {
-						log.Info("Failed to delete automation via HA API (proceeding with finalizer removal)", "error", delErr)
+						log.Info(
+							"Failed to delete automation via HA API (proceeding with finalizer removal)",
+							"error",
+							delErr,
+						)
 					}
 				} else {
 					log.Info("API token not available during deletion, proceeding with finalizer removal")
@@ -154,6 +180,7 @@ func (r *HomeAssistantAutomationReconciler) Reconcile(ctx context.Context, req c
 		Name:      automation.Spec.HomeAssistantRef.Name,
 		Namespace: automation.Namespace,
 	}
+	ctx, log = withHomeAssistant(ctx, haRef.Name)
 	ha, err := r.validateHomeAssistantRef(ctx, haRef, automation)
 	if err != nil {
 		// Requeue quickly to retry validation
@@ -185,6 +212,8 @@ func (r *HomeAssistantAutomationReconciler) Reconcile(ctx context.Context, req c
 			Reason:             reasonTokenNotAvailable,
 			Message:            errMsgTokenNotAvailable,
 		})
+		setReconcilingTransition(&automation.Status.Conditions, true,
+			errMsgTokenNotAvailable, automation.Generation)
 		if statusErr := r.Status().Update(ctx, automation); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -208,6 +237,8 @@ func (r *HomeAssistantAutomationReconciler) Reconcile(ctx context.Context, req c
 			Message:            fmt.Sprintf("Failed to POST automation via HA API: %v", err),
 			ObservedGeneration: automation.Generation,
 		})
+		setReconcilingTransition(&automation.Status.Conditions, false,
+			fmt.Sprintf("Failed to POST automation via HA API: %v", err), automation.Generation)
 		if statusErr := r.Status().Update(ctx, automation); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -243,6 +274,8 @@ func (r *HomeAssistantAutomationReconciler) Reconcile(ctx context.Context, req c
 		Message:            "Automation successfully generated and loaded",
 		ObservedGeneration: automation.Generation,
 	})
+	setReconcilingTransition(&automation.Status.Conditions, false,
+		"Automation successfully generated and loaded", automation.Generation)
 
 	if err := r.Status().Update(ctx, automation); err != nil {
 		log.Error(err, "Failed to update HomeAssistantAutomation status")
@@ -471,7 +504,7 @@ func (r *HomeAssistantAutomationReconciler) validateHomeAssistantRef(
 	if err != nil {
 		if k8serrors.IsNotFound(err) {
 			log.Error(err, "Referenced HomeAssistant not found",
-				"name", haRef.Name)
+				"homeAssistantName", haRef.Name)
 			meta.SetStatusCondition(&automation.Status.Conditions,
 				metav1.Condition{
 					Type:   conditionTypeReady,

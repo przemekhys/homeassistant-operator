@@ -1,0 +1,37 @@
+{{ template "chart.header" . }}
+{{ template "chart.deprecationWarning" . }}
+{{ template "chart.badgesSection" . }}
+{{ template "chart.description" . }}
+{{ template "chart.homepageLine" . }}
+{{ template "chart.maintainersSection" . }}
+{{ template "chart.sourcesSection" . }}
+{{ template "chart.requirementsSection" . }}
+
+## Resource condition metrics
+
+The operator exposes stable gauges derived from `status.conditions` of every
+managed CR:
+
+| Metric | Labels | Meaning |
+|--------|--------|---------|
+| `homeassistant_operator_resource_condition` | `kind`, `namespace`, `name`, `condition`, `status` | One-hot value (`true`/`false`/`unknown`) of a stored condition. Three series per reported condition. |
+| `homeassistant_operator_resource_observer_synced` | — | `1` only after a complete snapshot of all 13 managed kinds. `0` means "do not trust an empty dashboard". |
+
+Set `metrics.enabled=true` to serve them. The listener is HTTPS and
+authenticated/authorized by default (`metrics.secure=true`); supply
+`metrics.tls.secretName` or `metrics.certManager.enabled=true` for a production
+certificate. `metrics.serviceMonitor.enabled=true` renders discovery for the
+Prometheus Operator. Alert rules and a Grafana dashboard live in
+`config/observability/` and need neither log parsing nor a CRD-specific
+kube-state-metrics configuration. See
+[the conditions reference](https://github.com/przemekhys/homeassistant-operator/blob/main/docs/reference/conditions.md#metrics-reference).
+
+About replicas: the chart documents `replicaCount: 1`. The Deployment passes
+`--leader-elect`, but the chart does not claim supported multi-replica Home
+Assistant topology. If more than one replica runs, every replica publishes its
+own cache-derived snapshot; the alert rules and dashboard aggregate them
+conservatively (a problem seen by any replica is surfaced, and the "ready" view
+takes the minimum). This is a safe rendering of divergent data, not a statement
+of HA support.
+
+{{ template "chart.valuesSection" . }}

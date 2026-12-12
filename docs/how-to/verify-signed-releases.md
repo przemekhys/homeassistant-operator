@@ -148,7 +148,7 @@ removing the operator.
     this project does not ship or control. The policy below reflects the state at
     the time of writing and may need adjusting for a different Kyverno version.
 
-    **Tested with**: Kyverno 1.13.
+    **Tested with**: Kyverno CLI 1.20.
 
 
 Cluster operators can enforce this automatically at admission time with
@@ -156,17 +156,16 @@ Cluster operators can enforce this automatically at admission time with
 it ever runs.
 
 !!! note "Minimum Kyverno version"
-    This sample was validated against the classic `kyverno.io/v1 ClusterPolicy` API,
-    supported since **Kyverno 1.9**. It intentionally does not use the newer
-    CEL-based `ImageValidatingPolicy` (Kyverno 1.14+) so it works on a broader range
-    of clusters.
+    This sample uses the stable `policies.kyverno.io/v1 ImageValidatingPolicy`
+    API available in **Kyverno 1.20**. Older Kyverno installations need a
+    compatible policy and cannot apply this sample unchanged.
 
 The full sample lives at
 [`hack/kyverno/verify-homeassistant-operator-image.yaml`](https://github.com/przemekhys/homeassistant-operator/blob/main/hack/kyverno/verify-homeassistant-operator-image.yaml):
 
 ```yaml
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
 metadata:
   name: verify-homeassistant-operator-image
   annotations:
@@ -178,26 +177,41 @@ metadata:
       by the project's own GitHub Actions release workflow (keyless Sigstore
       signing), rejecting unsigned or tampered images at admission time.
 spec:
-  validationFailureAction: Enforce
-  webhookTimeoutSeconds: 30
-  rules:
-    - name: verify-signature
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-      verifyImages:
-        - imageReferences:
-            - "ghcr.io/przemekhys/homeassistant-operator*"
-          attestors:
-            - count: 1
-              entries:
-                - keyless:
-                    issuer: "https://token.actions.githubusercontent.com"
-                    subject: "https://github.com/przemekhys/homeassistant-operator/.github/workflows/release.yml@refs/tags/*"
-                    rekor:
-                      url: https://rekor.sigstore.dev
+  validationActions: [Deny]
+  failurePolicy: Fail
+  webhookConfiguration:
+    timeoutSeconds: 30
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [UPDATE]
+        resources: [pods/ephemeralcontainers]
+  matchImageReferences:
+    - glob: "ghcr.io/przemekhys/homeassistant-operator*"
+  validationConfigurations:
+    mutateDigest: true
+    verifyDigest: true
+    required: true
+  attestors:
+    - name: release
+      cosign:
+        keyless:
+          identities:
+            - issuer: "https://token.actions.githubusercontent.com"
+              subjectRegExp: '^https://github\.com/przemekhys/homeassistant-operator/\.github/workflows/release\.yml@refs/tags/.*$'
+        ctlog:
+          url: https://rekor.sigstore.dev
+  validations:
+    - expression: >-
+        images.containers.all(image, verifyImageSignatures(image, [attestors.release]) > 0) &&
+        images.initContainers.all(image, verifyImageSignatures(image, [attestors.release]) > 0) &&
+        images.ephemeralContainers.all(image, verifyImageSignatures(image, [attestors.release]) > 0)
+      message: Image must be signed by the project release workflow.
 ```
 
 Apply it, then try both a genuine and a tampered image:
@@ -206,19 +220,19 @@ Apply it, then try both a genuine and a tampered image:
 kubectl apply -f hack/kyverno/verify-homeassistant-operator-image.yaml
 
 # Genuine image: admitted.
-kubectl run ha-genuine --image=ghcr.io/przemekhys/homeassistant-operator:v1.2.0 --restart=Never
+kubectl run ha-genuine --image=ghcr.io/przemekhys/homeassistant-operator:1.7.3 --restart=Never
 
 # Tampered/re-tagged image: rejected by the admission webhook.
 kubectl run ha-tampered --image=<attacker-controlled-retag> --restart=Never
 ```
 
 !!! warning "Roll out with Audit first"
-    The sample defaults to `validationFailureAction: Enforce`. For a first adoption
-    in an existing cluster, consider switching it to `Audit` (log-only) to confirm
+    The sample defaults to `validationActions: [Deny]`. For a first adoption
+    in an existing cluster, consider switching it to `[Audit]` (log-only) to confirm
     it matches as expected before enforcing rejections.
 
 !!! warning "Keep this policy in sync if the signing identity changes"
-    The `issuer`/`subject` values above are pinned to this repository's release
+    The `issuer`/`subjectRegExp` values above are pinned to this repository's release
     workflow file path and tag-ref pattern. If that workflow is ever renamed or
     moved, both this doc page and the policy file must be updated together in the
     same change — otherwise the policy would silently stop matching new releases

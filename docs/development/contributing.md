@@ -36,6 +36,7 @@ Every submission helps shape the project.
 - Go 1.27+
 - Docker or Podman
 - `kubectl`
+- Helm 3 (required by `make test` to render the admission webhook chart)
 - `k3d` (for local cluster testing)
 - `pre-commit` (for commit hooks)
 
@@ -137,6 +138,69 @@ belongs in and what shape it takes.
 make docs-serve     # live preview at http://127.0.0.1:8000
 make docs-verify    # the same gate CI runs
 ```
+
+## Operational signals
+
+Every metric, log event kind, dashboard panel and alert must answer a question an
+operator maintainer actually asks. The questions, their stable identifiers and the
+evidence that already answers them live in the
+[operational questions reference](../reference/operational-questions.md). Use it before
+adding a signal: it may show that the signal already exists, or that the question is
+still an explicit gap.
+
+### What a change must contain
+
+For each new or substantially changed metric, log event kind, panel or alert, the pull
+request states:
+
+1. **Kind and name** — the metric name and labels, the `event` value, the panel title, or
+   the alert name.
+2. **At least one question identifier** from the reference, for example `REC-2` or
+   `API-3`. Reusing a question is allowed.
+3. **How the signal helps answer it** — the query, the reading, and the limit. A loose
+   thematic match ("it is about reconciliation") is not enough.
+
+If the question does not exist yet, add it to the reference first, including its coverage
+row and per-controller answers, then add the signal. A signal that cannot name a question
+does not meet the acceptance criterion, however useful it looks.
+
+The reviewer checks the three points and does not accept a signal without them. This is a
+review procedure, not automatic enforcement: nothing in the build inspects a pull request
+for question identifiers. The mechanical part is enforced separately — a unit test
+compares the controller inventory and the exposed metric names in the reference with the
+code, and CI runs it.
+
+### Maintaining the inventory
+
+The reference is only useful while it matches the running operator. When a controller is
+added, removed or renamed, when a condition reason or status field changes, or when a
+signal is added or retired:
+
+1. Compare the registrations with the catalogue. From the repository root:
+
+   ```bash
+   rg -n 'SetupWithManager|NewControllerManagedBy' cmd internal/controller
+   ```
+
+   A match is a candidate, not proof: follow the call path in the operator entry point.
+   File names and CRD types are not evidence that a controller runs.
+
+   Then run the drift guard, which fails when the reference is missing a controller, a
+   question, a matching status or a metric name:
+
+   ```bash
+   go test ./internal/controller/ -run 'TestOperationalMap|TestConditionObserverCoversEveryRegisteredController' -count=1
+   ```
+
+2. Update the controller table, the coverage matrix and the affected per-controller
+   answers in the same pull request. A new controller is not finished until it has all
+   seven questions, each as an answer, a partial answer or an explicit gap.
+
+3. If a signal disappears, remove it from the signal tables and revisit every answer that
+   relied on it. A gap is a valid outcome; a stale claim of coverage is not.
+
+4. Keep the page self-contained. It must explain its reasoning in place rather than
+   pointing at planning documents, and it must not promise telemetry that is not shipped.
 
 ## Code of Conduct
 

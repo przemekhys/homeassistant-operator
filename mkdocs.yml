@@ -116,15 +116,19 @@ nav:
     - Model your house structure: how-to/model-house-structure.md
     - Install HACS-compatible extensions: how-to/install-community-repositories.md
     - Configure backups: how-to/configure-backups.md
+    - Migrate an existing instance (experimental): how-to/migrate-existing-instance.md
     - Expose with TLS: how-to/expose-with-tls.md
     - Enforce Pod Security Standards: how-to/enforce-pod-security.md
     - Verify signed releases: how-to/verify-signed-releases.md
+    - Monitor the operator: how-to/monitor-operator.md
     - Troubleshoot a problem: how-to/troubleshoot.md
   - Reference:
     - Overview: reference/index.md
     - CRD API reference: reference/api.md
     - Status conditions: reference/conditions.md
     - Events: reference/events.md
+    - Metrics: reference/metrics.md
+    - Operational questions: reference/operational-questions.md
     - Helm chart values: reference/helm-values.md
     - Compatibility: reference/compatibility.md
     - FAQ: reference/faq.md
@@ -146,6 +150,7 @@ nav:
     - Branching & releases: development/branching.md
     - Architecture: development/architecture.md
     - Testing: development/testing.md
+    - Controller logging: development/logging.md
     - Writing documentation: development/documentation-style.md
 
 extra:

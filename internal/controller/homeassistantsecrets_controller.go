@@ -71,7 +71,14 @@ type HomeAssistantSecretsReconciler struct {
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantSecrets, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantSecretsReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx, log := reconcileLogger(ctx, "HomeAssistantSecrets", "HomeAssistantSecrets", req)
 
 	// Fetch the HomeAssistantSecrets instance
 	haSecrets := &hav1.HomeAssistantSecrets{}
@@ -89,10 +96,11 @@ func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl
 		Name:      haSecrets.Spec.HomeAssistantRef.Name,
 		Namespace: haSecrets.Namespace,
 	}
+	ctx, log = withHomeAssistant(ctx, haRef.Name)
 	ha := &hav1.HomeAssistant{}
 	if err := r.Get(ctx, haRef, ha); err != nil {
 		if errors.IsNotFound(err) {
-			log.Error(err, "Referenced HomeAssistant not found", "name", haRef.Name)
+			log.Error(err, "Referenced HomeAssistant not found", "homeAssistantName", haRef.Name)
 			haSecrets.Status.ObservedGeneration = haSecrets.Generation
 			haSecrets.Status.LastError = fmt.Sprintf("HomeAssistant %s not found", haRef.Name)
 			meta.SetStatusCondition(&haSecrets.Status.Conditions, metav1.Condition{
@@ -102,6 +110,8 @@ func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl
 				Message:            fmt.Sprintf("HomeAssistant %s not found", haRef.Name),
 				ObservedGeneration: haSecrets.Generation,
 			})
+			setReconcilingTransition(&haSecrets.Status.Conditions, true,
+				fmt.Sprintf("HomeAssistant %s not found", haRef.Name), haSecrets.Generation)
 			if err := r.Status().Update(ctx, haSecrets); err != nil {
 				log.Error(err, "Failed to update status")
 			}
@@ -124,6 +134,8 @@ func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl
 			Message:            fmt.Sprintf("Failed to collect secrets: %v", err),
 			ObservedGeneration: haSecrets.Generation,
 		})
+		setReconcilingTransition(&haSecrets.Status.Conditions, false,
+			fmt.Sprintf("Failed to collect secrets: %v", err), haSecrets.Generation)
 		if statusErr := r.Status().Update(ctx, haSecrets); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -148,6 +160,8 @@ func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl
 			Message:            fmt.Sprintf("Failed to create/update generated secret: %v", err),
 			ObservedGeneration: haSecrets.Generation,
 		})
+		setReconcilingTransition(&haSecrets.Status.Conditions, false,
+			fmt.Sprintf("Failed to create/update generated secret: %v", err), haSecrets.Generation)
 		if statusErr := r.Status().Update(ctx, haSecrets); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -175,6 +189,8 @@ func (r *HomeAssistantSecretsReconciler) Reconcile(ctx context.Context, req ctrl
 		Message:            "Secrets successfully generated",
 		ObservedGeneration: haSecrets.Generation,
 	})
+	setReconcilingTransition(&haSecrets.Status.Conditions, false,
+		"Secrets successfully generated", haSecrets.Generation)
 
 	if err := r.Status().Update(ctx, haSecrets); err != nil {
 		log.Error(err, "Failed to update HomeAssistantSecrets status")
@@ -304,7 +320,7 @@ func (r *HomeAssistantSecretsReconciler) reconcileGeneratedSecret(
 	if err != nil {
 		if errors.IsNotFound(err) {
 			// Create new secret
-			log.Info("Creating new generated secret", "name", secretName)
+			log.Info("Creating new generated secret", "secretName", secretName)
 			if err := r.Create(ctx, secret); err != nil {
 				return err
 			}
@@ -317,7 +333,7 @@ func (r *HomeAssistantSecretsReconciler) reconcileGeneratedSecret(
 	if existingSecret.Annotations[secretsHashAnnotationKey] != hash {
 		oldHash := existingSecret.Annotations[secretsHashAnnotationKey]
 		log.Info("Updating generated secret (hash changed)",
-			"name", secretName,
+			"secretName", secretName,
 			"oldHash", oldHash,
 			"newHash", hash)
 		existingSecret.Data = secret.Data
@@ -415,7 +431,7 @@ func (r *HomeAssistantSecretsReconciler) updateStatefulSetAnnotation(
 	sts := &appsv1.StatefulSet{}
 	if err := r.Get(ctx, stsName, sts); err != nil {
 		if errors.IsNotFound(err) {
-			log.Info("StatefulSet not found, skipping annotation update", "name", stsName.Name)
+			log.Info("StatefulSet not found, skipping annotation update", "statefulSetName", stsName.Name)
 			return nil
 		}
 		return err

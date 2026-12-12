@@ -167,6 +167,8 @@ type HomeAssistantConfigurationSpec struct {
 type HomeAssistantConfigurationStatus struct {
 	// Conditions represent the latest available observations of the HomeAssistantConfiguration state
 	// +optional
+	// +listType=map
+	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
 	// ConfigHash is the SHA256 hash of the current configuration

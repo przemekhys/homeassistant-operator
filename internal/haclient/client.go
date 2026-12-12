@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -34,11 +35,11 @@ func NewClient(baseURL string) *Client {
 		baseURL: strings.TrimSuffix(baseURL, "/"),
 		httpClient: &http.Client{
 			Timeout: defaultTimeout,
-			Transport: &http.Transport{
+			Transport: instrumentTransport(&http.Transport{
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 20 * time.Second,
 				ExpectContinueTimeout: 1 * time.Second,
-			},
+			}),
 		},
 	}
 }
@@ -47,6 +48,27 @@ func NewClient(baseURL string) *Client {
 func (c *Client) WithTimeout(timeout time.Duration) *Client {
 	c.httpClient.Timeout = timeout
 	return c
+}
+
+// Preflight proves that the client's TCP endpoint is reachable without sending
+// an HTTP request. It is safe to retry: a failed dial cannot have delivered a
+// request. A successful dial only proves reachability; callers must still use
+// the authenticated request for the actual operation.
+func (c *Client) Preflight(ctx context.Context) error {
+	if c == nil {
+		return &Error{Type: ErrorTypeNotReady, Message: "migration onboarding unavailable"}
+	}
+	u, err := url.Parse(c.baseURL)
+	if err != nil || u.Host == "" {
+		return &Error{Type: ErrorTypeNotReady, Message: "migration onboarding unavailable"}
+	}
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", u.Host)
+	if err != nil {
+		return &Error{Type: ErrorTypeNotReady, Message: "migration onboarding unavailable", Err: err}
+	}
+	_ = conn.Close()
+	return nil
 }
 
 // CheckHealth checks if Home Assistant is responding
@@ -478,7 +500,10 @@ func (c *Client) LoginWithCredentials(
 
 // wsAuthConnect opens a WebSocket connection to HA and performs the auth handshake.
 // The caller is responsible for closing the returned connection.
-func (c *Client) wsAuthConnect(ctx context.Context, token string) (*websocket.Conn, error) {
+func (c *Client) wsAuthConnect(ctx context.Context, token string) (conn *websocket.Conn, err error) {
+	start := time.Now()
+	defer func() { observeWebSocketOperation(ctx, operationAuth, start, err) }()
+
 	wsURL := strings.Replace(c.baseURL, "http://", "ws://", 1)
 	wsURL = strings.Replace(wsURL, "https://", "wss://", 1)
 	wsURL += "/api/websocket"
@@ -683,48 +708,6 @@ func (c *Client) CurrentUser(ctx context.Context, token string) (*AuthUser, erro
 		return nil, &Error{Type: ErrorTypeInvalidResponse, Message: "invalid authenticated user"}
 	}
 	return &user, nil
-}
-
-// GetBackupConfig retrieves the current backup configuration from HA via WebSocket.
-func (c *Client) GetBackupConfig(
-	ctx context.Context, token string,
-) (*BackupConfig, error) {
-	result, err := c.SendWebSocketCommand(
-		ctx, token, "backup/config/info", nil,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	var config BackupConfig
-	if err := json.Unmarshal(result, &config); err != nil {
-		return nil, &Error{
-			Type:    ErrorTypeInvalidResponse,
-			Message: "failed to parse backup config",
-			Err:     err,
-		}
-	}
-	return &config, nil
-}
-
-// ConfigureBackup updates the backup configuration in HA via WebSocket.
-func (c *Client) ConfigureBackup(
-	ctx context.Context, token string, req *BackupConfigRequest,
-) error {
-	data := make(map[string]interface{})
-	if req.Schedule != nil {
-		data["schedule"] = req.Schedule
-	}
-	if req.Retention != nil {
-		data["retention"] = req.Retention
-	}
-	if req.CreateBackup != nil {
-		data["create_backup"] = req.CreateBackup
-	}
-	_, err := c.SendWebSocketCommand(
-		ctx, token, "backup/config/update", data,
-	)
-	return err
 }
 
 // SetCoreConfig completes the core_config onboarding step. Home Assistant does

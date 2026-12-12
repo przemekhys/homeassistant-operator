@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -59,7 +58,14 @@ type HomeAssistantLabelReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
 
 func (r *HomeAssistantLabelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantLabel, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantLabelReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx, _ = reconcileLogger(ctx, "HomeAssistantLabel", "HomeAssistantLabel", req)
 
 	label := &hav1.HomeAssistantLabel{}
 	if err := r.Get(ctx, req.NamespacedName, label); err != nil {
@@ -68,6 +74,18 @@ func (r *HomeAssistantLabelReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		return ctrl.Result{}, err
 	}
+	if handled, err := removeBlockedMigrationFinalizer(ctx, r.Client, label, labelFinalizerName); handled || err != nil {
+		return ctrl.Result{}, err
+	}
+	if migrationWritesBlocked(label) {
+		return observeMigrationRegistry(ctx, r.Client, label, "label", label.Spec.HomeAssistantRef.Name, r.haClientFor)
+	}
+
+	haRef := types.NamespacedName{
+		Name:      label.Spec.HomeAssistantRef.Name,
+		Namespace: label.Namespace,
+	}
+	ctx, log := withHomeAssistant(ctx, haRef.Name)
 
 	// --- DELETION ---
 	if !label.DeletionTimestamp.IsZero() {
@@ -91,13 +109,9 @@ func (r *HomeAssistantLabelReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	// --- FETCH HomeAssistant CR ---
-	haRef := types.NamespacedName{
-		Name:      label.Spec.HomeAssistantRef.Name,
-		Namespace: label.Namespace,
-	}
 	ha, err := getHomeAssistant(ctx, r.Client, haRef)
 	if err != nil {
-		log.Info("HomeAssistant not found, requeueing", "name", haRef.Name)
+		log.Info("HomeAssistant not found, requeueing", "homeAssistantName", haRef.Name)
 		return r.setCondition(ctx, label, metav1.ConditionFalse, reasonLabelHANotReady,
 			fmt.Sprintf("HomeAssistant %s not found", haRef.Name), 30*time.Second)
 	}
@@ -126,7 +140,7 @@ func (r *HomeAssistantLabelReconciler) Reconcile(ctx context.Context, req ctrl.R
 		existingLabel = findLabelByID(existingLabels, label.Status.LabelID)
 		if existingLabel == nil {
 			// Label was deleted externally — clear stale ID and re-create
-			log.Info("Label was deleted externally, re-creating", "name", label.Spec.Name)
+			log.Info("Label was deleted externally, re-creating", "labelName", label.Spec.Name)
 			label.Status.LabelID = ""
 		} else {
 			if r.needsLabelUpdate(label, existingLabel) {
@@ -135,7 +149,7 @@ func (r *HomeAssistantLabelReconciler) Reconcile(ctx context.Context, req ctrl.R
 					return r.setCondition(ctx, label, metav1.ConditionFalse, reasonLabelFailed,
 						fmt.Sprintf("Failed to update label: %v", err), 30*time.Second)
 				}
-				log.Info("Label updated in HA", "name", label.Spec.Name)
+				log.Info("Label updated in HA", "labelName", label.Spec.Name)
 			}
 			return r.setCondition(ctx, label, metav1.ConditionTrue, reasonLabelReady,
 				"Label configured in Home Assistant", 0)
@@ -148,7 +162,7 @@ func (r *HomeAssistantLabelReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 	if existingLabel != nil {
 		label.Status.LabelID = existingLabel.LabelID
-		log.Info("Adopted existing label", "name", label.Spec.Name, "labelID", label.Status.LabelID)
+		log.Info("Adopted existing label", "labelName", label.Spec.Name, "labelID", label.Status.LabelID)
 		if r.needsLabelUpdate(label, existingLabel) {
 			if err := r.updateLabel(ctx, haClient, token, label); err != nil {
 				log.Error(err, "Failed to update adopted label")
@@ -169,7 +183,7 @@ func (r *HomeAssistantLabelReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	label.Status.LabelID = labelID
-	log.Info("Label created in HA", "name", label.Spec.Name, "labelID", labelID)
+	log.Info("Label created in HA", "labelName", label.Spec.Name, "labelID", labelID)
 
 	return r.setCondition(ctx, label, metav1.ConditionTrue, reasonLabelReady,
 		"Label configured in Home Assistant", 0)
@@ -212,7 +226,7 @@ func (r *HomeAssistantLabelReconciler) haClientFor(ha *hav1.HomeAssistant) *hacl
 	return newHAClientForHA(ha, r.NewHAClient)
 }
 
-// setCondition updates the Ready condition and status
+// setCondition updates the Ready/Reconciling conditions and status.
 func (r *HomeAssistantLabelReconciler) setCondition(
 	ctx context.Context,
 	label *hav1.HomeAssistantLabel,
@@ -220,21 +234,22 @@ func (r *HomeAssistantLabelReconciler) setCondition(
 	reason, message string,
 	requeueAfter time.Duration,
 ) (ctrl.Result, error) {
-	meta.SetStatusCondition(&label.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeReady,
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: label.Generation,
-	})
-	label.Status.ObservedGeneration = label.Generation
+	evaluatedGeneration := label.Generation
+	label.Status.ObservedGeneration = evaluatedGeneration
 	if status == metav1.ConditionFalse {
 		label.Status.LastError = message
 	} else {
 		label.Status.LastError = ""
 	}
+	setReadyTransition(&label.Status.Conditions, status, reason, message, evaluatedGeneration)
+	reconciling := status != metav1.ConditionTrue && isWaitingReason(reason)
+	setReconcilingTransition(&label.Status.Conditions, reconciling, message, evaluatedGeneration)
+	desired := label.Status.DeepCopy()
 
-	if err := r.Status().Update(ctx, label); err != nil {
+	if err := updateStatusWithConflictRetry(ctx, r.Client, label, evaluatedGeneration, func() bool {
+		label.Status = *desired
+		return true
+	}); err != nil {
 		return ctrl.Result{}, err
 	}
 	if requeueAfter > 0 {

@@ -147,6 +147,8 @@ type HomeAssistantAutomationSpec struct {
 type HomeAssistantAutomationStatus struct {
 	// Conditions represent the latest available observations of the HomeAssistantAutomation state
 	// +optional
+	// +listType=map
+	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
 	// AutomationHash is the SHA256 hash of the current automation configuration

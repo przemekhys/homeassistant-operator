@@ -1,0 +1,17 @@
+schemaVersion: migration-input/v1
+sourceWorkload:
+  kind: Deployment
+  name: existing-home-assistant
+archiveStorage:
+  pvcName: home-assistant-migration-archive
+  descriptorName: home-assistant-migration-archive
+targetVerificationSecret:
+  name: ha-target-verification-token
+  key: token
+verification:
+  - kind: EntityRegistryIdentity
+    id: todo.migration_probe
+  - kind: IntegrationEntryIdentity
+    id: "<entry-id-from-source>"
+  - kind: TodoItems
+    id: todo.migration_probe

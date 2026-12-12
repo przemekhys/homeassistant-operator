@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -76,7 +77,14 @@ func (r *HomeAssistantScriptReconciler) haClientFor(ha *hav1.HomeAssistant) *hac
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantScript, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantScriptReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx, log := reconcileLogger(ctx, "HomeAssistantScript", "HomeAssistantScript", req)
 
 	// Fetch the HomeAssistantScript instance
 	script := &hav1.HomeAssistantScript{}
@@ -88,6 +96,26 @@ func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.
 		log.Error(err, "Failed to get HomeAssistantScript")
 		return ctrl.Result{}, err
 	}
+	haRef := types.NamespacedName{
+		Name:      script.Spec.HomeAssistantRef.Name,
+		Namespace: script.Namespace,
+	}
+	ctx, log = withHomeAssistant(ctx, haRef.Name)
+	if handled, err := removeBlockedMigrationFinalizer(ctx, r.Client, script, scriptFinalizerName); handled ||
+		err != nil {
+		return ctrl.Result{}, err
+	}
+	if migrationWritesBlocked(script) {
+		return observeImportedDefinition(
+			ctx,
+			r.Client,
+			script,
+			"script",
+			script.Spec.HomeAssistantRef.Name,
+			script.Spec.ID,
+			r.haClientFor,
+		)
+	}
 
 	// Handle finalizer for proper cleanup
 	if !script.DeletionTimestamp.IsZero() {
@@ -96,10 +124,6 @@ func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.
 			log.Info("Handling deletion - deleting script via HA REST API")
 
 			// Delete script via HA REST API (best effort — proceed even if HA is unavailable)
-			haRef := types.NamespacedName{
-				Name:      script.Spec.HomeAssistantRef.Name,
-				Namespace: script.Namespace,
-			}
 			if ha, haErr := r.validateHomeAssistantRef(ctx, haRef, script); haErr == nil {
 				if token, tokenErr := getAPIToken(ctx, r.Client, ha); tokenErr == nil {
 					haClient := r.haClientFor(ha)
@@ -108,7 +132,11 @@ func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.
 						id = script.Name
 					}
 					if delErr := haClient.DeleteScript(ctx, token, id); delErr != nil {
-						log.Info("Failed to delete script via HA API (proceeding with finalizer removal)", "error", delErr)
+						log.Info(
+							"Failed to delete script via HA API (proceeding with finalizer removal)",
+							"error",
+							delErr,
+						)
 					}
 				} else {
 					log.Info("API token not available during deletion, proceeding with finalizer removal")
@@ -139,10 +167,6 @@ func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	// Validate HomeAssistant reference exists
-	haRef := types.NamespacedName{
-		Name:      script.Spec.HomeAssistantRef.Name,
-		Namespace: script.Namespace,
-	}
 	ha, err := r.validateHomeAssistantRef(ctx, haRef, script)
 	if err != nil {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
@@ -173,6 +197,8 @@ func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.
 			Reason:             reasonTokenNotAvailable,
 			Message:            errMsgTokenNotAvailable,
 		})
+		setReconcilingTransition(&script.Status.Conditions, true,
+			errMsgTokenNotAvailable, script.Generation)
 		if statusErr := r.Status().Update(ctx, script); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -197,6 +223,8 @@ func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.
 			Message:            fmt.Sprintf("Failed to POST script via HA API: %v", err),
 			ObservedGeneration: script.Generation,
 		})
+		setReconcilingTransition(&script.Status.Conditions, false,
+			fmt.Sprintf("Failed to POST script via HA API: %v", err), script.Generation)
 		if statusErr := r.Status().Update(ctx, script); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -231,6 +259,8 @@ func (r *HomeAssistantScriptReconciler) Reconcile(ctx context.Context, req ctrl.
 		Message:            "Script successfully generated and loaded",
 		ObservedGeneration: script.Generation,
 	})
+	setReconcilingTransition(&script.Status.Conditions, false,
+		"Script successfully generated and loaded", script.Generation)
 
 	if err := r.Status().Update(ctx, script); err != nil {
 		log.Error(err, "Failed to update HomeAssistantScript status")
@@ -280,7 +310,9 @@ func (r *HomeAssistantScriptReconciler) scriptToYaml(
 		fields := make(map[string]interface{})
 		for fieldName, fieldSpec := range script.Spec.Fields {
 			var fieldData map[string]interface{}
-			if err := json.Unmarshal(fieldSpec.Raw, &fieldData); err != nil {
+			decoder := json.NewDecoder(bytes.NewReader(fieldSpec.Raw))
+			decoder.UseNumber()
+			if err := decoder.Decode(&fieldData); err != nil {
 				return nil, fmt.Errorf("failed to unmarshal field %s: %w", fieldName, err)
 			}
 			fields[fieldName] = fieldData
@@ -292,7 +324,9 @@ func (r *HomeAssistantScriptReconciler) scriptToYaml(
 	var sequence []interface{}
 	for i, action := range script.Spec.Sequence {
 		var actionData map[string]interface{}
-		if err := json.Unmarshal(action.Raw, &actionData); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(action.Raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&actionData); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal action %d: %w", i, err)
 		}
 		sequence = append(sequence, actionData)
@@ -433,7 +467,7 @@ func (r *HomeAssistantScriptReconciler) validateHomeAssistantRef(
 	if err != nil {
 		if errors.IsNotFound(err) {
 			log.Error(err, "Referenced HomeAssistant not found",
-				"name", haRef.Name)
+				"homeAssistantName", haRef.Name)
 			meta.SetStatusCondition(&script.Status.Conditions,
 				metav1.Condition{
 					Type:   conditionTypeReady,

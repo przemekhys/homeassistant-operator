@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -160,6 +161,13 @@ var _ = Describe("HomeAssistantCommunityRepository Controller", func() {
 	}
 
 	BeforeEach(func() {
+		originalAPIBase := communityrepo.GitHubAPIBaseURL
+		releaseServer := httptest.NewServer(http.NotFoundHandler())
+		communityrepo.GitHubAPIBaseURL = releaseServer.URL
+		DeferCleanup(func() {
+			communityrepo.GitHubAPIBaseURL = originalAPIBase
+			releaseServer.Close()
+		})
 		origCodeload = communityrepo.CodeloadBaseURL
 		origSettleDelay = activationSettleDelay
 		// envtest specs call Reconcile back-to-back with no real wall-clock delay,
@@ -423,6 +431,343 @@ var _ = Describe("HomeAssistantCommunityRepository Controller", func() {
 			"/api/services/homeassistant/reload_custom_templates"),
 		Entry("plugin", hav1.CategoryPlugin, "example-card", ""),
 	)
+
+	It("passes the pinned release selection to the installer", func() {
+		const repository = "acme/example-card"
+		const ref = "v2.3.4"
+		const assetName = "example-card-bundle.js"
+		const expectedTarget = "example-card-bundle"
+		const bundle = "console.info('compiled release bundle');"
+		archive := buildFixtureTarball("example-card-v2.3.4", map[string]string{
+			"hacs.json":         `{"name":"Example Card"}`,
+			"release.config.js": "module.exports = {};",
+			"rollup.config.js":  "export default {};",
+		})
+		var releaseRequests atomic.Int32
+		codeloadServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/" + repository + "/tar.gz/" + ref:
+				_, _ = w.Write(archive)
+			case "/repos/" + repository + "/releases/tags/" + ref:
+				releaseRequests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"tag_name":%q,"assets":[
+                        {"id":42,"name":%q,"size":%d,"state":"uploaded"}]}`, ref, assetName, len(bundle))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		communityrepo.CodeloadBaseURL = codeloadServer.URL
+
+		originalAPIBase := communityrepo.GitHubAPIBaseURL
+		communityrepo.GitHubAPIBaseURL = codeloadServer.URL
+		DeferCleanup(func() { communityrepo.GitHubAPIBaseURL = originalAPIBase })
+
+		createHA("ha-release")
+		createRepo("cr-release", "ha-release", hav1.CategoryPlugin, repository)
+		repo := getRepo("cr-release")
+		repo.Spec.Ref = ref
+		Expect(k8sClient.Update(ctx, repo)).To(Succeed())
+
+		_, err := reconcileRepo("cr-release") // finalizer
+		Expect(err).NotTo(HaveOccurred())
+		_, err = reconcileRepo("cr-release") // -> Validating
+		Expect(err).NotTo(HaveOccurred())
+		_, err = reconcileRepo("cr-release") // resolve the release-only plugin
+		Expect(err).NotTo(HaveOccurred())
+		repo = getRepo("cr-release")
+		Expect(repo.Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseInstalling), repo.Status.LastError)
+		Expect(repo.Status.ResolvedTarget).To(Equal(expectedTarget))
+		Expect(releaseRequests.Load()).To(BeNumerically(">", 0), "the configured release tag must be requested")
+
+		cm := &corev1.ConfigMap{}
+		cmKey := types.NamespacedName{Name: "ha-release-community-repositories", Namespace: namespace}
+		Expect(k8sClient.Get(ctx, cmKey, cm)).To(Succeed())
+		entries := decodeConfigMapEntries(ctx, cm)
+		Expect(entries).To(HaveLen(1))
+		entry := entries[entryKey(string(hav1.CategoryPlugin), expectedTarget)]
+		Expect(entry.Repository).To(Equal(repository))
+		Expect(entry.Ref).To(Equal(ref))
+		Expect(entry.SourcePath).To(Equal(assetName))
+		Expect(entry.SourceType).To(Equal("release"))
+		Expect(entry.ReleaseAssetID).To(Equal(int64(42)))
+		Expect(entry.ReleaseAssetSize).To(Equal(int64(len(bundle))))
+
+		// Reconciliation while activation waits must preserve the resolved install configuration.
+		previousContent := cm.Data[communityRepositoriesConfigMapKey]
+		_, err = reconcileRepo("cr-release")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, cmKey, cm)).To(Succeed())
+		Expect(cm.Data[communityRepositoriesConfigMapKey]).To(Equal(previousContent))
+	})
+
+	DescribeTable("applies source changes at the same ref",
+		func(initialSource, nextSource hav1.CommunityRepositorySource, installing bool) {
+			archive := buildFixtureTarball("example-card-v1", map[string]string{"example-card.js": "archive bundle"})
+			var releaseCalls atomic.Int32
+			codeloadServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/acme/example-card/tar.gz/v1.0.0":
+					_, _ = w.Write(archive)
+				case "/repos/acme/example-card/releases/tags/v1.0.0":
+					releaseCalls.Add(1)
+					_, _ = w.Write([]byte(`{"tag_name":"v1.0.0","assets":[
+                        {"id":42,"name":"example-card.js","size":10,"state":"uploaded"}]}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			communityrepo.CodeloadBaseURL = codeloadServer.URL
+			originalAPIBase := communityrepo.GitHubAPIBaseURL
+			communityrepo.GitHubAPIBaseURL = codeloadServer.URL
+			DeferCleanup(func() { communityrepo.GitHubAPIBaseURL = originalAPIBase })
+			haServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_ = conn.WriteJSON(map[string]interface{}{"type": "auth_required"})
+				var msg map[string]interface{}
+				_ = conn.ReadJSON(&msg)
+				_ = conn.WriteJSON(map[string]interface{}{"type": "auth_ok"})
+				_ = conn.ReadJSON(&msg)
+				_ = conn.WriteJSON(map[string]interface{}{
+					"id": msg["id"], "type": "result", "success": true, "result": []map[string]interface{}{},
+				})
+			}))
+			reconciler.NewHAClient = func(_ string) *haclient.Client { return haclient.NewClient(haServer.URL) }
+			createHA("ha-source")
+			createAPIToken("ha-source")
+			createRepo("cr-source", "ha-source", hav1.CategoryPlugin, "acme/example-card")
+			repo := getRepo("cr-source")
+			Expect(repo.Spec.Source).To(Equal(hav1.CommunityRepositorySourceAuto))
+			repo.Spec.Source = initialSource
+			Expect(k8sClient.Update(ctx, repo)).To(Succeed())
+			for range 3 {
+				_, err := reconcileRepo("cr-source")
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(getRepo("cr-source").Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseInstalling))
+			if !installing {
+				_, err := reconcileRepo("cr-source")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(getRepo("cr-source").Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseInstalled))
+			}
+			callsBeforeSwitch := releaseCalls.Load()
+			if initialSource == hav1.CommunityRepositorySourceArchive {
+				Expect(callsBeforeSwitch).To(BeZero())
+			}
+			repo = getRepo("cr-source")
+			repo.Spec.Source = nextSource
+			Expect(k8sClient.Update(ctx, repo)).To(Succeed())
+			for range 3 {
+				_, err := reconcileRepo("cr-source")
+				Expect(err).NotTo(HaveOccurred())
+			}
+			repo = getRepo("cr-source")
+			Expect(repo.Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseInstalled), repo.Status.LastError)
+			Expect(repo.Status.InstalledVersion).To(Equal("v1.0.0"))
+			Expect(repo.Status.ObservedGeneration).To(Equal(repo.Generation))
+			cm := &corev1.ConfigMap{}
+			key := types.NamespacedName{Name: "ha-source-community-repositories", Namespace: namespace}
+			Expect(k8sClient.Get(ctx, key, cm)).To(Succeed())
+			entry := decodeConfigMapEntries(ctx, cm)[entryKey("plugin", "example-card")]
+			if nextSource == hav1.CommunityRepositorySourceArchive {
+				Expect(entry.SourceType).To(BeEmpty())
+				Expect(entry.ReleaseAssetID).To(BeZero())
+				Expect(releaseCalls.Load()).To(Equal(callsBeforeSwitch))
+			} else {
+				Expect(entry.SourceType).To(Equal("release"))
+				Expect(entry.ReleaseAssetID).To(Equal(int64(42)))
+			}
+			previousContent := cm.Data[communityRepositoriesConfigMapKey]
+			_, err := reconcileRepo("cr-source")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, key, cm)).To(Succeed())
+			Expect(cm.Data[communityRepositoriesConfigMapKey]).To(Equal(previousContent))
+		},
+		Entry("auto to archive while installing", hav1.CommunityRepositorySourceAuto,
+			hav1.CommunityRepositorySourceArchive, true),
+		Entry("archive to release after installation", hav1.CommunityRepositorySourceArchive,
+			hav1.CommunityRepositorySourceRelease, false),
+	)
+
+	DescribeTable("retries transient release lookup failures without replacing the installed configuration", func(status int, retryAfter string, delay time.Duration) {
+		archive := buildFixtureTarball("example-card-v2", map[string]string{"example-card.js": "archive"})
+		var releaseRequests atomic.Int32
+		var uploaded atomic.Bool
+		codeloadServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/acme/example-card/tar.gz/v1.0.0":
+				_, _ = w.Write(archive)
+			case "/repos/acme/example-card/releases/tags/v1.0.0":
+				releaseRequests.Add(1)
+				if retryAfter != "" {
+					w.Header().Set("Retry-After", retryAfter)
+				}
+				if status == http.StatusOK {
+					if uploaded.Load() {
+						_, _ = w.Write([]byte(`{"tag_name":"v1.0.0","assets":[
+                    {"id":42,"name":"example-card.js","size":10,"state":"uploaded"}]}`))
+					} else {
+						_, _ = w.Write([]byte(`{"tag_name":"v1.0.0","assets":[
+                    {"id":42,"name":"example-card.js","size":0,"state":"new"}]}`))
+					}
+				} else {
+					http.Error(w, "temporary failure", status)
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		communityrepo.CodeloadBaseURL = codeloadServer.URL
+		originalAPIBase := communityrepo.GitHubAPIBaseURL
+		communityrepo.GitHubAPIBaseURL = codeloadServer.URL
+		DeferCleanup(func() { communityrepo.GitHubAPIBaseURL = originalAPIBase })
+		createHA("ha-release-retry")
+		createRepo("cr-release-retry", "ha-release-retry", hav1.CategoryPlugin, "acme/example-card")
+		oldContent := `{"repositories":[{"category":"plugin","repository":"acme/example-card","ref":"v0",
+   "resolvedTarget":"example-card","sourcePath":"example-card.js"}]}`
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "ha-release-retry-community-repositories", Namespace: namespace},
+			Data:       map[string]string{communityRepositoriesConfigMapKey: oldContent},
+		}
+		Expect(k8sClient.Create(ctx, cm)).To(Succeed())
+		_, err := reconcileRepo("cr-release-retry")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = reconcileRepo("cr-release-retry")
+		Expect(err).NotTo(HaveOccurred())
+		result, err := reconcileRepo("cr-release-retry")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(delay))
+		repo := getRepo("cr-release-retry")
+		Expect(repo.Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseFailed))
+		Expect(repo.Status.Conditions).To(ContainElement(
+			WithTransform(func(c metav1.Condition) string { return c.Reason }, Equal(reasonRepoUnreachable)),
+		))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm)).To(Succeed())
+		Expect(cm.Data[communityRepositoriesConfigMapKey]).To(Equal(oldContent))
+		Expect(repo.Status.NextRetryTime).NotTo(BeNil())
+		Expect(releaseRequests.Load()).To(Equal(int32(1)))
+		result, err = reconcileRepo("cr-release-retry")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+		Expect(result.RequeueAfter).To(BeNumerically("<=", delay+time.Second))
+		Expect(releaseRequests.Load()).To(Equal(int32(1)))
+		Expect(getRepo("cr-release-retry").Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseFailed))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), cm)).To(Succeed())
+		Expect(cm.Data[communityRepositoriesConfigMapKey]).To(Equal(oldContent))
+		repo = getRepo("cr-release-retry")
+		uploaded.Store(true)
+		expired := metav1.NewTime(time.Now().Add(-time.Second))
+		repo.Status.NextRetryTime = &expired
+		Expect(k8sClient.Status().Update(ctx, repo)).To(Succeed())
+		for range 2 {
+			_, err = reconcileRepo("cr-release-retry")
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(releaseRequests.Load()).To(Equal(int32(2)))
+		repo = getRepo("cr-release-retry")
+		if status == http.StatusOK {
+			Expect(repo.Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseInstalling))
+			Expect(repo.Status.NextRetryTime).To(BeNil())
+			return
+		}
+		Expect(repo.Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseFailed))
+		Expect(repo.Status.NextRetryTime.After(time.Now())).To(BeTrue())
+
+		repo.Spec.Source = hav1.CommunityRepositorySourceArchive
+		Expect(k8sClient.Update(ctx, repo)).To(Succeed())
+		for range 2 {
+			_, err = reconcileRepo("cr-release-retry")
+			Expect(err).NotTo(HaveOccurred())
+		}
+		repo = getRepo("cr-release-retry")
+		Expect(repo.Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseInstalling))
+		Expect(repo.Status.NextRetryTime).To(BeNil())
+		Expect(releaseRequests.Load()).To(Equal(int32(2)))
+	},
+		Entry("rate limit with a server deadline", http.StatusTooManyRequests, "120", 120*time.Second),
+		Entry("outage without a retry header", http.StatusServiceUnavailable, "", 30*time.Second),
+		Entry("asset upload in progress", http.StatusOK, "", 30*time.Second),
+	)
+
+	It("preserves the retry deadline while HomeAssistant is unavailable", func() {
+		var requests atomic.Int32
+		codeloadServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			http.Error(w, "unexpected fetch", http.StatusServiceUnavailable)
+		}))
+		communityrepo.CodeloadBaseURL = codeloadServer.URL
+		createRepo("cr-retry-pending", "ha-retry-pending", hav1.CategoryPlugin, "acme/example-card")
+		_, err := reconcileRepo("cr-retry-pending")
+		Expect(err).NotTo(HaveOccurred())
+		repo := getRepo("cr-retry-pending")
+		deadline := metav1.NewTime(time.Now().Add(2 * time.Minute).Truncate(time.Second))
+		repo.Status.NextRetryTime = &deadline
+		_, err = reconciler.setPhase(ctx, repo, hav1.CommunityRepositoryPhaseFailed,
+			reasonRepoUnreachable, "rate limited", 2*time.Minute)
+		Expect(err).NotTo(HaveOccurred())
+		previousStatus := getRepo("cr-retry-pending").Status
+
+		for range 2 {
+			result, err := reconcileRepo("cr-retry-pending")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+			Expect(getRepo("cr-retry-pending").Status).To(Equal(previousStatus))
+		}
+		createHA("ha-retry-pending")
+		_, err = reconcileRepo("cr-retry-pending")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(getRepo("cr-retry-pending").Status).To(Equal(previousStatus))
+		Expect(requests.Load()).To(BeZero())
+	})
+
+	It("waits before retrying a failed archive fetch and recovers after the deadline", func() {
+		archive := buildFixtureTarball("example-card-v1", map[string]string{"example-card.js": "archive"})
+		var requests atomic.Int32
+		var fail atomic.Bool
+		fail.Store(true)
+		codeloadServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			if fail.Load() {
+				http.Error(w, "temporary failure", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write(archive)
+		}))
+		communityrepo.CodeloadBaseURL = codeloadServer.URL
+		createHA("ha-archive-retry")
+		createRepo("cr-archive-retry", "ha-archive-retry", hav1.CategoryPlugin, "acme/example-card")
+		for range 3 {
+			_, err := reconcileRepo("cr-archive-retry")
+			Expect(err).NotTo(HaveOccurred())
+		}
+		repo := getRepo("cr-archive-retry")
+		Expect(repo.Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseFailed))
+		Expect(repo.Status.NextRetryTime).NotTo(BeNil())
+		previousStatus := repo.Status
+		for range 2 {
+			result, err := reconcileRepo("cr-archive-retry")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+			Expect(getRepo("cr-archive-retry").Status).To(Equal(previousStatus))
+		}
+		Expect(requests.Load()).To(Equal(int32(1)))
+		fail.Store(false)
+		expired := metav1.NewTime(time.Now().Add(-time.Second))
+		repo.Status.NextRetryTime = &expired
+		Expect(k8sClient.Status().Update(ctx, repo)).To(Succeed())
+		for range 2 {
+			_, err := reconcileRepo("cr-archive-retry")
+			Expect(err).NotTo(HaveOccurred())
+		}
+		repo = getRepo("cr-archive-retry")
+		Expect(repo.Status.Phase).To(Equal(hav1.CommunityRepositoryPhaseInstalling))
+		Expect(repo.Status.NextRetryTime).To(BeNil())
+		Expect(requests.Load()).To(Equal(int32(2)))
+	})
 
 	It("sets Failed/CategoryMismatch and never writes the ConfigMap", func() {
 		fixtures := map[string][]byte{}

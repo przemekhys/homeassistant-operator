@@ -67,9 +67,9 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 		}
 	}
 
-	createTestEntity := func(entityID, state string, attrs map[string]interface{}) hav1.SceneEntity {
+	createTestEntity := func(state string, attrs map[string]interface{}) hav1.SceneEntity {
 		entity := hav1.SceneEntity{
-			EntityID: entityID,
+			EntityID: "light.test",
 			State:    state,
 		}
 		if attrs != nil {
@@ -176,7 +176,7 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 					Name: "Test Scene",
 					Icon: "mdi:test",
 					Entities: []hav1.SceneEntity{
-						createTestEntity("light.test", "on", map[string]interface{}{
+						createTestEntity("on", map[string]interface{}{
 							"brightness": 100,
 							"color_temp": 400,
 						}),
@@ -203,7 +203,7 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "minimal-scene"},
 				Spec: hav1.HomeAssistantSceneSpec{
 					Entities: []hav1.SceneEntity{
-						createTestEntity("light.test", "on", nil),
+						createTestEntity("on", nil),
 					},
 				},
 			}
@@ -220,7 +220,7 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "auto-id-scene"},
 				Spec: hav1.HomeAssistantSceneSpec{
 					Entities: []hav1.SceneEntity{
-						createTestEntity("light.test", "on", nil),
+						createTestEntity("on", nil),
 					},
 				},
 			}
@@ -256,7 +256,7 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "hash-test"},
 				Spec: hav1.HomeAssistantSceneSpec{
 					Entities: []hav1.SceneEntity{
-						createTestEntity("light.test", "on", map[string]interface{}{"brightness": 50}),
+						createTestEntity("on", map[string]interface{}{"brightness": 50}),
 					},
 				},
 			}
@@ -272,14 +272,14 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 			scene := &hav1.HomeAssistantScene{
 				ObjectMeta: metav1.ObjectMeta{Name: "hash-change-test"},
 				Spec: hav1.HomeAssistantSceneSpec{
-					Entities: []hav1.SceneEntity{createTestEntity("light.test", "on", nil)},
+					Entities: []hav1.SceneEntity{createTestEntity("on", nil)},
 				},
 			}
 
 			hash1, err := reconciler.calculateSceneHash(scene)
 			Expect(err).NotTo(HaveOccurred())
 
-			scene.Spec.Entities = []hav1.SceneEntity{createTestEntity("light.test", "off", nil)}
+			scene.Spec.Entities = []hav1.SceneEntity{createTestEntity("off", nil)}
 
 			hash2, err := reconciler.calculateSceneHash(scene)
 			Expect(err).NotTo(HaveOccurred())
@@ -291,7 +291,7 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "hash-attr-test"},
 				Spec: hav1.HomeAssistantSceneSpec{
 					Entities: []hav1.SceneEntity{
-						createTestEntity("light.test", "on", map[string]interface{}{"brightness": 30}),
+						createTestEntity("on", map[string]interface{}{"brightness": 30}),
 					},
 				},
 			}
@@ -300,7 +300,7 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			scene.Spec.Entities = []hav1.SceneEntity{
-				createTestEntity("light.test", "on", map[string]interface{}{"brightness": 50}),
+				createTestEntity("on", map[string]interface{}{"brightness": 50}),
 			}
 
 			hash2, err := reconciler.calculateSceneHash(scene)
@@ -316,7 +316,7 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "scene-no-ha", Namespace: ns},
 				Spec: hav1.HomeAssistantSceneSpec{
 					HomeAssistantRef: hav1.HomeAssistantReference{Name: "non-existent"},
-					Entities:         []hav1.SceneEntity{createTestEntity("light.test", "on", nil)},
+					Entities:         []hav1.SceneEntity{createTestEntity("on", nil)},
 				},
 			}
 
@@ -353,7 +353,7 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "scene-no-token", Namespace: ns},
 				Spec: hav1.HomeAssistantSceneSpec{
 					HomeAssistantRef: hav1.HomeAssistantReference{Name: ha.Name},
-					Entities:         []hav1.SceneEntity{createTestEntity("light.test", "on", nil)},
+					Entities:         []hav1.SceneEntity{createTestEntity("on", nil)},
 				},
 			}
 			Expect(k8sClient.Create(ctx, scene)).To(Succeed())
@@ -383,7 +383,7 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 
 		It("should set Ready=True after successful PUT", func() {
 			scene := createTestScene("scene-ready", ns, haStatusName, "Movie Night",
-				[]hav1.SceneEntity{createTestEntity("light.test", "on", nil)})
+				[]hav1.SceneEntity{createTestEntity("on", nil)})
 			Expect(k8sClient.Create(ctx, scene)).To(Succeed())
 
 			_, err := reconcileScene(scene.Name, ns)
@@ -404,7 +404,7 @@ var _ = Describe("HomeAssistantScene Controller", func() {
 
 		It("should update ObservedGeneration", func() {
 			scene := createTestScene("scene-obsgen", ns, haStatusName, "Gen Test",
-				[]hav1.SceneEntity{createTestEntity("light.test", "on", nil)})
+				[]hav1.SceneEntity{createTestEntity("on", nil)})
 			Expect(k8sClient.Create(ctx, scene)).To(Succeed())
 
 			_, err := reconcileScene(scene.Name, ns)

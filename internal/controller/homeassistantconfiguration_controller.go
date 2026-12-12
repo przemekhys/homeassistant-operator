@@ -143,7 +143,14 @@ type HomeAssistantConfigurationReconciler struct {
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantConfiguration, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx, log := reconcileLogger(ctx, "HomeAssistantConfiguration", "HomeAssistantConfiguration", req)
 
 	// Fetch the HomeAssistantConfiguration instance
 	config := &hav1.HomeAssistantConfiguration{}
@@ -161,9 +168,23 @@ func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, re
 		Name:      config.Spec.HomeAssistantRef.Name,
 		Namespace: config.Namespace,
 	}
+	ctx, log = withHomeAssistant(ctx, haRef.Name)
 	ha, err := r.validateHomeAssistantRef(ctx, haRef, config)
 	if err != nil {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
+	// A projected configuration.yaml or an API reload during native onboarding
+	// restore can overwrite or reinterpret files extracted into /config. The
+	// migration mode is durable in the target spec, so this remains safe after
+	// a controller restart and requires an explicit opt-out to resume sync.
+	if migrationRestorePreparationEnabled(ha) {
+		passed, err := migrationVerificationAndResumePassed(ctx, r.Client, ha)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !passed {
+			return ctrl.Result{RequeueAfter: time.Minute}, nil
+		}
 	}
 
 	// Compute the canonical configuration content (auto-includes + location + recorder secret
@@ -180,6 +201,8 @@ func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, re
 			Message:            fmt.Sprintf("Failed to build configuration content: %v", err),
 			ObservedGeneration: config.Generation,
 		})
+		setReconcilingTransition(&config.Status.Conditions, false,
+			fmt.Sprintf("Failed to build configuration content: %v", err), config.Generation)
 		if statusErr := r.Status().Update(ctx, config); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -257,6 +280,8 @@ func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, re
 			Message:            fmt.Sprintf("Failed to create/update ConfigMap: %v", err),
 			ObservedGeneration: config.Generation,
 		})
+		setReconcilingTransition(&config.Status.Conditions, false,
+			fmt.Sprintf("Failed to create/update ConfigMap: %v", err), config.Generation)
 		if statusErr := r.Status().Update(ctx, config); statusErr != nil {
 			log.Error(statusErr, "Failed to update status")
 		}
@@ -275,6 +300,7 @@ func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, re
 				Message:            err.Error(),
 				ObservedGeneration: config.Generation,
 			})
+			setReconcilingTransition(&config.Status.Conditions, false, err.Error(), config.Generation)
 			_ = r.Status().Update(ctx, config)
 			return ctrl.Result{}, err
 		}
@@ -292,6 +318,8 @@ func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, re
 		Message:            "Configuration successfully generated as ConfigMap",
 		ObservedGeneration: config.Generation,
 	})
+	setReconcilingTransition(&config.Status.Conditions, false,
+		"Configuration successfully generated as ConfigMap", config.Generation)
 
 	// Deliver the http: configuration through the Home Assistant API when it is
 	// available. Runs last and never aborts the reconcile: a transient failure
@@ -347,7 +375,7 @@ func (r *HomeAssistantConfigurationReconciler) reconcileGeneratedConfigMap(
 				return err
 			}
 
-			log.Info("Creating new generated ConfigMap (no hash annotation initially)", "name", configMapName)
+			log.Info("Creating new generated ConfigMap (no hash annotation initially)", "configMapName", configMapName)
 			if err := r.Create(ctx, configMap); err != nil {
 				return err
 			}
@@ -368,7 +396,7 @@ func (r *HomeAssistantConfigurationReconciler) reconcileGeneratedConfigMap(
 		// This protects against accidentally modifying ConfigMaps from other resources
 		if owner.Kind == "HomeAssistantConfiguration" && owner.Name != config.Name {
 			log.Info("ConfigMap exists but is owned by different HomeAssistantConfiguration; skipping update",
-				"name", configMapName,
+				"configMapName", configMapName,
 				"owner", owner.Name)
 			return nil
 		}
@@ -376,7 +404,7 @@ func (r *HomeAssistantConfigurationReconciler) reconcileGeneratedConfigMap(
 		// update the owner reference to point to current CR
 		if owner.Name == config.Name && owner.UID != config.UID {
 			log.Info("ConfigMap owned by old instance of same CR, updating owner reference",
-				"name", configMapName)
+				"configMapName", configMapName)
 			if err := controllerutil.SetControllerReference(config, existingConfigMap, r.Scheme); err != nil {
 				return err
 			}
@@ -386,7 +414,7 @@ func (r *HomeAssistantConfigurationReconciler) reconcileGeneratedConfigMap(
 		}
 	} else {
 		// ConfigMap exists but has no owner - adopt it by setting owner reference
-		log.Info("Adopting existing ConfigMap (no owner reference)", "name", configMapName)
+		log.Info("Adopting existing ConfigMap (no owner reference)", "configMapName", configMapName)
 		if err := controllerutil.SetControllerReference(config, existingConfigMap, r.Scheme); err != nil {
 			return err
 		}
@@ -397,7 +425,8 @@ func (r *HomeAssistantConfigurationReconciler) reconcileGeneratedConfigMap(
 
 	existingData := existingConfigMap.Data[configurationYamlKey]
 	if existingData != canonicalContent {
-		log.Info("Updating generated ConfigMap content (hash annotation preserved for hot-reload)", "name", configMapName)
+		log.Info("Updating generated ConfigMap content (hash annotation preserved for hot-reload)",
+			"configMapName", configMapName)
 		existingConfigMap.Data[configurationYamlKey] = canonicalContent
 		if err := r.Update(ctx, existingConfigMap); err != nil {
 			return err
@@ -650,8 +679,18 @@ func (r *HomeAssistantConfigurationReconciler) buildHomeAssistantURL(ha *hav1.Ho
 // to wait for the file to be synced to the pod before hot-reload will work correctly
 func (r *HomeAssistantConfigurationReconciler) performHotReload(
 	ctx context.Context, haURL, token string,
-) error {
+) (err error) {
 	log := logf.FromContext(ctx)
+
+	start := time.Now()
+	attempts := 0
+	defer func() {
+		outcome := reloadResultFailed
+		if err == nil {
+			outcome = reloadResultSuccess
+		}
+		observeReload(reloadComponentCoreConfig, outcome, time.Since(start), attempts)
+	}()
 
 	haClient := haclient.NewClient(haURL)
 
@@ -664,6 +703,7 @@ func (r *HomeAssistantConfigurationReconciler) performHotReload(
 
 	var lastErr error
 	for attempt := 0; attempt < maxRetries; attempt++ {
+		attempts = attempt + 1
 		if attempt > 0 {
 			log.V(1).Info("Config not ready yet (waiting for kubelet sync)",
 				"attempt", attempt+1,
@@ -958,9 +998,7 @@ func (r *HomeAssistantConfigurationReconciler) syncConfigMapFromCRD(
 	// The hash annotation is ONLY updated during restart strategy in performConfigReload()
 	// to explicitly trigger pod restart.
 	log.Info("ConfigMap was modified externally, restoring from CRD state",
-		"configMapName", configMapName,
-		"currentContent", currentContent[:min(50, len(currentContent))],
-		"expectedContent", canonicalContent[:min(50, len(canonicalContent))])
+		"configMapName", configMapName)
 
 	existingConfigMap.Data[configurationYamlKey] = canonicalContent
 	// DO NOT update annotation hash here - it's managed by performConfigReload() only
@@ -1013,7 +1051,7 @@ func (r *HomeAssistantConfigurationReconciler) validateHomeAssistantRef(
 	if err != nil {
 		if errors.IsNotFound(err) {
 			log.Error(err, "Referenced HomeAssistant not found",
-				"name", haRef.Name)
+				"homeAssistantName", haRef.Name)
 			meta.SetStatusCondition(&config.Status.Conditions,
 				metav1.Condition{
 					Type:   conditionTypeReady,

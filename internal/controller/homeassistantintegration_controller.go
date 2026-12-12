@@ -86,9 +86,16 @@ func (r *HomeAssistantIntegrationReconciler) haClientFor(ha *hav1.HomeAssistant)
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop.
-// nolint:gocyclo // Integration lifecycle branches reflect Home Assistant flow states.
 func (r *HomeAssistantIntegrationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantIntegration, start, result, err)
+	return result, err
+}
+
+//nolint:gocyclo // Integration lifecycle branches reflect Home Assistant flow states.
+func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx, _ = reconcileLogger(ctx, "HomeAssistantIntegration", "HomeAssistantIntegration", req)
 
 	integration := &hav1.HomeAssistantIntegration{}
 	if err := r.Get(ctx, req.NamespacedName, integration); err != nil {
@@ -97,9 +104,19 @@ func (r *HomeAssistantIntegrationReconciler) Reconcile(ctx context.Context, req 
 		}
 		return ctrl.Result{}, err
 	}
+	if handled, err := removeBlockedMigrationFinalizer(ctx, r.Client, integration, integrationFinalizerName); handled ||
+		err != nil {
+		return ctrl.Result{}, err
+	}
+	if migrationWritesBlocked(integration) {
+		return r.observeImportedIntegration(ctx, integration)
+	}
 
 	// Remove legacy condition type from before the Ready rename (one-time migration).
 	meta.RemoveStatusCondition(&integration.Status.Conditions, "IntegrationReady")
+
+	haRef := types.NamespacedName{Name: integration.Spec.HomeAssistantRef.Name, Namespace: integration.Namespace}
+	ctx, log := withHomeAssistant(ctx, haRef.Name)
 
 	// --- DELETION ---
 	if !integration.DeletionTimestamp.IsZero() {
@@ -123,10 +140,9 @@ func (r *HomeAssistantIntegrationReconciler) Reconcile(ctx context.Context, req 
 	}
 
 	// --- FETCH HomeAssistant CR ---
-	haRef := types.NamespacedName{Name: integration.Spec.HomeAssistantRef.Name, Namespace: integration.Namespace}
 	ha, err := getHomeAssistant(ctx, r.Client, haRef)
 	if err != nil {
-		log.Info("HomeAssistant not found, requeueing", "name", haRef.Name)
+		log.Info("HomeAssistant not found, requeueing", "homeAssistantName", haRef.Name)
 		return r.setFailedCondition(ctx, integration, reasonIntegrationHANotReady,
 			fmt.Sprintf("HomeAssistant %s not found", haRef.Name), 30*time.Second)
 	}
@@ -305,8 +321,16 @@ func (r *HomeAssistantIntegrationReconciler) Reconcile(ctx context.Context, req 
 		}
 
 		cleanupUploadedFiles(ctx, haClient, token, uploadedIDs)
-		r.emitEvent(integration, corev1.EventTypeWarning, eventIntegrationFailed,
-			fmt.Sprintf("Config flow for %s did not reach create_entry (got: %s)", integration.Spec.Domain, submitResp.Type))
+		r.emitEvent(
+			integration,
+			corev1.EventTypeWarning,
+			eventIntegrationFailed,
+			fmt.Sprintf(
+				"Config flow for %s did not reach create_entry (got: %s)",
+				integration.Spec.Domain,
+				submitResp.Type,
+			),
+		)
 		return r.setFailedCondition(ctx, integration, reasonConfigFlowFailed,
 			fmt.Sprintf("Config flow did not complete: type=%s", submitResp.Type), 30*time.Second)
 	}
@@ -459,7 +483,11 @@ func (r *HomeAssistantIntegrationReconciler) resolveConfiguration(
 				Namespace: integration.Namespace,
 			}
 			if err := r.Get(ctx, secretRef, secret); err != nil {
-				return nil, nil, configFingerprint{}, fmt.Errorf("failed to get Secret %s: %w", val.SecretKeyRef.Name, err)
+				return nil, nil, configFingerprint{}, fmt.Errorf(
+					"failed to get Secret %s: %w",
+					val.SecretKeyRef.Name,
+					err,
+				)
 			}
 			secretValue, ok := secret.Data[val.SecretKeyRef.Key]
 			if !ok {
@@ -467,7 +495,12 @@ func (r *HomeAssistantIntegrationReconciler) resolveConfiguration(
 					"key %q not found in Secret %s", val.SecretKeyRef.Key, val.SecretKeyRef.Name)
 			}
 			resolved[key] = string(secretValue)
-			fp.secretRefs[key] = fmt.Sprintf("%s/%s/%s", val.SecretKeyRef.Name, val.SecretKeyRef.Key, secret.ResourceVersion)
+			fp.secretRefs[key] = fmt.Sprintf(
+				"%s/%s/%s",
+				val.SecretKeyRef.Name,
+				val.SecretKeyRef.Key,
+				secret.ResourceVersion,
+			)
 			continue
 		}
 		if val.FileSecretKeyRef != nil {
@@ -476,7 +509,8 @@ func (r *HomeAssistantIntegrationReconciler) resolveConfiguration(
 			if fileName == "" {
 				fileName = fileRef.Key
 			}
-			if fileName == "." || fileName == "" || filepath.Base(fileName) != fileName || strings.Contains(fileName, "\\") {
+			if fileName == "." || fileName == "" || filepath.Base(fileName) != fileName ||
+				strings.Contains(fileName, "\\") {
 				return nil, nil, configFingerprint{}, fmt.Errorf("field %q: invalid fileName %q", key, fileName)
 			}
 			secret := &corev1.Secret{}
@@ -486,7 +520,11 @@ func (r *HomeAssistantIntegrationReconciler) resolveConfiguration(
 			}
 			data, ok := secret.Data[fileRef.Key]
 			if !ok {
-				return nil, nil, configFingerprint{}, fmt.Errorf("file key %q not found in Secret %s", fileRef.Key, fileRef.Name)
+				return nil, nil, configFingerprint{}, fmt.Errorf(
+					"file key %q not found in Secret %s",
+					fileRef.Key,
+					fileRef.Name,
+				)
 			}
 			files = append(files, pendingFile{fieldName: key, fileName: fileName, data: data})
 			fp.secretRefs[key] = fmt.Sprintf("%s/%s/%s/%s", fileRef.Name, fileRef.Key, secret.ResourceVersion, fileName)
@@ -617,17 +655,18 @@ func (r *HomeAssistantIntegrationReconciler) setReadyCondition(
 	reason, message, configHash string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
+	evaluatedGeneration := integration.Generation
 	integration.Status.ConfigHash = configHash
-	integration.Status.ObservedGeneration = integration.Generation
+	integration.Status.ObservedGeneration = evaluatedGeneration
 	integration.Status.LastError = ""
-	meta.SetStatusCondition(&integration.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeReady,
-		Status:             metav1.ConditionTrue,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: integration.Generation,
-	})
-	if err := r.Status().Update(ctx, integration); err != nil {
+	setReadyTransition(&integration.Status.Conditions,
+		metav1.ConditionTrue, reason, message, evaluatedGeneration)
+	setReconcilingTransition(&integration.Status.Conditions, false, message, evaluatedGeneration)
+	desired := integration.Status.DeepCopy()
+	if err := updateStatusWithConflictRetry(ctx, r.Client, integration, evaluatedGeneration, func() bool {
+		integration.Status = *desired
+		return true
+	}); err != nil {
 		log.Error(err, "Failed to update integration status")
 		return ctrl.Result{}, err
 	}
@@ -642,16 +681,17 @@ func (r *HomeAssistantIntegrationReconciler) setFailedCondition(
 	requeueAfter time.Duration,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
-	integration.Status.ObservedGeneration = integration.Generation
+	evaluatedGeneration := integration.Generation
+	integration.Status.ObservedGeneration = evaluatedGeneration
 	integration.Status.LastError = message
-	meta.SetStatusCondition(&integration.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeReady,
-		Status:             metav1.ConditionFalse,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: integration.Generation,
-	})
-	if err := r.Status().Update(ctx, integration); err != nil {
+	setReadyTransition(&integration.Status.Conditions,
+		metav1.ConditionFalse, reason, message, evaluatedGeneration)
+	setReconcilingTransition(&integration.Status.Conditions, isWaitingReason(reason), message, evaluatedGeneration)
+	desired := integration.Status.DeepCopy()
+	if err := updateStatusWithConflictRetry(ctx, r.Client, integration, evaluatedGeneration, func() bool {
+		integration.Status = *desired
+		return true
+	}); err != nil {
 		log.Error(err, "Failed to update integration status")
 		return ctrl.Result{}, err
 	}

@@ -92,11 +92,14 @@ var activationSettleDelay = 90 * time.Second
 // communityRepositoryConfigMapEntry is one entry in the aggregate ConfigMap's
 // repositories.json.
 type communityRepositoryConfigMapEntry struct {
-	Category       string `json:"category"`
-	Repository     string `json:"repository"`
-	Ref            string `json:"ref"`
-	ResolvedTarget string `json:"resolvedTarget"`
-	SourcePath     string `json:"sourcePath"`
+	Category         string `json:"category"`
+	Repository       string `json:"repository"`
+	Ref              string `json:"ref"`
+	ResolvedTarget   string `json:"resolvedTarget"`
+	SourcePath       string `json:"sourcePath"`
+	SourceType       string `json:"sourceType,omitempty"`
+	ReleaseAssetID   int64  `json:"releaseAssetID,omitempty"`
+	ReleaseAssetSize int64  `json:"releaseAssetSize,omitempty"`
 }
 
 type communityRepositoriesConfigMapPayload struct {
@@ -125,7 +128,14 @@ type HomeAssistantCommunityRepositoryReconciler struct {
 func (r *HomeAssistantCommunityRepositoryReconciler) Reconcile(
 	ctx context.Context, req ctrl.Request,
 ) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
+	start := time.Now()
+	result, err := r.reconcile(ctx, req)
+	observeReconcile(controllerNameHomeAssistantCommunityRepository, start, result, err)
+	return result, err
+}
+
+func (r *HomeAssistantCommunityRepositoryReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx, _ = reconcileLogger(ctx, "HomeAssistantCommunityRepository", "HomeAssistantCommunityRepository", req)
 
 	repo := &hav1.HomeAssistantCommunityRepository{}
 	if err := r.Get(ctx, req.NamespacedName, repo); err != nil {
@@ -133,6 +143,13 @@ func (r *HomeAssistantCommunityRepositoryReconciler) Reconcile(
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
+	}
+	if handled, err := removeBlockedMigrationFinalizer(ctx, r.Client, repo, communityRepositoryFinalizerName); handled ||
+		err != nil {
+		return ctrl.Result{}, err
+	}
+	if migrationWritesBlocked(repo) {
+		return ctrl.Result{}, nil
 	}
 
 	// --- DELETION ---
@@ -162,17 +179,28 @@ func (r *HomeAssistantCommunityRepositoryReconciler) Reconcile(
 		return ctrl.Result{}, nil
 	}
 
+	// Status and dependency events must not bypass a pending retry delay.
+	if repo.Status.ObservedGeneration == repo.Generation && repo.Status.NextRetryTime != nil {
+		if remaining := time.Until(repo.Status.NextRetryTime.Time); remaining > 0 {
+			return ctrl.Result{RequeueAfter: remaining}, nil
+		}
+	}
+
 	// --- FETCH HomeAssistant CR ---
 	haRef := types.NamespacedName{Name: repo.Spec.HomeAssistantRef.Name, Namespace: repo.Namespace}
+	ctx, log := withHomeAssistant(ctx, haRef.Name)
 	ha, err := getHomeAssistant(ctx, r.Client, haRef)
 	if err != nil {
-		log.Info("HomeAssistant not found, requeueing", "name", haRef.Name)
+		log.Info("HomeAssistant not found, requeueing", "homeAssistantName", haRef.Name)
 		return r.setPhase(ctx, repo, hav1.CommunityRepositoryPhasePending, reasonRepoHomeAssistantNotReady,
 			fmt.Sprintf("HomeAssistant %s not found", haRef.Name), 5*time.Second)
 	}
 
 	switch repo.Status.Phase {
 	case hav1.CommunityRepositoryPhaseInstalling:
+		if repo.Status.ObservedGeneration != repo.Generation {
+			return r.reconcileValidating(ctx, ha, repo)
+		}
 		return r.reconcileInstalling(ctx, ha, repo)
 	case hav1.CommunityRepositoryPhaseInstalled:
 		if repo.Status.ObservedGeneration != repo.Generation {
@@ -215,12 +243,29 @@ func (r *HomeAssistantCommunityRepositoryReconciler) reconcileValidating(
 
 	extracted, err := communityrepo.FetchTarball(ctx, repo.Spec.Repository, repo.Spec.Ref)
 	if err != nil {
-		return r.setPhase(ctx, repo, hav1.CommunityRepositoryPhaseFailed, reasonRepoUnreachable, err.Error(), 30*time.Second)
+		return r.setPhase(
+			ctx,
+			repo,
+			hav1.CommunityRepositoryPhaseFailed,
+			reasonRepoUnreachable,
+			err.Error(),
+			30*time.Second,
+		)
 	}
 
-	resolved, err := communityrepo.ValidateAndResolve(extracted, communityrepo.Category(repo.Spec.Category))
+	resolved, err := communityrepo.ValidateAndResolveWithRelease(ctx, extracted,
+		communityrepo.Category(repo.Spec.Category), repo.Spec.Repository, repo.Spec.Ref,
+		communityrepo.Source(repo.Spec.Source))
 	if err != nil {
 		reason := reasonRepoStructureInvalid
+		if errors.Is(err, communityrepo.ErrRepositoryUnreachable) {
+			delay := 30 * time.Second
+			var retryAfter *communityrepo.RetryAfterError
+			if errors.As(err, &retryAfter) && retryAfter.Delay > delay {
+				delay = retryAfter.Delay
+			}
+			return r.setPhase(ctx, repo, hav1.CommunityRepositoryPhaseFailed, reasonRepoUnreachable, err.Error(), delay)
+		}
 		if errors.Is(err, communityrepo.ErrCategoryMismatch) {
 			reason = reasonRepoCategoryMismatch
 		}
@@ -376,7 +421,11 @@ func (r *HomeAssistantCommunityRepositoryReconciler) integrationMaterializationC
 
 	if pod.Annotations[communityRepositoryHashAnnotationKey] != desiredHash {
 		return false, reasonRepoMaterializing,
-			fmt.Sprintf("Waiting for Home Assistant pod %s with repository configuration %s", pod.Name, desiredHash), nil
+			fmt.Sprintf(
+				"Waiting for Home Assistant pod %s with repository configuration %s",
+				pod.Name,
+				desiredHash,
+			), nil
 	}
 
 	var initStatus *corev1.ContainerStatus
@@ -405,7 +454,11 @@ func (r *HomeAssistantCommunityRepositoryReconciler) integrationMaterializationC
 			detail = fmt.Sprintf("exit code %d", terminated.ExitCode)
 		}
 		return false, reasonRepoMaterializationFailed,
-			fmt.Sprintf("Integration materialization failed in pod %s: %s; Kubernetes will retry", pod.Name, detail), nil
+			fmt.Sprintf(
+				"Integration materialization failed in pod %s: %s; Kubernetes will retry",
+				pod.Name,
+				detail,
+			), nil
 	}
 	if terminated == nil || terminated.ExitCode != 0 || terminated.Message != desiredHash {
 		return false, reasonRepoMaterializing,
@@ -524,7 +577,13 @@ func (r *HomeAssistantCommunityRepositoryReconciler) handleDeletion(
 		return true, nil
 	}
 
-	content, err := r.removeConfigMapEntry(ctx, ha, repo.Namespace, string(repo.Spec.Category), repo.Status.ResolvedTarget)
+	content, err := r.removeConfigMapEntry(
+		ctx,
+		ha,
+		repo.Namespace,
+		string(repo.Spec.Category),
+		repo.Status.ResolvedTarget,
+	)
 	if err != nil {
 		return false, err
 	}
@@ -610,11 +669,14 @@ func (r *HomeAssistantCommunityRepositoryReconciler) upsertConfigMapEntry(
 		delete(entries, entryKey(string(repo.Spec.Category), previousResolvedTarget))
 	}
 	entries[entryKey(string(repo.Spec.Category), resolved.ResolvedTarget)] = communityRepositoryConfigMapEntry{
-		Category:       string(repo.Spec.Category),
-		Repository:     repo.Spec.Repository,
-		Ref:            repo.Spec.Ref,
-		ResolvedTarget: resolved.ResolvedTarget,
-		SourcePath:     resolved.SourcePath,
+		Category:         string(repo.Spec.Category),
+		Repository:       repo.Spec.Repository,
+		Ref:              repo.Spec.Ref,
+		ResolvedTarget:   resolved.ResolvedTarget,
+		SourcePath:       resolved.SourcePath,
+		SourceType:       resolved.SourceType,
+		ReleaseAssetID:   resolved.ReleaseAssetID,
+		ReleaseAssetSize: resolved.ReleaseAssetSize,
 	}
 	return r.writeConfigMap(ctx, cm, entries)
 }
@@ -772,43 +834,65 @@ func (r *HomeAssistantCommunityRepositoryReconciler) setPhase(
 	requeueAfter time.Duration,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
-	previousStatus := repo.DeepCopy().Status
-
-	repo.Status.Phase = phase
-	repo.Status.ObservedGeneration = repo.Generation
-
-	if phase == hav1.CommunityRepositoryPhaseInstalling {
-		if repo.Status.InstallingSince == nil {
-			now := metav1.Now()
-			repo.Status.InstallingSince = &now
-		}
-	} else {
-		repo.Status.InstallingSince = nil
-	}
+	evaluatedGeneration := repo.Generation
 
 	if phase == hav1.CommunityRepositoryPhaseFailed {
-		repo.Status.LastError = message
 		r.emitEvent(repo, corev1.EventTypeWarning, eventRepositoryInstallFailed, message)
-	} else {
-		repo.Status.LastError = ""
 	}
 
-	condStatus := metav1.ConditionFalse
-	if phase == hav1.CommunityRepositoryPhaseInstalled {
-		condStatus = metav1.ConditionTrue
-	}
-	meta.SetStatusCondition(&repo.Status.Conditions, metav1.Condition{
-		Type:               conditionTypeReady,
-		Status:             condStatus,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: repo.Generation,
-	})
+	apply := func() bool {
+		previousStatus := repo.DeepCopy().Status
+		repo.Status.Phase = phase
+		repo.Status.ObservedGeneration = evaluatedGeneration
 
-	if apiequality.Semantic.DeepEqual(previousStatus, repo.Status) {
-		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+		repo.Status.NextRetryTime = nil
+		if phase == hav1.CommunityRepositoryPhaseFailed && reason == reasonRepoUnreachable && requeueAfter > 0 {
+			// Persist the delay because status events can enqueue before RequeueAfter.
+			// Round up because metav1.Time serializes whole seconds.
+			nextRetry := metav1.NewTime(time.Now().Add(requeueAfter).Truncate(time.Second).Add(time.Second))
+			repo.Status.NextRetryTime = &nextRetry
+		}
+
+		if phase == hav1.CommunityRepositoryPhaseInstalling {
+			if repo.Status.InstallingSince == nil {
+				now := metav1.Now()
+				repo.Status.InstallingSince = &now
+			}
+		} else {
+			repo.Status.InstallingSince = nil
+		}
+
+		if phase == hav1.CommunityRepositoryPhaseFailed {
+			repo.Status.LastError = message
+		} else {
+			repo.Status.LastError = ""
+		}
+
+		condStatus := metav1.ConditionFalse
+		if phase == hav1.CommunityRepositoryPhaseInstalled {
+			condStatus = metav1.ConditionTrue
+		}
+		setReadyTransition(&repo.Status.Conditions,
+			condStatus, reason, message, evaluatedGeneration)
+
+		reconciling := phase == hav1.CommunityRepositoryPhaseValidating ||
+			phase == hav1.CommunityRepositoryPhaseInstalling ||
+			phase == hav1.CommunityRepositoryPhasePending
+		setReconcilingTransition(&repo.Status.Conditions, reconciling, message, evaluatedGeneration)
+		degraded := phase == hav1.CommunityRepositoryPhaseFailed
+		setDegradedTransition(&repo.Status.Conditions, degraded, reason, message, evaluatedGeneration)
+
+		return !apiequality.Semantic.DeepEqual(previousStatus, repo.Status)
 	}
-	if err := r.Status().Update(ctx, repo); err != nil {
+
+	// Preserve status fields computed by the caller (installedVersion, etc.) by
+	// snapshotting the complete desired status before the cache re-read.
+	apply()
+	desired := repo.Status.DeepCopy()
+	if err := updateStatusWithConflictRetry(ctx, r.Client, repo, evaluatedGeneration, func() bool {
+		repo.Status = *desired
+		return true
+	}); err != nil {
 		log.Error(err, "Failed to update community repository status")
 		return ctrl.Result{}, err
 	}
