@@ -108,18 +108,7 @@ func planConfigReload(oldConfig, newConfig string) (configReloadPlan, error) {
 
 	// Collect the union of top-level keys so additions, removals and
 	// modifications are all classified by the same per-section rules.
-	keys := make(map[string]struct{}, len(oldYAML)+len(newYAML))
-	for key := range oldYAML {
-		keys[key] = struct{}{}
-	}
-	for key := range newYAML {
-		keys[key] = struct{}{}
-	}
-	sortedKeys := make([]string, 0, len(keys))
-	for key := range keys {
-		sortedKeys = append(sortedKeys, key)
-	}
-	sort.Strings(sortedKeys)
+	sortedKeys := sortedConfigKeys(oldYAML, newYAML)
 
 	// service -> section keeps the dispatch deterministic and prevents a
 	// broad homeassistant.reload_all from being mixed with narrower calls.
@@ -205,6 +194,33 @@ func planConfigReload(oldConfig, newConfig string) (configReloadPlan, error) {
 		})
 	}
 	return plan, nil
+}
+
+// sortedConfigKeys returns the sorted union of top-level keys from the old and
+// new configuration. Parsed YAML is untrusted input, so the map is sized by the
+// larger input rather than by the sum of both lengths: adding the two sizes
+// could overflow int during allocation (CWE-190). The map grows as needed if
+// both inputs contribute distinct keys.
+func sortedConfigKeys(oldYAML, newYAML map[string]interface{}) []string {
+	capacity := len(oldYAML)
+	if len(newYAML) > capacity {
+		capacity = len(newYAML)
+	}
+
+	keys := make(map[string]struct{}, capacity)
+	for key := range oldYAML {
+		keys[key] = struct{}{}
+	}
+	for key := range newYAML {
+		keys[key] = struct{}{}
+	}
+
+	sortedKeys := make([]string, 0, len(keys))
+	for key := range keys {
+		sortedKeys = append(sortedKeys, key)
+	}
+	sort.Strings(sortedKeys)
+	return sortedKeys
 }
 
 func restartPlan(reason string) configReloadPlan {
