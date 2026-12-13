@@ -17,7 +17,9 @@ limitations under the License.
 package controller
 
 import (
-	"fmt"
+	"os"
+	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -27,18 +29,36 @@ import (
 
 const (
 	configChecksumContainerName = "configuration-checksum"
-	configChecksumPort          = 8099
 	configChecksumPath          = "/configuration-sha256"
+	defaultConfigChecksumPort   = int32(8099)
 )
+
+// configChecksumPort is resolved once from CONFIG_CHECKSUM_PORT so the sidecar,
+// checksum reader and NetworkPolicy all use the same value. The default keeps
+// existing installations on 8099.
+var configChecksumPort = resolveConfigChecksumPort(os.Getenv("CONFIG_CHECKSUM_PORT"))
+
+func resolveConfigChecksumPort(raw string) int32 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultConfigChecksumPort
+	}
+	port, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || port < 1 || port > 65535 {
+		return defaultConfigChecksumPort
+	}
+	return int32(port)
+}
 
 // configChecksumSidecarScript serves the SHA-256 digest of the configuration
 // file Home Assistant actually reads. The operator asks this sidecar instead of
 // using pods/exec, which the operator deliberately does not hold.
 const configChecksumSidecarScript = `
-import hashlib, http.server, os
+import hashlib, http.server, os, socket
 
 CONFIG_PATH = os.environ.get('CONFIG_CHECKSUM_FILE', '/config/configuration.yaml')
 ENDPOINT = os.environ.get('CONFIG_CHECKSUM_PATH', '/configuration-sha256')
+POD_IP = os.environ.get('POD_IP', '')
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -63,7 +83,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-http.server.ThreadingHTTPServer(
+class ChecksumServer(http.server.ThreadingHTTPServer):
+    # Match the address family of status.podIP so IPv6 pods work. IPv4 pods
+    # keep the original IPv4 listener.
+    address_family = socket.AF_INET6 if ':' in POD_IP else socket.AF_INET
+
+
+ChecksumServer(
     ('', int(os.environ.get('CONFIG_CHECKSUM_PORT', '8099'))), Handler
 ).serve_forever()
 `
@@ -80,8 +106,14 @@ func (r *HomeAssistantReconciler) buildConfigChecksumSidecar(ha *hav1.HomeAssist
 		Command:         []string{"python3", "-u", "-c", configChecksumSidecarScript},
 		Env: []corev1.EnvVar{
 			{Name: "CONFIG_CHECKSUM_FILE", Value: generatedConfigurationFilePath},
-			{Name: "CONFIG_CHECKSUM_PORT", Value: fmt.Sprintf("%d", configChecksumPort)},
+			{Name: "CONFIG_CHECKSUM_PORT", Value: strconv.Itoa(int(configChecksumPort))},
 			{Name: "CONFIG_CHECKSUM_PATH", Value: configChecksumPath},
+			{
+				Name: "POD_IP",
+				ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{
+					FieldPath: "status.podIP",
+				}},
+			},
 		},
 		Ports: []corev1.ContainerPort{{
 			Name:          "config-checksum",

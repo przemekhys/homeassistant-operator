@@ -330,6 +330,8 @@ spec:
 
     It also weakens `spec.alpha.networkPolicy.enabled` (see below): NetworkPolicy operates on pod IPs, so it does not restrict traffic arriving via the host's network interface. Combining both gives only partial isolation.
 
+    The configuration-checksum sidecar listens on TCP 8099 by default. If a node process already uses that port, set `configChecksumPort` in the Helm values (the operator passes it as `CONFIG_CHECKSUM_PORT`); the sidecar, checksum client and NetworkPolicy switch together.
+
 ## Control where the pod runs
 
 Controls where the Home Assistant pod is eligible to run and how it's treated under resource contention, using Kubernetes' own scheduling primitives directly — every field is copied verbatim onto the generated pod template. All fields are optional; leaving `spec.scheduling` unset preserves today's freely-schedulable, default-priority behavior exactly.

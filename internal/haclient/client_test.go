@@ -1183,6 +1183,7 @@ var _ = Describe("HAClient", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.(*Error).Type).To(Equal(ErrorTypeHTTP))
 			Expect(err.(*Error).Message).To(ContainSubstring("config validation errors"))
+			Expect(err.(*Error).InvalidConfiguration).To(BeTrue())
 		})
 
 		It("Should handle object response without errors", func() {

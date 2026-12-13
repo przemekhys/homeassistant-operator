@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	pathpkg "path"
 	"reflect"
 	"slices"
 	"strings"
@@ -783,6 +784,27 @@ func (r *HomeAssistantReconciler) getGeneratedSecretsName(
 	return "", nil
 }
 
+// validateGeneratedConfigurationMountConflict rejects an additional volume
+// mount that would overlap the operator-managed configuration directory. The
+// admission webhook enforces this for new writes; this check covers HomeAssistant
+// objects stored before the path became reserved.
+func validateGeneratedConfigurationMountConflict(ha *hav1.HomeAssistant) error {
+	if ha.Spec.AdditionalVolumes == nil {
+		return nil
+	}
+	for i, mount := range ha.Spec.AdditionalVolumes.VolumeMounts {
+		cleaned := pathpkg.Clean(mount.MountPath)
+		if cleaned == generatedConfigurationMountPath ||
+			strings.HasPrefix(cleaned, generatedConfigurationMountPath+"/") {
+			return fmt.Errorf(
+				"spec.additionalVolumes.volumeMounts[%d].mountPath %q conflicts with "+
+					"operator-managed %q; move it before upgrading",
+				i, mount.MountPath, generatedConfigurationMountPath)
+		}
+	}
+	return nil
+}
+
 // buildStatefulSet creates a StatefulSet spec for Home Assistant
 //
 //nolint:gocyclo // Validation and lifecycle branches are intentionally fail-closed.
@@ -820,6 +842,11 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 	// Resume releases managed HA resources, not ownership of restored files.
 	// Keep the migration mounts and verification sidecar while the opt-in is
 	// enabled so a reconciler restart cannot overlay recovered configuration.
+	if !restorePreparation {
+		if err := validateGeneratedConfigurationMountConflict(ha); err != nil {
+			return nil, err
+		}
+	}
 
 	// Build volume mounts
 	volumeMounts := []corev1.VolumeMount{
@@ -1504,7 +1531,7 @@ func (r *HomeAssistantReconciler) buildNetworkPolicy(ha *hav1.HomeAssistant) *ne
 		},
 	}
 	if len(operatorPeers) > 0 {
-		checksumPort := intstr.FromInt(configChecksumPort)
+		checksumPort := intstr.FromInt(int(configChecksumPort))
 		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
 			From: operatorPeers,
 			Ports: []networkingv1.NetworkPolicyPort{

@@ -54,7 +54,7 @@ func NewConfigChecksumReader(c client.Client) ConfigChecksumFunc {
 			return "", fmt.Errorf("pod %s/%s has no IP yet", namespace, pod)
 		}
 
-		address := net.JoinHostPort(instance.Status.PodIP, strconv.Itoa(configChecksumPort))
+		address := net.JoinHostPort(instance.Status.PodIP, strconv.Itoa(int(configChecksumPort)))
 		url := fmt.Sprintf("http://%s%s", address, configChecksumPath)
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {

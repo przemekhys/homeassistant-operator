@@ -65,6 +65,8 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            - name: CONFIG_CHECKSUM_PORT
+              value: {{ .Values.configChecksumPort | quote }}
             - name: OPERATOR_SERVICE_ACCOUNT
               value: {{ include "homeassistant-operator.serviceAccountName" . | quote }}
             # The short-lived worker and target-side mTLS proxy use the same

@@ -27,11 +27,12 @@ input. See
 Only if the change touches something Home Assistant cannot reload at runtime.
 Automations, scripts, scenes, the `input_*` helpers, timers, counters, zones and
 persons reload in place; `template:` and `group:` use
-`homeassistant.reload_all`. Under `homeassistant:`, only `name`, `time_zone`
-and `auth_providers` need a new process. New or removed integrations and other
-sections without a reload service still restart, and so does a change to `http:`
-on older Home Assistant versions (the API path handles it without a pod roll).
-See [hot reload versus restart](../explanation/reload-vs-restart.md).
+`homeassistant.reload_all` once their integration is already loaded. Under
+`homeassistant:`, `name`, `time_zone`, `auth_providers`, `auth_mfa_modules` and
+`packages` need a new process. `logger:`, `http:` on older Home Assistant
+versions, the first `template:`/`group:` section, and other sections without a
+reload service also restart. See
+[hot reload versus restart](../explanation/reload-vs-restart.md).
 
 ## Can I still use the Home Assistant UI?
 

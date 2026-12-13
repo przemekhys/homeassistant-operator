@@ -1065,32 +1065,36 @@ func (c *Client) CheckConfig(ctx context.Context, token string) error {
 		// Check for "errors" field (array)
 		if errors, ok := resultObj["errors"].([]interface{}); ok && len(errors) > 0 {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation errors: %v", errors),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation errors: %v", errors),
+				InvalidConfiguration: true,
 			}
 		}
 
 		// Check for "errors" field (string)
 		if errorStr, ok := resultObj["errors"].(string); ok && errorStr != "" {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation error: %s", errorStr),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation error: %s", errorStr),
+				InvalidConfiguration: true,
 			}
 		}
 
 		// Check for "error" field (string)
 		if errorStr, ok := resultObj["error"].(string); ok && errorStr != "" {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation error: %s", errorStr),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation error: %s", errorStr),
+				InvalidConfiguration: true,
 			}
 		}
 
 		// Check for "message" field (string)
 		if message, ok := resultObj["message"].(string); ok && message != "" {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation message: %s", message),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation message: %s", message),
+				InvalidConfiguration: true,
 			}
 		}
 

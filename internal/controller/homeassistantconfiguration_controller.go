@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"reflect"
 	"time"
@@ -60,37 +61,33 @@ const (
 	// configChecksumWaitRetries × configChecksumWaitInterval bounds how long the
 	// operator waits for kubelet to propagate a ConfigMap update into the pod
 	// before refusing to reload (200 s covers two full kubelet sync periods).
+	// configChecksumTimeout also bounds the individual HTTP requests, so a pod
+	// that accepts connections but never answers cannot stretch the wait beyond
+	// the documented budget.
 	configChecksumWaitRetries  = 40
 	configChecksumWaitInterval = 5 * time.Second
+	configChecksumTimeout      = 200 * time.Second
 
 	// reloadServiceRetries limits retries of an idempotent reload service call
 	// after the configuration file is already confirmed to be current.
 	reloadServiceRetries       = 3
 	reloadServiceRetryInterval = 2 * time.Second
+
+	// configCheckRetries retries transient check_config failures after the
+	// checksum matches. A configuration rejection is not retried.
+	configCheckRetries       = 3
+	configCheckRetryInterval = 2 * time.Second
 )
 
-// Keys under homeassistant: that require restart. Home Assistant applies every
-// other key of that section through homeassistant.reload_core_config.
+// Keys under homeassistant: that require restart. Home Assistant applies the
+// other keys of that section through homeassistant.reload_core_config, but
+// startup-only auth and package configuration cannot be changed at runtime.
 var criticalHomeAssistantKeys = map[string]bool{
-	"name":           true,
-	"time_zone":      true,
-	"auth_providers": true,
-}
-
-// Keys under http: that require restart
-var criticalHttpKeys = map[string]bool{
-	"server_port":     true,
-	"ssl_certificate": true,
-	"ssl_key":         true,
-	"ssl_profile":     true,
-	"ip_ban_enabled":  true,
-}
-
-// Keys under http: that can be hot-reloaded
-var reloadableHttpKeys = map[string]bool{
-	"cors_allowed_origins": true,
-	"use_x_forwarded_for":  true,
-	"trusted_proxies":      true,
+	"name":             true,
+	"time_zone":        true,
+	"auth_providers":   true,
+	"auth_mfa_modules": true,
+	"packages":         true,
 }
 
 // HomeAssistantConfigurationReconciler reconciles a HomeAssistantConfiguration object
@@ -269,7 +266,7 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 	// Perform configuration reload if hash changed or if ConfigMap was restored from external edit
 	if (config.Status.ConfigHash != configHash || syncedContent) &&
 		!isDeliveryChannelSwitchOnly(oldHadHTTP, syncedContent, oldConfig, canonicalContent) {
-		if err := r.performConfigReload(ctx, config, ha, configHash, oldConfig, canonicalContent); err != nil {
+		if err := r.performConfigReload(ctx, config, ha, configHash, oldConfig, canonicalContent, syncedContent); err != nil {
 			log.Error(err, "Failed to reload configuration")
 			meta.SetStatusCondition(&config.Status.Conditions, metav1.Condition{
 				Type:               conditionTypeReady,
@@ -459,6 +456,7 @@ func (r *HomeAssistantConfigurationReconciler) performHotReload(
 	log := logf.FromContext(ctx)
 
 	start := time.Now()
+	serviceRetries := 0
 	attempts := 0
 	defer func() {
 		outcome := reloadResultFailed
@@ -468,17 +466,23 @@ func (r *HomeAssistantConfigurationReconciler) performHotReload(
 		observeReload(reloadComponentCoreConfig, outcome, time.Since(start), attempts)
 	}()
 
-	attempts, err = r.waitForConfigChecksum(
-		ctx, ha, expectedChecksum, configChecksumWaitRetries, configChecksumWaitInterval)
-	if err != nil {
-		return err
+	checksumCtx, cancel := context.WithTimeout(ctx, configChecksumTimeout)
+	defer cancel()
+	checksumAttempts, checksumErr := r.waitForConfigChecksum(
+		checksumCtx, ha, expectedChecksum, configChecksumWaitRetries, configChecksumWaitInterval)
+	if checksumErr != nil {
+		return checksumErr
 	}
+	log.V(1).Info("Configuration file checksum verified", "attempts", checksumAttempts)
 
 	haClient := newHAClientForHA(ha, r.NewHAClient)
 
 	// The checksum proves the mounted file is current; CheckConfig then proves
-	// it is valid before any reload service is asked to apply it.
-	if cfgErr := haClient.CheckConfig(ctx, token); cfgErr != nil {
+	// it is valid before any reload service is asked to apply it. Transient
+	// transport failures are retried, but a configuration rejection is not.
+	if cfgErr := checkConfigWithRetry(
+		ctx, haClient, token, configCheckRetries, configCheckRetryInterval,
+	); cfgErr != nil {
 		return fmt.Errorf("configuration check failed: %w", cfgErr)
 	}
 
@@ -494,11 +498,16 @@ func (r *HomeAssistantConfigurationReconciler) performHotReload(
 		if !ok {
 			return fmt.Errorf("invalid reload service %q", action.Service)
 		}
-		if err := callServiceWithRetry(
+		actionAttempts, callErr := callServiceWithRetry(
 			ctx, haClient, token, domain, service,
 			reloadServiceRetries, reloadServiceRetryInterval,
-		); err != nil {
-			return fmt.Errorf("reload %s for %s: %w", action.Service, action.Section, err)
+		)
+		serviceRetries += actionAttempts - 1
+		// observeReload treats attempts-1 as retries, so this records only
+		// extra service requests, not checksum polls.
+		attempts = serviceRetries + 1
+		if callErr != nil {
+			return fmt.Errorf("reload %s for %s: %w", action.Service, action.Section, callErr)
 		}
 		log.Info("Configuration section reloaded",
 			"section", action.Section, "service", action.Service)
@@ -567,11 +576,39 @@ func (r *HomeAssistantConfigurationReconciler) waitForConfigChecksum(
 }
 
 // callServiceWithRetry invokes an idempotent Home Assistant service, retrying
-// transient API failures a small number of times.
+// transient API failures a small number of times. It returns the number of
+// attempts made so the caller can record service retries separately from
+// checksum polling.
 func callServiceWithRetry(
 	ctx context.Context,
 	haClient *haclient.Client,
 	token, domain, service string,
+	maxRetries int,
+	retryInterval time.Duration,
+) (int, error) {
+	var lastErr error
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		if attempt > 1 {
+			if err := waitForRetry(ctx, retryInterval); err != nil {
+				return attempt - 1, err
+			}
+		}
+		if err := haClient.CallService(ctx, token, domain, service); err != nil {
+			lastErr = err
+		} else {
+			return attempt, nil
+		}
+	}
+	return maxRetries, fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
+}
+
+// checkConfigWithRetry retries transient validation failures after the checksum
+// matches. A configuration rejection (HTTP 4xx or a validation error parsed
+// from the response body) is permanent and returns immediately.
+func checkConfigWithRetry(
+	ctx context.Context,
+	haClient *haclient.Client,
+	token string,
 	maxRetries int,
 	retryInterval time.Duration,
 ) error {
@@ -582,13 +619,27 @@ func callServiceWithRetry(
 				return err
 			}
 		}
-		if err := haClient.CallService(ctx, token, domain, service); err != nil {
-			lastErr = err
-		} else {
+		err := haClient.CheckConfig(ctx, token)
+		if err == nil {
 			return nil
 		}
+		if isPermanentConfigCheckError(err) {
+			return err
+		}
+		lastErr = err
 	}
 	return fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
+}
+
+func isPermanentConfigCheckError(err error) bool {
+	var haErr *haclient.Error
+	if !stderrors.As(err, &haErr) {
+		return false
+	}
+	if haErr.InvalidConfiguration {
+		return true
+	}
+	return haErr.StatusCode >= 400 && haErr.StatusCode < 500
 }
 
 // splitServiceName splits "<domain>.<service>" into its two components.
@@ -621,6 +672,13 @@ func waitForRetry(ctx context.Context, d time.Duration) error {
 // which reads the hash from ConfigMap annotation and syncs to StatefulSet.
 // See rozwiazanie-architektury.md for details.
 
+// shouldReloadConfig reports whether a reload must run. A content restored by
+// syncConfigMapFromCRD bypasses the same-hash guard even when the status hash
+// already matches.
+func shouldReloadConfig(statusHash, newHash string, syncedContent bool) bool {
+	return syncedContent || statusHash != newHash
+}
+
 // performConfigReload executes reload based on strategy
 // oldConfig parameter contains configuration content captured BEFORE ConfigMap update
 func (r *HomeAssistantConfigurationReconciler) performConfigReload(
@@ -630,6 +688,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	newHash string,
 	oldConfig string,
 	canonicalContent string,
+	syncedContent bool,
 ) error {
 	log := logf.FromContext(ctx)
 
@@ -639,8 +698,10 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 		return nil
 	}
 
-	// Check if hash actually changed
-	if config.Status.ConfigHash == newHash {
+	// A content change normally skips the reload when the status already holds
+	// the new hash. Content restored by syncConfigMapFromCRD must bypass that
+	// guard: Home Assistant may still be running the externally edited file.
+	if !shouldReloadConfig(config.Status.ConfigHash, newHash, syncedContent) {
 		log.V(1).Info("Configuration hash unchanged, no reload needed")
 		return nil
 	}
@@ -662,8 +723,12 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 		}
 	}
 
-	// Determine effective strategy
-	strategy := string(config.Spec.ReloadStrategy)
+	// Determine effective strategy. Keep the requested strategy separate: when
+	// auto selects hot-reload, a checksum or validation failure must still fall
+	// back to restart in this reconcile, while an explicit hot-reload request
+	// must fail instead.
+	requestedStrategy := string(config.Spec.ReloadStrategy)
+	strategy := requestedStrategy
 	if strategy == "" || strategy == string(hav1.ConfigurationReloadStrategyAuto) {
 		// Auto: decide based on config changes
 		switch {
@@ -728,7 +793,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	// Try hot-reload (strategy is hot-reload or auto decided to try it)
 	if tokenErr != nil {
 		// If user explicitly requested hot-reload strategy, fail instead of falling back
-		if strategy == string(hav1.ConfigurationReloadStrategyHotReload) {
+		if requestedStrategy == string(hav1.ConfigurationReloadStrategyHotReload) {
 			config.Status.LastError = fmt.Sprintf("Hot-reload strategy requested but no API token available: %v", tokenErr)
 			return fmt.Errorf("hot-reload strategy requires API token but none available: %w", tokenErr)
 		}
@@ -752,7 +817,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 		log.Info("Home Assistant Service not ready yet, cannot perform hot-reload")
 
 		// If user explicitly requested hot-reload strategy, fail instead of falling back
-		if strategy == string(hav1.ConfigurationReloadStrategyHotReload) {
+		if requestedStrategy == string(hav1.ConfigurationReloadStrategyHotReload) {
 			config.Status.LastError = "Hot-reload strategy requested but Service not ready (pod not ready)"
 			return fmt.Errorf("hot-reload strategy requires ready Service but pod is not ready yet")
 		}
@@ -774,7 +839,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	// Attempt hot-reload
 	if err := r.performHotReload(ctx, ha, token, newHash, plan.Actions); err != nil {
 		// If user explicitly requested hot-reload strategy, fail instead of falling back
-		if strategy == string(hav1.ConfigurationReloadStrategyHotReload) {
+		if requestedStrategy == string(hav1.ConfigurationReloadStrategyHotReload) {
 			config.Status.LastError = fmt.Sprintf("Hot-reload failed: %v", err)
 			return fmt.Errorf("hot-reload strategy failed: %w", err)
 		}
@@ -801,7 +866,9 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	return nil
 }
 
-// updateConfigMapHashAnnotation updates the hash annotation on ConfigMap to trigger pod restart
+// updateConfigMapHashAnnotation updates the hash annotation on ConfigMap to trigger pod restart.
+// When the content hash already matches (for example after a hot reload), it writes a unique
+// restart token instead so an explicit restart still starts a rollout.
 // This should ONLY be called when restart strategy is used, not during hot-reload
 func (r *HomeAssistantConfigurationReconciler) updateConfigMapHashAnnotation(
 	ctx context.Context,
@@ -822,7 +889,17 @@ func (r *HomeAssistantConfigurationReconciler) updateConfigMapHashAnnotation(
 
 	oldHash := configMap.Annotations[configHashAnnotationKey]
 	if oldHash == newHash {
-		// Hash already matches, no update needed
+		// A restart was explicitly requested but the content hash matches the
+		// previous rollout. Hot reloads leave this annotation untouched, so an
+		// early return here would leave the pod running newer content after the
+		// user reverts the file. Write a unique value to force a new rollout.
+		configMap.Annotations[configHashAnnotationKey] = restartAnnotationValue(newHash, time.Now())
+		if err := r.Update(ctx, configMap); err != nil {
+			return fmt.Errorf("failed to update ConfigMap hash annotation: %w", err)
+		}
+		log.Info("Updated ConfigMap hash annotation with restart token",
+			"configMapName", configMapName,
+			"hash", newHash)
 		return nil
 	}
 
@@ -836,6 +913,12 @@ func (r *HomeAssistantConfigurationReconciler) updateConfigMapHashAnnotation(
 		"oldHash", oldHash,
 		"newHash", newHash)
 	return nil
+}
+
+// restartAnnotationValue makes a restart request distinguishable from the
+// previous rollout even when the configuration content is unchanged.
+func restartAnnotationValue(hash string, now time.Time) string {
+	return fmt.Sprintf("%s-restart-%d", hash, now.UnixNano())
 }
 
 // syncConfigMapFromCRD ensures ConfigMap matches CRD state (operator exclusivity).

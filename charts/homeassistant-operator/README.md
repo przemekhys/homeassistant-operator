@@ -47,6 +47,7 @@ of HA support.
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | affinity | object | `{}` | Affinity rules for the operator pod, e.g. pod anti-affinity to spread replicas across nodes. |
+| configChecksumPort | int | `8099` | TCP port used by the per-instance configuration-checksum sidecar. Change it when host networking is enabled and a node process already listens on 8099. |
 | fullnameOverride | string | `""` | Override the full generated name of every rendered resource. |
 | image.pullPolicy | string | `"IfNotPresent"` | Image pull policy for the operator container. |
 | image.repository | string | `"ghcr.io/przemekhys/homeassistant-operator"` | Operator container image repository. |

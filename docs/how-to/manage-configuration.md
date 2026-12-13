@@ -54,6 +54,8 @@ The generated `configuration.yaml` is mounted as a **directory**, and `/config/c
 
 Before calling a reload service the operator confirms the file inside the container has the expected SHA-256 checksum. If kubelet has not caught up yet, it waits; under `reloadStrategy: auto` it falls back to a restart only when the file still does not match after the wait window.
 
+The checksum is served by a small sidecar on TCP port 8099. When `hostNetwork: true` and a node process already uses that port, set `configChecksumPort` in the Helm values (it becomes the operator's `CONFIG_CHECKSUM_PORT` environment variable); the sidecar, checksum client and NetworkPolicy use the same value.
+
 ## HTTP configuration on Home Assistant 2026.8+
 
 Home Assistant 2026.8 moved the `http` integration out of `configuration.yaml`
@@ -139,7 +141,7 @@ Controls how changes are applied.
 
 | Value | Behaviour |
 |-------|-----------|
-| `auto` (default) | Hot-reload for `automation`, `script`, `scene`, `input_*`, `timer`, `counter`, `zone`, `person`, and the non-critical `homeassistant:` keys. `template` and `group` use `homeassistant.reload_all`. Restart only for the `homeassistant:` keys `name`, `time_zone`, `auth_providers`, new/removed integrations, and unknown sections. `http` triggers a pod restart **only on the YAML delivery path** (older Home Assistant); on the API path Home Assistant restarts its own process when needed and the operator does not roll the pod. Every hot reload is gated on the checksum of `/config/configuration.yaml` inside the pod. |
+| `auto` (default) | Hot-reload for `automation`, `script`, `scene`, `input_*`, `timer`, `counter`, `zone`, `person`, and the non-critical `homeassistant:` keys. `template` and `group` use `homeassistant.reload_all` once loaded; adding either section for the first time restarts. Restart for the `homeassistant:` keys `name`, `time_zone`, `auth_providers`, `auth_mfa_modules`, `packages`, and for `logger`, `http:` on the YAML path, new/removed integrations, and sections without a reload service. Every hot reload is gated on the checksum of `/config/configuration.yaml` inside the pod. |
 | `hot-reload` | Always attempt a reload, even when the diff would normally require a restart. Critical `homeassistant:` keys cannot take effect this way; use `auto` or `restart` for those. |
 | `restart` | Always trigger a rolling restart. |
 

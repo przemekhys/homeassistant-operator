@@ -102,16 +102,24 @@ func validateHomeAssistant(ctx context.Context, cl client.Reader, ha *hav1.HomeA
 }
 
 var (
-	reservedVolumeNames = map[string]struct{}{
+	generatedConfigurationDir = "/config/configuration.d"
+	reservedVolumeNames       = map[string]struct{}{
 		"config": {}, "ha-configuration": {}, "ha-recorder-db": {},
 		"ha-secrets": {}, "community-repositories": {},
 	}
 	reservedMountPaths = map[string]struct{}{
-		"/config": {}, "/config/configuration.yaml": {}, "/config/configuration.d": {},
+		"/config": {}, "/config/configuration.yaml": {}, generatedConfigurationDir: {},
 		"/config/recorder_db_url.yaml": {}, "/config/secrets.yaml": {},
 	}
 	deviceVolumeNamePattern = regexp.MustCompile(`^device-[0-9]+$`)
 )
+
+func isReservedMountPath(mountPath string) bool {
+	if _, reserved := reservedMountPaths[mountPath]; reserved {
+		return true
+	}
+	return strings.HasPrefix(mountPath, generatedConfigurationDir+"/")
+}
 
 // validateAdditionalVolumes protects the generated pod from duplicate,
 // dangling, and operator-owned volume and mount declarations.
@@ -153,7 +161,7 @@ func validateAdditionalVolumes(spec *hav1.HomeAssistantSpec) []string {
 				"%s.name %q does not reference a declared additional volume", fieldPath, mount.Name))
 		}
 
-		if _, reserved := reservedMountPaths[mountPath]; reserved {
+		if isReservedMountPath(mountPath) {
 			errs = append(errs, fmt.Sprintf("%s.mountPath %q is reserved by the operator", fieldPath, mountPath))
 		}
 		if previous, duplicate := seenMountPaths[mountPath]; duplicate {

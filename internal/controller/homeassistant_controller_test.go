@@ -1173,6 +1173,11 @@ var _ = Describe("HomeAssistant Controller", func() {
 					g.Expect(sidecar.Ports).To(ContainElement(Satisfy(func(port corev1.ContainerPort) bool {
 						return port.ContainerPort == configChecksumPort
 					})))
+					g.Expect(sidecar.Env).To(ContainElement(Satisfy(func(env corev1.EnvVar) bool {
+						return env.Name == "POD_IP" && env.ValueFrom != nil &&
+							env.ValueFrom.FieldRef != nil &&
+							env.ValueFrom.FieldRef.FieldPath == "status.podIP"
+					})))
 				}
 				g.Expect(hasChecksumSidecar).To(BeTrue(), "checksum sidecar should be present")
 			}, timeout, interval).Should(Succeed())
@@ -2597,7 +2602,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 				checksumRule := np.Spec.Ingress[1]
 				g.Expect(checksumRule.From).To(HaveLen(1))
 				g.Expect(checksumRule.Ports).To(HaveLen(1))
-				g.Expect(checksumRule.Ports[0].Port.IntValue()).To(Equal(configChecksumPort))
+				g.Expect(checksumRule.Ports[0].Port.IntValue()).To(Equal(int(configChecksumPort)))
 			}, timeout, interval).Should(Succeed())
 		})
 

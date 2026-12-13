@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -47,9 +48,11 @@ type configReloadPlan struct {
 // without a restart, so the safe default stays a pod restart.
 //
 // "template" and "group" use homeassistant.reload_all: it reloads every domain
-// that supports a reload action (including template and group), and also
-// reloads the core configuration. The other entries use the narrow reload
-// service for that section.
+// that supports a reload action, including an already-loaded template or group
+// integration, and also reloads the core configuration. Adding either section
+// for the first time still requires a restart because the integration has not
+// registered its reload service yet. Logger has no runtime reload service, so
+// it is deliberately absent and changes restart the pod.
 var sectionReloadServices = map[string]string{
 	"automation":     "automation.reload",
 	"script":         "script.reload",
@@ -66,7 +69,6 @@ var sectionReloadServices = map[string]string{
 	"counter":        "counter.reload",
 	"zone":           "zone.reload",
 	"person":         "person.reload",
-	"logger":         "homeassistant.reload_core_config",
 }
 
 // homeassistantCoreReloadService applies changes to the non-critical keys of
@@ -76,99 +78,62 @@ const homeassistantCoreReloadService = "homeassistant.reload_core_config"
 // homeassistantReloadAllService is the fallback used when the user explicitly
 // forces hot-reload for a change that normally requires a restart. It reloads
 // every component Home Assistant can reload, but cannot apply settings that
-// genuinely need a new process (name, time zone, auth_providers).
+// genuinely need a new process (name, time zone, auth_providers, MFA modules or
+// packages).
 const homeassistantReloadAllService = "homeassistant.reload_all"
 
 // planConfigReload parses the old and new configuration and returns either the
 // reload services that can apply the change or a restart decision.
 //
-// Only the homeassistant: keys that Home Assistant cannot apply at runtime
-// (name, time_zone and auth_providers) force a restart. Every other section
-// with a reload service is applied through that service. A new/removed
-// integration or any other section without a reload service keeps the safe
-// restart fallback.
+// Only sections Home Assistant can genuinely reload are applied at runtime.
+// Startup-only homeassistant: keys, http: on the YAML delivery path, sections
+// without a reload service, and the first appearance of template/group force a
+// restart.
 func planConfigReload(oldConfig, newConfig string) (configReloadPlan, error) {
-	var oldYAML, newYAML map[string]interface{}
-
-	if err := yaml.Unmarshal([]byte(oldConfig), &oldYAML); err != nil {
+	oldYAML, oldDoc, err := parseConfigDocument(oldConfig)
+	if err != nil {
 		return restartPlan(fmt.Sprintf("failed to parse old config: %v", err)),
 			fmt.Errorf("failed to parse old config: %w", err)
 	}
-	if err := yaml.Unmarshal([]byte(newConfig), &newYAML); err != nil {
+	newYAML, newDoc, err := parseConfigDocument(newConfig)
+	if err != nil {
 		return restartPlan(fmt.Sprintf("failed to parse new config: %v", err)),
 			fmt.Errorf("failed to parse new config: %w", err)
 	}
 
-	if oldYAML == nil {
-		oldYAML = make(map[string]interface{})
-	}
-	if newYAML == nil {
-		newYAML = make(map[string]interface{})
-	}
+	return buildConfigReloadPlan(
+		oldYAML, newYAML,
+		canonicalConfigSections(oldDoc),
+		canonicalConfigSections(newDoc),
+	), nil
+}
 
-	// Collect the union of top-level keys so additions, removals and
-	// modifications are all classified by the same per-section rules.
-	sortedKeys := sortedConfigKeys(oldYAML, newYAML)
-
+func buildConfigReloadPlan(
+	oldYAML, newYAML map[string]interface{},
+	oldSections, newSections map[string]string,
+) configReloadPlan {
 	// service -> section keeps the dispatch deterministic and prevents a
 	// broad homeassistant.reload_all from being mixed with narrower calls.
 	actions := make(map[string]string)
 
-	for _, key := range sortedKeys {
+	for _, key := range sortedConfigKeys(oldYAML, newYAML) {
+		if !configSectionChanged(oldSections, newSections, key) {
+			continue
+		}
 		oldSection, oldExists := oldYAML[key]
 		newSection, newExists := newYAML[key]
-
-		switch key {
-		case "homeassistant":
-			if !oldExists || !newExists {
-				return restartPlan("homeassistant section added or removed"), nil
-			}
-			changed, critical := homeassistantSectionChanged(oldSection, newSection)
-			if critical {
-				return restartPlan("critical homeassistant key changed"), nil
-			}
-			if changed {
-				actions[homeassistantCoreReloadService] = key
-			}
-		case "http":
-			// http: has per-key semantics: TLS/server settings need a restart,
-			// while proxy settings are handled through the core reload path on
-			// older Home Assistant. On 2026.8+ the section is delivered through
-			// the API path and stripped from both sides before this comparison.
-			// A missing side is treated as an empty map so that adding or
-			// removing the section is classified by its keys, not wholesale.
-			oldMap, oldIsMap := oldSection.(map[string]interface{})
-			newMap, newIsMap := newSection.(map[string]interface{})
-			if (oldExists && !oldIsMap) || (newExists && !newIsMap) {
-				return restartPlan("http section has an unexpected shape"), nil
-			}
-			if oldMap == nil {
-				oldMap = map[string]interface{}{}
-			}
-			if newMap == nil {
-				newMap = map[string]interface{}{}
-			}
-			changed, critical := httpSectionChanged(oldMap, newMap)
-			if critical {
-				return restartPlan("critical http key changed"), nil
-			}
-			if changed {
-				actions[homeassistantCoreReloadService] = key
-			}
-		default:
-			if oldExists == newExists && reflect.DeepEqual(oldSection, newSection) {
-				continue
-			}
-			service, reloadable := sectionReloadServices[key]
-			if !reloadable {
-				return restartPlan(fmt.Sprintf("section %q cannot be reloaded", key)), nil
-			}
+		service, restart, reason := classifyChangedSection(
+			key, oldSection, newSection, oldExists, newExists)
+		if restart {
+			return restartPlan(reason)
+		}
+		if service != "" {
 			actions[service] = key
 		}
 	}
 
 	if len(actions) == 0 {
-		return configReloadPlan{}, nil
+		return configReloadPlan{}
 	}
 
 	// homeassistant.reload_all already reloads every reloadable domain, so a
@@ -177,7 +142,7 @@ func planConfigReload(oldConfig, newConfig string) (configReloadPlan, error) {
 		return configReloadPlan{Actions: []configReloadAction{{
 			Section: "multiple",
 			Service: homeassistantReloadAllService,
-		}}}, nil
+		}}}
 	}
 
 	services := make([]string, 0, len(actions))
@@ -193,7 +158,148 @@ func planConfigReload(oldConfig, newConfig string) (configReloadPlan, error) {
 			Service: service,
 		})
 	}
-	return plan, nil
+	return plan
+}
+
+// classifyChangedSection maps one canonically changed top-level section to a
+// reload service or a restart decision.
+func classifyChangedSection(
+	key string,
+	oldSection, newSection interface{},
+	oldExists, newExists bool,
+) (service string, restart bool, reason string) {
+	switch key {
+	case "homeassistant":
+		if !oldExists || !newExists {
+			return "", true, "homeassistant section added or removed"
+		}
+		_, critical := homeassistantSectionChanged(oldSection, newSection)
+		if critical {
+			return "", true, "critical homeassistant key changed"
+		}
+		// A canonical difference with equal decoded maps is a tag-only change
+		// (for example switching a value to !secret). The decoded map cannot
+		// see it, but the running process still needs to apply the new file.
+		return homeassistantCoreReloadService, false, ""
+	case "http":
+		// homeassistant.reload_core_config processes only the homeassistant:
+		// section and does not reinitialize the HTTP server. On the API path
+		// http: is stripped before planning, so every change reaching this
+		// branch is a YAML-path change that needs a restart.
+		return "", true, "http configuration changed on the YAML delivery path"
+	default:
+		service, reloadable := sectionReloadServices[key]
+		if !reloadable {
+			return "", true, fmt.Sprintf("section %q cannot be reloaded", key)
+		}
+		if service == homeassistantReloadAllService && yamlSectionMissingOrEmpty(oldSection, oldExists) {
+			return "", true, fmt.Sprintf("first %q section requires restart", key)
+		}
+		return service, false, ""
+	}
+}
+
+// parseConfigDocument decodes content into both a map (for per-key
+// classification) and the original yaml.Node tree (for tag-aware comparison).
+func parseConfigDocument(content string) (map[string]interface{}, *yaml.Node, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
+		return nil, nil, err
+	}
+	if doc.Kind == 0 {
+		doc = yaml.Node{
+			Kind:    yaml.DocumentNode,
+			Content: []*yaml.Node{{Kind: yaml.MappingNode}},
+		}
+	}
+
+	var decoded map[string]interface{}
+	if err := doc.Decode(&decoded); err != nil {
+		return nil, nil, err
+	}
+	if decoded == nil {
+		decoded = make(map[string]interface{})
+	}
+	return decoded, &doc, nil
+}
+
+// canonicalConfigSections returns a tag-aware canonical representation of each
+// top-level section. It ignores comments, formatting and mapping order while
+// preserving YAML tags such as !secret and !include, which map decoding drops.
+func canonicalConfigSections(doc *yaml.Node) map[string]string {
+	sections := make(map[string]string)
+	if doc == nil || len(doc.Content) == 0 {
+		return sections
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return sections
+	}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		sections[root.Content[i].Value] = canonicalYAMLNode(root.Content[i+1])
+	}
+	return sections
+}
+
+func canonicalYAMLNode(node *yaml.Node) string {
+	if node == nil {
+		return "null"
+	}
+	switch node.Kind {
+	case yaml.DocumentNode:
+		if len(node.Content) == 0 {
+			return "empty"
+		}
+		return canonicalYAMLNode(node.Content[0])
+	case yaml.MappingNode:
+		entries := make([]string, 0, len(node.Content)/2)
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			entries = append(entries, fmt.Sprintf("%q:%q",
+				canonicalYAMLNode(node.Content[i]),
+				canonicalYAMLNode(node.Content[i+1])))
+		}
+		sort.Strings(entries)
+		return "map{" + strings.Join(entries, ",") + "}"
+	case yaml.SequenceNode:
+		entries := make([]string, len(node.Content))
+		for i, child := range node.Content {
+			entries[i] = canonicalYAMLNode(child)
+		}
+		return "seq[" + strings.Join(entries, ",") + "]"
+	case yaml.AliasNode:
+		return "alias{" + canonicalYAMLNode(node.Alias) + "}"
+	case yaml.ScalarNode:
+		return fmt.Sprintf("scalar{%q,%q}", node.Tag, node.Value)
+	default:
+		return fmt.Sprintf("node{%d,%q,%q}", node.Kind, node.Tag, node.Value)
+	}
+}
+
+// configSectionChanged reports whether a top-level section changed without
+// relying on decoded maps, which lose custom YAML tags.
+func configSectionChanged(oldSections, newSections map[string]string, key string) bool {
+	oldFingerprint, oldExists := oldSections[key]
+	newFingerprint, newExists := newSections[key]
+	return oldExists != newExists || oldFingerprint != newFingerprint
+}
+
+// yamlSectionMissingOrEmpty reports whether a section was absent, null or an
+// empty mapping/sequence/string. Such a section cannot have registered its
+// integration reload service yet.
+func yamlSectionMissingOrEmpty(section interface{}, exists bool) bool {
+	if !exists || section == nil {
+		return true
+	}
+	switch value := section.(type) {
+	case map[string]interface{}:
+		return len(value) == 0
+	case []interface{}:
+		return len(value) == 0
+	case string:
+		return strings.TrimSpace(value) == ""
+	default:
+		return false
+	}
 }
 
 // sortedConfigKeys returns the sorted union of top-level keys from the old and
@@ -236,8 +342,9 @@ func needsRestart(oldConfig, newConfig string) (bool, error) {
 }
 
 // homeassistantSectionChanged classifies changes under the top-level
-// homeassistant: section. Only name, time_zone and auth_providers need a new
-// process; everything else is applied by homeassistant.reload_core_config.
+// homeassistant: section. name, time_zone, auth_providers, auth_mfa_modules and
+// packages need a new process; everything else is applied by
+// homeassistant.reload_core_config.
 func homeassistantSectionChanged(old, new interface{}) (changed bool, critical bool) {
 	oldMap, oldOk := old.(map[string]interface{})
 	newMap, newOk := new.(map[string]interface{})
@@ -258,46 +365,4 @@ func homeassistantSectionChanged(old, new interface{}) (changed bool, critical b
 		return true, false
 	}
 	return false, false
-}
-
-// httpSectionChanged classifies changes under the top-level http: section.
-func httpSectionChanged(old, new interface{}) (changed bool, critical bool) {
-	oldMap, oldOk := old.(map[string]interface{})
-	newMap, newOk := new.(map[string]interface{})
-
-	if !oldOk || !newOk {
-		return true, true
-	}
-
-	allKeys := make(map[string]bool)
-	for key := range oldMap {
-		allKeys[key] = true
-	}
-	for key := range newMap {
-		allKeys[key] = true
-	}
-
-	reloadableChanged := false
-	for key := range allKeys {
-		oldVal, oldHas := oldMap[key]
-		newVal, newHas := newMap[key]
-		if oldHas == newHas && reflect.DeepEqual(oldVal, newVal) {
-			continue
-		}
-
-		switch {
-		case criticalHttpKeys[key]:
-			return true, true
-		case reloadableHttpKeys[key]:
-			reloadableChanged = true
-		default:
-			// A key outside both classifications changed (added, removed, or
-			// modified) — this project has no hot-reload rule for it, so the
-			// safe default is to require a restart rather than silently
-			// ignoring the change or assuming hot-reload applies.
-			return true, true
-		}
-	}
-
-	return reloadableChanged, false
 }

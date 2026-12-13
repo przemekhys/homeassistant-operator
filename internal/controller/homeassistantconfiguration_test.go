@@ -2349,13 +2349,13 @@ prometheus:
 	})
 
 	Context("Changing http: keys", func() {
-		It("should NOT require restart when changing trusted_proxies (hot-reloadable)", func() {
+		It("should require restart when changing trusted_proxies on the YAML path", func() {
 			oldConfig := "http:\n  trusted_proxies:\n    - 10.0.0.0/8\n"
 			newConfig := "http:\n  trusted_proxies:\n    - 10.0.0.0/8\n    - 192.168.0.0/16\n"
 
 			result, err := needsRestart(oldConfig, newConfig)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result).To(BeFalse(), "changing trusted_proxies should be hot-reloadable")
+			Expect(result).To(BeTrue(), "changing trusted_proxies should require restart")
 		})
 
 		It("should require restart when changing ssl_certificate (critical key)", func() {
@@ -2367,18 +2367,18 @@ prometheus:
 			Expect(result).To(BeTrue(), "changing ssl_certificate should require restart")
 		})
 
-		It("should NOT require restart when the operator injects default trusted proxies", func() {
+		It("should require restart when the operator injects default trusted proxies", func() {
 			// Regression: injectTrustedProxies adds use_x_forwarded_for and
 			// trusted_proxies from scratch (no prior http: section) the first time
-			// Ingress/Gateway exposure is enabled — this must stay hot-reloadable,
-			// not trigger a pod restart.
+			// Ingress/Gateway exposure is enabled. Core reload does not
+			// reinitialize the HTTP server, so this needs a restart.
 			oldConfig := "homeassistant:\n  name: Test\n"
 			newConfig := "homeassistant:\n  name: Test\nhttp:\n  use_x_forwarded_for: true\n" +
 				"  trusted_proxies:\n    - 10.0.0.0/8\n    - 172.16.0.0/12\n    - 192.168.0.0/16\n"
 
 			result, err := needsRestart(oldConfig, newConfig)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result).To(BeFalse(), "adding default trusted proxies should be hot-reloadable")
+			Expect(result).To(BeTrue(), "adding default trusted proxies should require restart")
 		})
 	})
 
