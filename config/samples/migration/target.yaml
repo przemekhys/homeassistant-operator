@@ -11,3 +11,19 @@ spec:
       enabled: true
   bootstrap:
     enabled: false
+---
+# The HomeAssistant controller requires the <target>-config configuration
+# before it creates the target StatefulSet. Without it the target stays in the
+# named WaitingForConfiguration state.
+apiVersion: ha.homeassistant.io/v1
+kind: HomeAssistantConfiguration
+metadata:
+  name: ha-new-config
+  namespace: home
+spec:
+  homeAssistantRef:
+    name: ha-new
+  configuration: |
+    homeassistant:
+      name: Home
+      unit_system: metric

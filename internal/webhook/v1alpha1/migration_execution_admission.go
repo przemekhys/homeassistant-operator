@@ -17,12 +17,30 @@ import (
 // history. It is an additional identity boundary to the object validator.
 type MigrationExecutionAdmission struct {
 	OperatorUsername string
-	CLIUsernames     map[string]struct{}
-	WorkerUsernames  map[string]struct{}
-	StageWorkers     map[string]string
-	decoder          admission.Decoder
+	// CLIUsernames holds Kubernetes authenticated usernames (including
+	// service-account usernames and interactive/OIDC usernames).
+	CLIUsernames map[string]struct{}
+	// CLIGroups holds authenticated groups. Group membership is read from the
+	// admission request, never from client-supplied object data.
+	CLIGroups       map[string]struct{}
+	WorkerUsernames map[string]struct{}
+	StageWorkers    map[string]string
+	decoder         admission.Decoder
 }
 
+// MigrationAdmissionIdentities configures the identity boundary for migration
+// execution history. Empty CLI lists admit no CLI approvers; operators must opt
+// in explicitly. The operator identity remains the only writer of status.
+type MigrationAdmissionIdentities struct {
+	OperatorUsername string
+	CLIUsernames     []string
+	CLIGroups        []string
+	WorkerUsernames  []string
+	WorkerBase       string
+}
+
+// SetupMigrationExecutionAdmissionWithManager keeps the service-account-only
+// signature for existing callers.
 func SetupMigrationExecutionAdmissionWithManager(
 	mgr ctrl.Manager,
 	operatorUsername string,
@@ -30,41 +48,56 @@ func SetupMigrationExecutionAdmissionWithManager(
 	workerUsernames []string,
 	workerBase ...string,
 ) error {
-	if strings.TrimSpace(operatorUsername) == "" {
+	base := ""
+	if len(workerBase) > 0 {
+		base = workerBase[0]
+	}
+	return SetupMigrationExecutionAdmission(mgr, MigrationAdmissionIdentities{
+		OperatorUsername: operatorUsername,
+		CLIUsernames:     cliUsernames,
+		WorkerUsernames:  workerUsernames,
+		WorkerBase:       base,
+	})
+}
+
+func SetupMigrationExecutionAdmission(mgr ctrl.Manager, identities MigrationAdmissionIdentities) error {
+	if strings.TrimSpace(identities.OperatorUsername) == "" {
 		return fmt.Errorf("migration execution operator identity unavailable")
 	}
-	workers := make(map[string]struct{}, len(workerUsernames))
-	for _, username := range workerUsernames {
-		if username = strings.TrimSpace(username); username != "" {
-			workers[username] = struct{}{}
-		}
-	}
-	cli := make(map[string]struct{}, len(cliUsernames))
-	for _, username := range cliUsernames {
-		if username = strings.TrimSpace(username); username != "" {
-			cli[username] = struct{}{}
-		}
-	}
+	workers := trimIdentitySet(identities.WorkerUsernames)
 	if len(workers) == 0 {
 		return fmt.Errorf("migration execution worker identities unavailable")
 	}
-	base := "migration-worker-backup"
-	if len(workerBase) > 0 && workerBase[0] != "" {
-		base = workerBase[0]
+	cli := trimIdentitySet(identities.CLIUsernames)
+	groups := trimIdentitySet(identities.CLIGroups)
+	base := identities.WorkerBase
+	if base == "" {
+		base = "migration-worker-backup"
 	}
-	stages, err := stageWorkerMap(workerUsernames, base)
+	stages, err := stageWorkerMap(identities.WorkerUsernames, base)
 	if err != nil {
 		return err
 	}
 	handler := &MigrationExecutionAdmission{
-		OperatorUsername: operatorUsername,
+		OperatorUsername: identities.OperatorUsername,
 		CLIUsernames:     cli,
+		CLIGroups:        groups,
 		WorkerUsernames:  workers,
 		StageWorkers:     stages,
 		decoder:          admission.NewDecoder(mgr.GetScheme()),
 	}
 	mgr.GetWebhookServer().Register("/validate-migration-execution", &admission.Webhook{Handler: handler})
 	return nil
+}
+
+func trimIdentitySet(values []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			set[value] = struct{}{}
+		}
+	}
+	return set
 }
 
 func (h *MigrationExecutionAdmission) Handle(_ context.Context, req admission.Request) admission.Response {
@@ -89,7 +122,7 @@ func (h *MigrationExecutionAdmission) Handle(_ context.Context, req admission.Re
 	if !executionHistoryChanged(&old, &current) {
 		return admission.Allowed("execution history unchanged")
 	}
-	if identityAllowed(h.CLIUsernames, req.UserInfo.Username, req.Namespace) {
+	if identityAllowedForRequest(h.CLIUsernames, h.CLIGroups, req) {
 		if cliMayAppendOnlyApproval(&old, &current) {
 			return admission.Allowed("migration CLI records an approved lifecycle stage")
 		}
@@ -145,6 +178,26 @@ func identityAllowed(identities map[string]struct{}, username, namespace string)
 	for expected := range identities {
 		if matchesServiceAccount(expected, username, namespace) {
 			return true
+		}
+	}
+	return false
+}
+
+// identityAllowedForRequest accepts an explicitly configured authenticated
+// username or group. Service-account entries retain their namespace wildcard
+// semantics; plain usernames and groups are matched exactly.
+func identityAllowedForRequest(
+	usernames, groups map[string]struct{}, req admission.Request,
+) bool {
+	username := req.UserInfo.Username
+	if identityAllowed(usernames, username, req.Namespace) {
+		return true
+	}
+	for group := range groups {
+		for _, member := range req.UserInfo.Groups {
+			if group == member {
+				return true
+			}
 		}
 	}
 	return false

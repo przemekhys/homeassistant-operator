@@ -126,8 +126,8 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 		Spec: corev1.PodSpec{
 			AutomountServiceAccountToken: &no,
 			Containers: []corev1.Container{
-				{Name: "ha", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
-				{Name: "counter", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", Command: []string{"python", "/test/proxy.py"}, VolumeMounts: []corev1.VolumeMount{{Name: "counter", MountPath: "/test", ReadOnly: true}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8124)}}, PeriodSeconds: 1}},
+				{Name: "ha", Image: migrationHAImage(), VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
+				{Name: "counter", Image: migrationHAImage(), Command: []string{"python", "/test/proxy.py"}, VolumeMounts: []corev1.VolumeMount{{Name: "counter", MountPath: "/test", ReadOnly: true}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8124)}}, PeriodSeconds: 1}},
 			},
 			Volumes: []corev1.Volume{
 				{Name: "config", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
@@ -193,7 +193,7 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 			name, role = "allowed", "trusted-probe"
 		}
 		script := fmt.Sprintf("import urllib.request,sys,time\nok=False\nfor _ in range(%d):\n try:\n  urllib.request.urlopen('http://%s:8124/counts',timeout=3); ok=True\n except Exception: pass\n if ok: break\n time.sleep(1)\nsys.exit(0 if ok==%s else 1)", map[bool]int{true: 15, false: 1}[allowed], sourcePod.Status.PodIP, map[bool]string{true: "True", false: "False"}[allowed])
-		create(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{"role": role}}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "probe", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", Command: []string{"python", "-c", script}}}}})
+		create(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{"role": role}}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "probe", Image: migrationHAImage(), Command: []string{"python", "-c", script}}}}})
 		// The trusted probe retries inside its one-shot container. A retry in the
 		// test loop would only observe the same failed Pod and would not wait for
 		// the CNI to admit its IP. The negative case remains one attempt because
@@ -244,7 +244,8 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 	target := &hav1.HomeAssistant{
 		ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: ns},
 		Spec: hav1.HomeAssistantSpec{
-			Alpha: &hav1.AlphaSpec{MigrationRestore: &hav1.MigrationRestoreAlphaSpec{Enabled: true}},
+			Version: migrationHAVersion(),
+			Alpha:   &hav1.AlphaSpec{MigrationRestore: &hav1.MigrationRestoreAlphaSpec{Enabled: true}},
 		},
 	}
 	create(target)
@@ -422,7 +423,11 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evidence.Validation == nil || evidence.Validation.Profile != migration.ArchiveValidationProfile {
+	wantProfile, ok := migration.ArchiveProfileForVersion(migrationHAVersion())
+	if !ok {
+		t.Fatalf("HA version %s has no archive profile", migrationHAVersion())
+	}
+	if evidence.Validation == nil || evidence.Validation.Profile != wantProfile {
 		t.Fatal("archive validation missing")
 	}
 	var counts map[string]int

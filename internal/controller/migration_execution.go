@@ -244,7 +244,7 @@ func (o *homelabMigrationExecutor) Start(ctx context.Context, op *ha.HomeAssista
 		return startProductionMigrationWorker(ctx, o.writer, o.reader, o.scheme, fresh, request,
 			o.options.Image, serviceAccount, fresh.Spec.ArchiveStorage.PVCName)
 	}
-	if err := ensureMigrationArchivePVC(ctx, o.writer, o.scheme, fresh, request, o.options.ArchiveSize, nil); err != nil {
+	if err := ensureMigrationArchivePVC(ctx, o.writer, o.scheme, fresh, request, o.options.ArchiveSize, archiveStorageClass(fresh)); err != nil {
 		return err
 	}
 	return startProductionMigrationWorker(ctx, o.writer, o.reader, o.scheme, fresh, request,

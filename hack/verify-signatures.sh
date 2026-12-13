@@ -10,6 +10,7 @@
 # Requires: cosign, gh, crane (or skopeo) to resolve the image manifest digest.
 set -euo pipefail
 
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="${REPO:-przemekhys/homeassistant-operator}"
 REGISTRY="${REGISTRY:-ghcr.io}"
 IMAGE="${REGISTRY}/${REPO}"
@@ -48,10 +49,10 @@ cosign verify \
   --certificate-oidc-issuer "$ISSUER" \
   "${CHART_REF#oci://}@${CHART_DIGEST}"
 
-echo "==> Verifying checksums.txt bundle and installation manifest from the ${VERSION} GitHub Release"
+echo "==> Verifying checksums.txt bundle and release assets from the ${VERSION} GitHub Release"
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
-gh release download "$VERSION" --repo "$REPO" -p 'install.yaml' -p 'checksums.txt*' --dir "$WORKDIR"
+gh release download "$VERSION" --repo "$REPO" -p 'install.yaml' -p 'checksums.txt*' -p 'ha-operator-migrate_*' --dir "$WORKDIR"
 cosign verify-blob \
   --bundle "$WORKDIR/checksums.txt.sigstore.json" \
   --certificate-identity-regexp "$IDENTITY_REGEXP" \
@@ -59,5 +60,13 @@ cosign verify-blob \
   "$WORKDIR/checksums.txt"
 awk '$2 == "kustomize-manifest" && $3 == "install.yaml" { print substr($1, 8) "  install.yaml"; found = 1 } END { exit !found }' \
   "$WORKDIR/checksums.txt" | (cd "$WORKDIR" && sha256sum -c -)
+"$root/hack/test-migration-release.sh" "$WORKDIR/checksums.txt" "$IMAGE_TAG" "$WORKDIR"
 
-echo "✅ all signatures verified for ${VERSION} (image, chart, checksums bundle, installation manifest)."
+AMD64="$WORKDIR/ha-operator-migrate_${IMAGE_TAG}_linux_amd64"
+if [[ -x "$AMD64" ]]; then
+  echo "==> Smoke-testing the published amd64 migration CLI"
+  "$AMD64" version --output json
+  "$AMD64" --help >/dev/null
+fi
+
+echo "✅ all signatures verified for ${VERSION} (image, chart, checksums bundle, installation manifest, migration CLI assets)."

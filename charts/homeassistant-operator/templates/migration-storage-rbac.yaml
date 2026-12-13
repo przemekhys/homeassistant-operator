@@ -4,6 +4,12 @@ kind: ClusterRole
 metadata:
   name: {{ include "homeassistant-operator.fullname" . }}-migration-storage-reader
 rules:
+  # Migration preflight may observe a Deployment source in addition to the
+  # StatefulSet permission in the main manager role. Read-only and only when
+  # migration execution is enabled.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["persistentvolumes"]
     verbs: ["get"]

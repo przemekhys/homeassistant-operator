@@ -125,7 +125,7 @@ func validateArchiveMetadata(data []byte, expected archiveMetadataExpectation) e
 	if migrationprotocol.Decode(data, &m) != nil {
 		return errInvalidArchiveStructure
 	}
-	if m.Version != 2 || m.HomeAssistant.Version != "2026.11.0" {
+	if m.Version != 2 || !SupportedHomeAssistantVersion(m.HomeAssistant.Version) {
 		return errUnsupportedArchiveProfile
 	}
 	if (expected.Date != "" && m.Date != expected.Date) || m.Slug != expected.Slug || m.Type != "partial" ||

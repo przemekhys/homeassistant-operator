@@ -54,7 +54,7 @@ func TestMigrationExecutionAdmissionEnvtest(t *testing.T) {
 		t.Fatal(err)
 	}
 	grantMigrationOperator(t, ctx, adminClient)
-	startMigrationExecutionWebhook(t, ctx, cfg, scheme, env, operatorUsername)
+	startMigrationExecutionWebhook(t, ctx, cfg, scheme, env, operatorUsername, []string{"alice"}, []string{"migration-approvers"})
 	operatorConfig := rest.CopyConfig(cfg)
 	operatorConfig.Impersonate = rest.ImpersonationConfig{UserName: operatorUsername}
 	k8sClient, err := client.New(operatorConfig, client.Options{Scheme: scheme})
@@ -102,6 +102,46 @@ func TestMigrationExecutionAdmissionEnvtest(t *testing.T) {
 		!strings.Contains(err.Error(), "forbidden") {
 		t.Fatalf("worker approval update must be forbidden before admission, got %v", err)
 	}
+
+	// An interactive user with RBAC but no admission opt-in is rejected by the
+	// identity boundary, while the explicitly configured user is allowed.
+	grantMigrationIdentity(t, ctx, adminClient, rbacv1.Subject{Kind: "User", Name: "bob"})
+	grantMigrationIdentity(t, ctx, adminClient, rbacv1.Subject{Kind: "User", Name: "alice"})
+	approval := op.DeepCopy()
+	approval.Spec.Approvals = append(approval.Spec.Approvals, hav1alpha1.MigrationApproval{
+		ID: "source-stop", Digest: op.Spec.ReportID, SourceUID: op.Spec.SourceWorkload.UID, Approved: true,
+	})
+	bobClient := impersonatedClient(t, cfg, scheme, rest.ImpersonationConfig{UserName: "bob"})
+	if err := bobClient.Update(ctx, approval.DeepCopy()); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("unconfigured user must be denied by admission, got %v", err)
+	}
+	aliceClient := impersonatedClient(t, cfg, scheme, rest.ImpersonationConfig{UserName: "alice"})
+	if err := aliceClient.Update(ctx, approval); err != nil {
+		t.Fatalf("configured CLI user approval rejected: %v", err)
+	}
+}
+
+func impersonatedClient(t *testing.T, cfg *rest.Config, scheme *runtime.Scheme, impersonate rest.ImpersonationConfig) client.Client {
+	t.Helper()
+	impersonated := rest.CopyConfig(cfg)
+	impersonated.Impersonate = impersonate
+	k8sClient, err := client.New(impersonated, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k8sClient
+}
+
+func grantMigrationIdentity(t *testing.T, ctx context.Context, k8sClient client.Client, subject rbacv1.Subject) {
+	t.Helper()
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration-" + subject.Name, Namespace: "default"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "migration-operator"},
+		Subjects:   []rbacv1.Subject{subject},
+	}
+	if err := k8sClient.Create(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func grantMigrationOperator(t *testing.T, ctx context.Context, k8sClient client.Client) {
@@ -127,7 +167,7 @@ func grantMigrationOperator(t *testing.T, ctx context.Context, k8sClient client.
 	}
 }
 
-func startMigrationExecutionWebhook(t *testing.T, ctx context.Context, cfg *rest.Config, scheme *runtime.Scheme, env *envtest.Environment, operatorUsername string) {
+func startMigrationExecutionWebhook(t *testing.T, ctx context.Context, cfg *rest.Config, scheme *runtime.Scheme, env *envtest.Environment, operatorUsername string, cliUsers, cliGroups []string) {
 	t.Helper()
 	options := env.WebhookInstallOptions
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
@@ -140,13 +180,15 @@ func startMigrationExecutionWebhook(t *testing.T, ctx context.Context, cfg *rest
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SetupMigrationExecutionAdmissionWithManager(
-		mgr,
-		operatorUsername,
-		[]string{"system:serviceaccount:default:migration-cli"},
-		[]string{"system:serviceaccount:default:migration-worker"},
-		"migration-worker",
-	); err != nil {
+	if err := SetupMigrationExecutionAdmission(mgr, MigrationAdmissionIdentities{
+		OperatorUsername: operatorUsername,
+		// Interactive usernames are configured separately from the
+		// service-account list; group membership comes from the request.
+		CLIUsernames:    append([]string{"system:serviceaccount:default:migration-cli"}, cliUsers...),
+		CLIGroups:       cliGroups,
+		WorkerUsernames: []string{"system:serviceaccount:default:migration-worker"},
+		WorkerBase:      "migration-worker",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := SetupHomeAssistantMigrationWebhookWithManager(mgr); err != nil {

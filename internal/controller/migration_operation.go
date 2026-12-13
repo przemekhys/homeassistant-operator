@@ -534,9 +534,9 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 							}
 							if err := starter.Start(ctx, migration, request); err != nil {
 								if errors.Is(err, errMigrationStartPrecondition) {
-									ctrl.LoggerFrom(ctx).Info("migration worker start precondition not met", "stage", stage, "reason", err.Error())
 									// Refused before the attempt marker: nothing was
-									// started and it will be evaluated again.
+									// started and it will be evaluated again. The
+									// transition log below fires only on change.
 									phase, reason = "Blocked", "OnboardingStartPreconditionUnmet"
 									break attemptStages
 								}
@@ -609,6 +609,7 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 			changed = true
 		}
 		if changed {
+			ctrl.LoggerFrom(ctx).Info("migration phase changed", "phase", phase, "reason", reason)
 			if err := r.Status().Update(ctx, migration); err != nil {
 				return ctrl.Result{}, err
 			}

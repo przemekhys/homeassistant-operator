@@ -65,7 +65,7 @@ func TestMigrationTargetIsolationOnCluster(t *testing.T) {
 	}
 	create(policy) // Must exist before the target is started.
 	no := false
-	image := "ghcr.io/home-assistant/home-assistant:2026.11.0"
+	image := migrationHAImage()
 	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: ns, Labels: map[string]string{"ha.homeassistant.io/migration-target": "target-id"}}, Spec: corev1.PodSpec{
 		AutomountServiceAccountToken: &no, Containers: []corev1.Container{{Name: "listener", Image: image, Command: []string{"python", "-m", "http.server", "8123"}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8123)}}, PeriodSeconds: 1}}},
 	}}
@@ -198,7 +198,7 @@ func TestMigrationVerificationManagerNetworkPolicyOnCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 	no := false
-	image := "ghcr.io/home-assistant/home-assistant:2026.11.0"
+	image := migrationHAImage()
 	if override := os.Getenv("HA_MIGRATION_ISOLATION_IMAGE"); override != "" {
 		image = override
 	}

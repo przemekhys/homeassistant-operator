@@ -84,14 +84,16 @@ func acceptedBackupDispatched(op *ha.HomeAssistantMigration, r ha.MigrationExecu
 
 func validatedDescriptorMatches(d ArchiveDescriptor, e BackupSourceEvidence, r ha.MigrationExecutionRequest) bool {
 	digest, err := migrationprotocol.Digest(e)
-	if err != nil || d.Version != "v1" || d.OperationUID != e.OperationUID || d.RequestID != r.RequestID ||
+	profile, profileOK := ArchiveProfileForVersion(e.HomeAssistantVersion)
+	if err != nil || !profileOK || d.Version != "v1" || d.OperationUID != e.OperationUID || d.RequestID != r.RequestID ||
 		d.SourceID != r.SourceID || d.PVCUID != e.PVCUID || d.JobID != e.JobID || d.BackupID != e.BackupID ||
 		d.AgentID != e.AgentID || d.ScopeDigest != r.ScopeDigest || d.Size != e.Size || d.Filename != "backup.tar" ||
-		d.DatabaseIncluded != e.IncludeDatabase || !d.Protected || !migrationprotocol.ValidDigest(d.Digest) || d.Validation == nil {
+		d.DatabaseIncluded != e.IncludeDatabase || !d.Protected || !migrationprotocol.ValidDigest(d.Digest) || d.Validation == nil ||
+		!SupportedArchiveProfile(d.Validation.Profile) {
 		return false
 	}
 	want := ArchiveValidation{
-		Profile: ArchiveValidationProfile, ValidatorVersion: ArchiveValidatorVersion, CiphertextDigest: d.Digest,
+		Profile: profile, ValidatorVersion: ArchiveValidatorVersion, CiphertextDigest: d.Digest,
 		SourceEvidenceDigest: digest, KeyRef: *r.RecoveryKey, PayloadAuthenticated: true, StructureValid: true,
 	}
 	return reflect.DeepEqual(*d.Validation, want)
