@@ -252,6 +252,23 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 	}
 	reloadPending = reloadPending || syncedContent
 
+	// Make the helper baseline durable before the ConfigMap replaces the YAML that
+	// described the previous helper set. An externally modified ConfigMap is
+	// excluded: its extra helpers were never managed through this resource.
+	helperBaseline := oldConfig
+	if syncedContent {
+		helperBaseline = ""
+	}
+	helperPlan, err := r.prepareHelperRegistry(ctx, config, canonicalContent, helperBaseline)
+	if err != nil {
+		log.Error(err, "Failed to persist helper entity registry baseline")
+		setHelperPruneCondition(config, err)
+		if statusErr := r.Status().Update(ctx, config); statusErr != nil {
+			log.Error(statusErr, "Failed to update status")
+		}
+		return ctrl.Result{}, err
+	}
+
 	// Create or update the ConfigMap
 	if err := r.reconcileGeneratedConfigMap(ctx, config, canonicalContent); err != nil {
 		log.Error(err, "Failed to reconcile generated ConfigMap")
@@ -282,14 +299,8 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 	// for helpers that no longer exist in the configuration. This is independent
 	// of the reload outcome above: a failed prune is retried with a requeue so it
 	// never blocks the configuration status from reporting a successful apply.
-	// An externally modified ConfigMap is excluded from the baseline: its extra
-	// helpers were never managed through this resource.
-	helperBaseline := oldConfig
-	if syncedContent {
-		helperBaseline = ""
-	}
 	var helperRegistryErr error
-	if err := r.reconcileHelperRegistry(ctx, config, ha, canonicalContent, helperBaseline); err != nil {
+	if err := r.finalizeHelperRegistry(ctx, config, ha, helperPlan); err != nil {
 		helperRegistryErr = err
 		log.Error(err, "Failed to reconcile helper entity registry")
 	}
@@ -321,12 +332,21 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 		return ctrl.Result{}, err
 	}
 
-	if helperRegistryErr != nil {
-		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
-	}
+	log.Info("Reconciled HomeAssistantConfiguration")
+	return helperRegistryResult(helperRegistryErr, httpResult), nil
+}
 
-	log.Info("Successfully reconciled HomeAssistantConfiguration")
-	return httpResult, nil
+// helperRegistryResult turns a helper-registry outcome into the reconcile
+// result. Capability limitations do not get a timed retry; transient failures
+// and retained live entries do.
+func helperRegistryResult(err error, httpResult ctrl.Result) ctrl.Result {
+	if err == nil {
+		return httpResult
+	}
+	if !helperPruneRetryable(err) {
+		return httpResult
+	}
+	return ctrl.Result{RequeueAfter: 30 * time.Second}
 }
 
 // reconcileGeneratedConfigMap creates or updates the ConfigMap containing

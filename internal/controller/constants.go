@@ -81,9 +81,11 @@ const (
 	eventHTTPConfigForeignChange  = "HTTPConfigForeignChange"
 
 	// Helper entity registry pruning (HomeAssistantConfiguration): condition and reasons.
-	conditionHelperPruneReady = "HelperPruneReady"
-	reasonHelperPruneComplete = "HelperPruneComplete"
-	reasonHelperPruneFailed   = "HelperPruneFailed"
+	conditionHelperPruneReady    = "HelperPruneReady"
+	reasonHelperPruneComplete    = "HelperPruneComplete"
+	reasonHelperPruneFailed      = "HelperPruneFailed"
+	reasonHelperPrunePending     = "HelperPrunePending"
+	reasonHelperPruneUnsupported = "HelperPruneUnsupported"
 
 	// TLS / cert-manager integration condition types
 	conditionCertManagerAvailable = "CertManagerAvailable"
