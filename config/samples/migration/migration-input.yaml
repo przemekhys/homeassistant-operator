@@ -5,10 +5,16 @@ sourceWorkload:
 archiveStorage:
   pvcName: home-assistant-migration-archive
   descriptorName: home-assistant-migration-archive
+  # Optional. Set this when the cluster has zero or multiple default
+  # StorageClasses; preflight never guesses between defaults.
+  # storageClassName: longhorn
 targetVerificationSecret:
   name: ha-target-verification-token
   key: token
 verification:
+  # Selectors must exist in the right registry: entity IDs for
+  # EntityRegistryIdentity/TodoItems, a config-entry ID for
+  # IntegrationEntryIdentity. States such as zone.home are not registry entries.
   - kind: EntityRegistryIdentity
     id: todo.migration_probe
   - kind: IntegrationEntryIdentity

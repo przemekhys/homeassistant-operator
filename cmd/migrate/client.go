@@ -48,8 +48,13 @@ func migrationKubeClientWithOptions(kubeconfig, contextName string) (client.Clie
 	return kube, scheme, nil
 }
 
+// migrationRESTConfig resolves credentials with the standard kubectl rules.
+// Explicit flags win over the active context; an explicit path or context that
+// cannot be resolved is an error and never falls back to another cluster.
 func migrationRESTConfig(kubeconfig, contextName string) (*rest.Config, error) {
 	if kubeconfig == "" && contextName == "" {
+		// controller-runtime covers KUBECONFIG, in-cluster, and ~/.kube/config,
+		// including exec/auth-provider credential refresh.
 		return ctrlconfig.GetConfig()
 	}
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()

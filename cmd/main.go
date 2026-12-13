@@ -79,6 +79,21 @@ func getenvOr(key, def string) string {
 	return def
 }
 
+// splitTrimmed parses a comma-separated list, dropping empty entries.
+func splitTrimmed(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	values := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			values = append(values, part)
+		}
+	}
+	return values
+}
+
 // ensureWebhookSecret creates an empty Opaque Secret for the self-managed webhook
 // serving certificate when it does not already exist. cert-controller updates this
 // Secret but never creates it, so the operator bootstraps it here — keeping it out
@@ -579,7 +594,18 @@ func main() {
 					}
 				}
 			}
-			if err := webhookhav1alpha1.SetupMigrationExecutionAdmissionWithManager(mgr, operatorUsername, cliUsernames, workerUsernames, workerBase); err != nil {
+			// Additional interactive identities are explicit opt-ins. An empty
+			// list adds nothing; RBAC and the append-only approval check remain
+			// mandatory regardless of how the caller authenticated.
+			cliUsers := splitTrimmed(getenvOr("MIGRATION_CLI_USERS", ""))
+			cliGroups := splitTrimmed(getenvOr("MIGRATION_CLI_GROUPS", ""))
+			if err := webhookhav1alpha1.SetupMigrationExecutionAdmission(mgr, webhookhav1alpha1.MigrationAdmissionIdentities{
+				OperatorUsername: operatorUsername,
+				CLIUsernames:     append(cliUsernames, cliUsers...),
+				CLIGroups:        cliGroups,
+				WorkerUsernames:  workerUsernames,
+				WorkerBase:       workerBase,
+			}); err != nil {
 				setupLog.Error(err, "unable to create webhook", "webhook", "MigrationExecutionAdmission")
 				os.Exit(1)
 			}

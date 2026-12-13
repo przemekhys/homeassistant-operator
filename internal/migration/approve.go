@@ -4,12 +4,19 @@ import (
 	"context"
 	"fmt"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 )
+
+// approvalRetryAttempts bounds how many times a transient resourceVersion
+// conflict may be retried. A retry is allowed only while the approval identity
+// (operation, stage and every bound digest) stays identical; any change forces
+// a new human decision instead of silently approving different evidence.
+const approvalRetryAttempts = 5
 
 func CreateApprovalPreview(ctx context.Context, reader client.Reader, namespace, name, stage string) (migrationprotocol.ApprovalPreview, error) {
 	op := &hav1alpha1.HomeAssistantMigration{}
@@ -21,63 +28,124 @@ func CreateApprovalPreview(ctx context.Context, reader client.Reader, namespace,
 
 // ApproveStage reads the operation immediately before recording an approval.
 // It never reuses client-supplied preview data, so a changed operation must be
-// reviewed again. Update uses the read resourceVersion for optimistic
-// concurrency and leaves unrelated spec fields intact.
+// reviewed again. A bounded retry tolerates a concurrent status write, but it
+// re-reads and rejects any change to the approval's bound evidence.
 func ApproveStage(ctx context.Context, kube client.Client, namespace, name, stage string) (migrationprotocol.ApprovalPreview, error) {
-	op := &hav1alpha1.HomeAssistantMigration{}
-	if err := kube.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, op); err != nil {
-		return migrationprotocol.ApprovalPreview{}, err
+	var baseline *approvalBinding
+	for attempt := 0; attempt < approvalRetryAttempts; attempt++ {
+		op := &hav1alpha1.HomeAssistantMigration{}
+		if err := kube.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, op); err != nil {
+			return migrationprotocol.ApprovalPreview{}, err
+		}
+		preview, digest, err := readApprovalBinding(op, stage)
+		if err != nil {
+			return migrationprotocol.ApprovalPreview{}, err
+		}
+		if baseline == nil {
+			baseline = &approvalBinding{preview: preview, digest: digest}
+		} else if !baseline.matches(preview, digest) {
+			return migrationprotocol.ApprovalPreview{}, fmt.Errorf(
+				"migration evidence changed while recording the approval; review the current state and confirm again",
+			)
+		}
+		if approvalRecorded(op, preview, digest) {
+			return preview, nil
+		}
+		op.Spec.Approvals = append(op.Spec.Approvals, approvalFor(preview, digest))
+		if err := kube.Update(ctx, op); err == nil {
+			return preview, nil
+		} else if !apierrors.IsConflict(err) {
+			return migrationprotocol.ApprovalPreview{}, fmt.Errorf("record approval: %w", err)
+		}
 	}
+	return migrationprotocol.ApprovalPreview{}, fmt.Errorf(
+		"record approval: concurrent updates did not settle; review the operation and retry",
+	)
+}
+
+// ApplyApprovalPreview records a saved review. The saved preview must match the
+// authoritative operation at the start. A concurrent status write may change
+// only the resourceVersion; the durable review identity still has to match.
+func ApplyApprovalPreview(ctx context.Context, kube client.Client, namespace, name string, preview migrationprotocol.ApprovalPreview) error {
+	var baseline *approvalBinding
+	for attempt := 0; attempt < approvalRetryAttempts; attempt++ {
+		op := &hav1alpha1.HomeAssistantMigration{}
+		if err := kube.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, op); err != nil {
+			return err
+		}
+		digest := approvalDigest(op, preview)
+		if approvalRecorded(op, preview, digest) {
+			return nil
+		}
+		current, digest, err := readApprovalBinding(op, preview.ApprovalID)
+		if err != nil {
+			return fmt.Errorf("approval preview is stale or does not match authoritative operation")
+		}
+		if baseline == nil {
+			// The first read is the saved preview: resourceVersion is part of
+			// its staleness fence, not of the durable approval identity.
+			saved := approvalBinding{preview: preview, digest: digest}
+			if current.ResourceVersion != preview.ResourceVersion || !saved.matches(current, digest) {
+				return fmt.Errorf("approval preview is stale or does not match authoritative operation")
+			}
+			baseline = &saved
+		} else if !baseline.matches(current, digest) {
+			return fmt.Errorf("migration evidence changed while recording the approval; review the current state and confirm again")
+		}
+		op.Spec.Approvals = append(op.Spec.Approvals, approvalFor(current, digest))
+		if err := kube.Update(ctx, op); err == nil {
+			return nil
+		} else if !apierrors.IsConflict(err) {
+			return err
+		}
+	}
+	return fmt.Errorf("record approval: concurrent updates did not settle; review the operation and retry")
+}
+
+type approvalBinding struct {
+	preview migrationprotocol.ApprovalPreview
+	digest  string
+}
+
+func (b approvalBinding) matches(preview migrationprotocol.ApprovalPreview, digest string) bool {
+	return b.preview.ReviewID == preview.ReviewID &&
+		b.preview.OperationUID == preview.OperationUID &&
+		b.preview.ApprovalID == preview.ApprovalID &&
+		b.preview.TargetUID == preview.TargetUID &&
+		b.preview.SourceUID == preview.SourceUID &&
+		b.preview.ArchiveDigest == preview.ArchiveDigest &&
+		b.preview.ScopeDigest == preview.ScopeDigest &&
+		b.preview.VerificationDigest == preview.VerificationDigest &&
+		b.preview.ResultDigest == preview.ResultDigest &&
+		b.digest == digest
+}
+
+func readApprovalBinding(op *hav1alpha1.HomeAssistantMigration, stage string) (migrationprotocol.ApprovalPreview, string, error) {
 	preview, err := migrationprotocol.NewApprovalPreview(op, stage)
 	if err != nil {
-		return migrationprotocol.ApprovalPreview{}, err
+		return migrationprotocol.ApprovalPreview{}, "", err
 	}
-	digest := approvalDigest(op, preview)
+	return preview, approvalDigest(op, preview), nil
+}
+
+func approvalRecorded(op *hav1alpha1.HomeAssistantMigration, preview migrationprotocol.ApprovalPreview, digest string) bool {
 	for _, approval := range op.Spec.Approvals {
 		if approval.ID == preview.ApprovalID && approval.Approved &&
 			approval.Digest == digest && approval.TargetUID == preview.TargetUID &&
 			approval.SourceUID == preview.SourceUID && approval.ArchiveDigest == preview.ArchiveDigest &&
 			approval.ScopeDigest == preview.ScopeDigest && approval.VerificationDigest == preview.VerificationDigest {
-			return preview, nil
+			return true
 		}
 	}
-	op.Spec.Approvals = append(op.Spec.Approvals, hav1alpha1.MigrationApproval{
+	return false
+}
+
+func approvalFor(preview migrationprotocol.ApprovalPreview, digest string) hav1alpha1.MigrationApproval {
+	return hav1alpha1.MigrationApproval{
 		ID: preview.ApprovalID, Digest: digest, TargetUID: preview.TargetUID,
 		SourceUID: preview.SourceUID, ArchiveDigest: preview.ArchiveDigest, ScopeDigest: preview.ScopeDigest,
 		VerificationDigest: preview.VerificationDigest, Approved: true,
-	})
-	if err := kube.Update(ctx, op); err != nil {
-		return migrationprotocol.ApprovalPreview{}, fmt.Errorf("record approval: %w", err)
 	}
-	return preview, nil
-}
-
-func ApplyApprovalPreview(ctx context.Context, kube client.Client, namespace, name string, preview migrationprotocol.ApprovalPreview) error {
-	op := &hav1alpha1.HomeAssistantMigration{}
-	if err := kube.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, op); err != nil {
-		return err
-	}
-	digest := approvalDigest(op, preview)
-	for _, approval := range op.Spec.Approvals {
-		if approval.ID == preview.ApprovalID && approval.Approved &&
-			approval.Digest == digest && approval.TargetUID == preview.TargetUID &&
-			approval.SourceUID == preview.SourceUID && approval.ArchiveDigest == preview.ArchiveDigest &&
-			approval.ScopeDigest == preview.ScopeDigest && approval.VerificationDigest == preview.VerificationDigest {
-			return nil
-		}
-	}
-	current, err := migrationprotocol.NewApprovalPreview(op, preview.ApprovalID)
-	if err != nil || current.ReviewID != preview.ReviewID || current.OperationUID != preview.OperationUID ||
-		current.ResourceVersion != preview.ResourceVersion {
-		return fmt.Errorf("approval preview is stale or does not match authoritative operation")
-	}
-	digest = approvalDigest(op, current)
-	op.Spec.Approvals = append(op.Spec.Approvals, hav1alpha1.MigrationApproval{
-		ID: current.ApprovalID, Digest: digest, TargetUID: current.TargetUID,
-		SourceUID: current.SourceUID, ArchiveDigest: current.ArchiveDigest, ScopeDigest: current.ScopeDigest,
-		VerificationDigest: current.VerificationDigest, Approved: true,
-	})
-	return kube.Update(ctx, op)
 }
 
 func approvalDigest(op *hav1alpha1.HomeAssistantMigration, preview migrationprotocol.ApprovalPreview) string {

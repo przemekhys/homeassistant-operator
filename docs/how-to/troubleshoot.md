@@ -48,7 +48,7 @@ The window resets automatically after 30 minutes or on the first successful HA c
 
 ## HomeAssistant stuck in `WaitingForConfiguration`
 
-A `HomeAssistant` CR requires a `HomeAssistantConfiguration` CR with a matching `spec.homeAssistantRef.name` in the same namespace (since v0.3.0). Without it the status stays `WaitingForConfiguration` and requeues every 5s.
+A `HomeAssistant` CR requires a `HomeAssistantConfiguration` CR with a matching `spec.homeAssistantRef.name` in the same namespace (since v0.3.0). Without it the status stays `WaitingForConfiguration` with an actionable message, and the controller uses a low-frequency fallback requeue rather than a tight loop.
 
 ```sh
 # List HomeAssistantConfigurations and check spec.homeAssistantRef.name matches "home"

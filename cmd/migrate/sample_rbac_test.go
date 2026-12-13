@@ -32,6 +32,9 @@ func TestSampleCLIRBACProvidesImportAndSourceReads(t *testing.T) {
 		binding.Subjects[0].Name != account.Name || binding.Subjects[0].Namespace != role.Namespace {
 		t.Fatal("sample RoleBinding does not bind the dedicated CLI account")
 	}
+	if account.Name != "migration-cli" {
+		t.Fatalf("sample ServiceAccount = %q, want the operator default migration-cli", account.Name)
+	}
 	has := func(group, resource, verb string) bool {
 		for _, rule := range role.Rules {
 			for _, g := range rule.APIGroups {

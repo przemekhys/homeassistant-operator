@@ -4,7 +4,7 @@
 
 ## Prerequisites
 
-A `HomeAssistantConfiguration` CR with a matching `spec.homeAssistantRef.name` must exist before or alongside the `HomeAssistant` CR. Without it, the operator sets status to `WaitingForConfiguration` and requeues every 5 seconds.
+A `HomeAssistantConfiguration` CR with a matching `spec.homeAssistantRef.name` must exist before or alongside the `HomeAssistant` CR. Without it, the operator sets the named `WaitingForConfiguration` condition with an instruction to create the configuration, and uses a low-frequency fallback requeue instead of a tight loop.
 
 ## Minimal example
 

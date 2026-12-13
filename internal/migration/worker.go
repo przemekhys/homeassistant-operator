@@ -112,8 +112,8 @@ func observeWorkerProfile(ctx context.Context, source backupProfileReader, token
 	for {
 		config, err := source.GetConfig(ctx, token)
 		if err == nil {
-			if config == nil || config.Version != "2026.11.0" {
-				return fmt.Errorf("UnsupportedArchiveProfile")
+			if config == nil || !SupportedHomeAssistantVersion(config.Version) {
+				return UnsupportedVersionError(config.Version)
 			}
 			return nil
 		}

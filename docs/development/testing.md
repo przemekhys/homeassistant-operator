@@ -268,6 +268,18 @@ the chart/manager and creates the disposable source/target fixture. This
 separation prevents ordinary local e2e runs from accidentally operating a
 user's cluster.
 
+`TestMigrationRestoreFullOnCluster` and the backup scenarios use
+`MIGRATION_HA_VERSION` to select the container image (default `2026.11.0`).
+Run the restore scenario with another version only when qualifying it in the
+operator compatibility policy:
+
+```sh
+MIGRATION_HA_VERSION=2026.12.2 HA_MIGRATION_RESTORE_CLUSTER=true \
+  MIGRATION_WORKER_IMAGE=<imported-worker-image> \
+  go test ./test/e2e -run TestMigrationRestoreFullOnCluster -v -timeout 30m
+```
+
+
 ### Native backup validation record
 
 - **2026-11-05:** `HA_VERSION=2026.10.4 make test-e2e-backup

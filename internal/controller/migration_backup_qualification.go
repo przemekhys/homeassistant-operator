@@ -217,7 +217,11 @@ func (o *migrationBackupQualification) Start(
 	if r.Stage != "backup" || o.options.VerifyIsolation(ctx, op) != nil {
 		return fmt.Errorf("backup qualification isolation unavailable")
 	}
-	if err := ensureMigrationArchivePVC(ctx, o.kube, o.scheme, op, r, o.options.ArchiveSize, o.options.StorageClass); err != nil {
+	storageClass := archiveStorageClass(op)
+	if storageClass == nil {
+		storageClass = o.options.StorageClass
+	}
+	if err := ensureMigrationArchivePVC(ctx, o.kube, o.scheme, op, r, o.options.ArchiveSize, storageClass); err != nil {
 		return err
 	}
 	return startMigrationWorker(

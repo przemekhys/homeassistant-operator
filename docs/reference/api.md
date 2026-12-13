@@ -2366,6 +2366,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `pvcName` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br /> |
 | `descriptorName` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `storageClassName` _string_ | StorageClassName selects the class for an operator-created archive PVC.<br />It is required only when the cluster has zero or multiple default<br />classes. Existing bound PVCs remain validated by ownership and isolation. |  | MaxLength: 253 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 
 
 #### MigrationEvidenceReference

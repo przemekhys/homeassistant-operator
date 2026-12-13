@@ -1,13 +1,13 @@
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: migration-cli-user
+  name: migration-cli
   namespace: home
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: migration-cli-user
+  name: migration-cli
   namespace: home
 rules:
   - apiGroups: [""]
@@ -43,21 +43,25 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: migration-cli-user
+  name: migration-cli
   namespace: home
 subjects:
+  # The operator default admits the service account named migration-cli.
+  # For an interactive kubectl user, replace this subject with kind: User and
+  # allow the name via MIGRATION_CLI_USERS (or kind: Group with
+  # MIGRATION_CLI_GROUPS). RBAC alone does not satisfy admission.
   - kind: ServiceAccount
-    name: migration-cli-user
+    name: migration-cli
     namespace: home
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: migration-cli-user
+  name: migration-cli
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: migration-cli-user-preflight
+  name: migration-cli-preflight
 rules:
   - apiGroups: [""]
     resources: ["persistentvolumes"]
@@ -72,12 +76,12 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: migration-cli-user-preflight
+  name: migration-cli-preflight
 subjects:
   - kind: ServiceAccount
-    name: migration-cli-user
+    name: migration-cli
     namespace: home
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: migration-cli-user-preflight
+  name: migration-cli-preflight

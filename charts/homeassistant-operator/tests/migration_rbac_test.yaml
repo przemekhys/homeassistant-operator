@@ -1,0 +1,25 @@
+suite: migration RBAC
+templates:
+  - templates/migration-storage-rbac.yaml
+tests:
+  - it: grants read-only Deployment access when migration execution is enabled
+    set:
+      migration.execution.enabled: true
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["deployments"]
+            verbs: ["get"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["persistentvolumes"]
+            verbs: ["get"]
+  - it: renders no migration RBAC when execution is disabled
+    asserts:
+      - hasDocuments:
+          count: 0

@@ -230,6 +230,7 @@ func newImportCommand() *cobra.Command {
 					TargetVerificationCredential: targetCredential,
 					ArchiveStorage: &hav1alpha1.MigrationArchiveStorage{
 						PVCName: config.ArchiveStorage.PVCName, DescriptorName: config.ArchiveStorage.DescriptorName,
+						StorageClassName: config.ArchiveStorage.StorageClassName,
 					},
 					Verification: verification,
 				}

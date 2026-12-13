@@ -25,6 +25,16 @@ migration:
     serviceAccount: migration-worker-backup
     # Capacity of operator-created restore archive PVCs.
     archiveSize: 1Gi
+    # Authenticated users and groups allowed to record one migration approval.
+    # Empty lists add no interactive identities. Kubernetes RBAC is still
+    # required, and an approval can only append an approved lifecycle stage.
+    cliUsers: []
+    cliGroups: []
+    # Optional override of the ServiceAccount identities allowed to record
+    # approvals. Empty keeps the operator default ("migration-cli").
+    cliServiceAccounts: []
+    # Optional override of the worker ServiceAccount identities.
+    workerServiceAccounts: []
 
 # -- Number of operator replicas. The operator has no leader election across
 # replicas, so values above 1 are not supported.
