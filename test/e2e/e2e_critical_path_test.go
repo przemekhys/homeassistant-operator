@@ -156,6 +156,9 @@ spec:
     automation: !include automations.yaml
     scene: !include scenes.yaml
     script: !include scripts.yaml
+    input_boolean:
+      e2e_hot_reload:
+        name: E2E Hot Reload
 `, configName, namespace, haName)
 		Expect(utils.ApplyYAML(configYAML, namespace)).To(Succeed())
 
@@ -936,7 +939,7 @@ spec:
 			initialHash = hash
 		}, utils.StatusUpdateTimeout, reconcileInterval).Should(Succeed())
 
-		By("Updating HAConfig with reloadable change (logger section)")
+		By("Updating HAConfig with a reloadable input_boolean change")
 		updateYAML := fmt.Sprintf(`apiVersion: ha.homeassistant.io/v1
 kind: HomeAssistantConfiguration
 metadata:
@@ -952,8 +955,9 @@ spec:
     automation: !include automations.yaml
     scene: !include scenes.yaml
     script: !include scripts.yaml
-    logger:
-      default: info
+    input_boolean:
+      e2e_hot_reload:
+        name: E2E Hot Reload Updated
 `, configName, namespace, haName)
 		Expect(utils.ApplyYAML(updateYAML, namespace)).To(Succeed())
 
