@@ -1065,32 +1065,36 @@ func (c *Client) CheckConfig(ctx context.Context, token string) error {
 		// Check for "errors" field (array)
 		if errors, ok := resultObj["errors"].([]interface{}); ok && len(errors) > 0 {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation errors: %v", errors),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation errors: %v", errors),
+				InvalidConfiguration: true,
 			}
 		}
 
 		// Check for "errors" field (string)
 		if errorStr, ok := resultObj["errors"].(string); ok && errorStr != "" {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation error: %s", errorStr),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation error: %s", errorStr),
+				InvalidConfiguration: true,
 			}
 		}
 
 		// Check for "error" field (string)
 		if errorStr, ok := resultObj["error"].(string); ok && errorStr != "" {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation error: %s", errorStr),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation error: %s", errorStr),
+				InvalidConfiguration: true,
 			}
 		}
 
 		// Check for "message" field (string)
 		if message, ok := resultObj["message"].(string); ok && message != "" {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation message: %s", message),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation message: %s", message),
+				InvalidConfiguration: true,
 			}
 		}
 
@@ -1156,6 +1160,20 @@ func (c *Client) postServiceWithToken(
 	}
 
 	return nil
+}
+
+// CallService invokes a Home Assistant service with an empty JSON body.
+// It is used for idempotent reload actions selected from a configuration diff.
+func (c *Client) CallService(
+	ctx context.Context,
+	token, domain, service string,
+) error {
+	return c.postServiceWithToken(
+		ctx,
+		fmt.Sprintf("/api/services/%s/%s", domain, service),
+		token,
+		fmt.Sprintf("failed to call %s.%s", domain, service),
+	)
 }
 
 // ReloadCoreConfig triggers a hot-reload of Home Assistant core

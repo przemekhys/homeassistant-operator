@@ -39,6 +39,11 @@ const (
 	// HomeAssistantConfiguration controllers
 	configHashAnnotationKey = "ha.homeassistant.io/config-hash"
 
+	// configReloadPendingAnnotationKey marks ConfigMap content restored by the
+	// operator after an external edit. It is cleared only after a reload or
+	// restart request has been issued, so a failed hot reload is retried.
+	configReloadPendingAnnotationKey = "ha.homeassistant.io/config-reload-pending"
+
 	// userAnnotationsAnnotationKey and userLabelsAnnotationKey - Used by HomeAssistant controller
 	userAnnotationsAnnotationKey = "ha.homeassistant.io/user-annotations"
 	userLabelsAnnotationKey      = "ha.homeassistant.io/user-labels"

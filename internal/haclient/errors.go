@@ -35,6 +35,10 @@ type Error struct {
 	Message    string
 	StatusCode int
 	Err        error
+	// InvalidConfiguration marks a configuration validation failure parsed from
+	// a successful check_config response. It is a permanent rejection, not a
+	// transient transport error.
+	InvalidConfiguration bool
 }
 
 func (e *Error) Error() string {

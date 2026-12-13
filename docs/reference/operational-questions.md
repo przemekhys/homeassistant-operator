@@ -41,7 +41,7 @@ label in the standard metrics.
 |---------------------------|----------|------|----------------------|
 | `homeassistant` | `HomeAssistant` | Instance lifecycle: PVC, StatefulSet, Service, NetworkPolicy, TLS/exposure, bootstrap and credentials, backup configuration and observation, ban recovery | Yes — REST and WebSocket |
 | `homeassistantsecrets` | `HomeAssistantSecrets` | Composes `secrets.yaml` into a generated ConfigMap and a StatefulSet hash annotation | No |
-| `homeassistantconfiguration` | `HomeAssistantConfiguration` | Generates `configuration.yaml`, chooses hot reload or restart, validates and reloads the core configuration | Yes — REST |
+| `homeassistantconfiguration` | `HomeAssistantConfiguration` | Generates `configuration.yaml`, chooses hot reload or restart, validates it and reloads the changed sections | Yes — REST |
 | `homeassistantautomation` | `HomeAssistantAutomation` | Writes one automation through the REST config API and removes it on delete | Yes — REST |
 | `homeassistantscene` | `HomeAssistantScene` | Writes one scene through the REST config API | Yes — REST |
 | `homeassistantscript` | `HomeAssistantScript` | Writes one script through the REST config API | Yes — REST |
@@ -191,7 +191,7 @@ panels `Ready`, `Not ready`, `Degraded`; events listed in [Events](events.md).
 | Question | Status | How to answer | Limits |
 |----------|--------|---------------|--------|
 | REC-1 | available | Shared method. `Ready=False` with reason `InvalidConfiguration` or `ReloadFailed` is a real failure; `HomeAssistantResourceNotReady` fires after 10 minutes. | `ReloadFailed` is only reported for an explicitly requested hot reload; under `auto` a failure falls back to restart and may end as `Ready=True`. |
-| REC-2 | available | Shared method. The hot-reload path polls for up to about 100 seconds while kubelet syncs the ConfigMap, so a long call here is expected and visible. | The histogram mixes the sync wait, validation and reload into one value. |
+| REC-2 | available | Shared method. The hot-reload path polls for up to about 200 seconds while kubelet syncs the ConfigMap and verifies the file's SHA-256 in the pod, so a long call here is expected and visible. | The histogram mixes the checksum wait, validation and reload into one value. |
 | API-1 | available | Shared method; `operation` separates `config_validate`, `reload` and HTTP-config reads/writes. | Each reconcile may call several operations; group by `operation` before reading the rate. |
 | API-2 | available | Shared method plus the condition reasons. A `4xx` reload rejection is distinguishable from `5xx`/`network`, and the `reload` result separates hot reload from restart. | A rejected reload and a broken configuration file can still share a reason; the node detail is not a label. |
 | API-3 | available | Shared method; `operation="reload"` measures the core reload call. | The histogram measures the HTTP call, not the kubelet sync wait inside the reconcile. |

@@ -95,7 +95,7 @@ func (r *HomeAssistantConfigurationReconciler) decideHTTPConfigPath(
 // httpConfigClient builds a Home Assistant client for the given instance, using
 // the reconciler's NewHAClient override when set (tests) or a plain client.
 func (r *HomeAssistantConfigurationReconciler) httpConfigClient(ha *hav1.HomeAssistant) *haclient.Client {
-	url := r.buildHomeAssistantURL(ha)
+	url := buildHomeAssistantURL(ha)
 	if r.NewHAClient != nil {
 		return r.NewHAClient(url)
 	}

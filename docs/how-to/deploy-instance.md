@@ -246,6 +246,7 @@ It also reserves these mount paths in the Home Assistant container:
 
 - `/config`
 - `/config/configuration.yaml`
+- `/config/configuration.d`
 - `/config/recorder_db_url.yaml`
 - `/config/secrets.yaml`
 
@@ -328,6 +329,8 @@ spec:
     `hostNetwork: true` binds HA directly to the node's network interface. Use only on single-node clusters or when LAN device discovery is required.
 
     It also weakens `spec.alpha.networkPolicy.enabled` (see below): NetworkPolicy operates on pod IPs, so it does not restrict traffic arriving via the host's network interface. Combining both gives only partial isolation.
+
+    The configuration-checksum sidecar listens on TCP 8099 by default. If a node process already uses that port, set `configChecksumPort` in the Helm values (the operator passes it as `CONFIG_CHECKSUM_PORT`); the sidecar, checksum client and NetworkPolicy switch together.
 
 ## Control where the pod runs
 

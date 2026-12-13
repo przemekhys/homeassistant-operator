@@ -350,7 +350,7 @@ func TestRestartStrategyDoesNotEmitReloadSample(t *testing.T) {
 		testutil.ToFloat64(reloadTotal.WithLabelValues(reloadComponentCoreConfig, reloadResultFailed))
 
 	if err := reconciler.performConfigReload(
-		context.Background(), config, ha, "new-hash", "old configuration", "new configuration",
+		context.Background(), config, ha, "new-hash", "old configuration", "new configuration", false,
 	); err != nil {
 		t.Fatal(err)
 	}

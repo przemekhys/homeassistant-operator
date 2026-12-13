@@ -11,6 +11,10 @@ image:
 # each Secret in every namespace where a migration can run.
 imagePullSecrets: []
 
+# -- TCP port used by the per-instance configuration-checksum sidecar. Change it
+# when host networking is enabled and a node process already listens on 8099.
+configChecksumPort: 8099
+
 # -- Optional migration execution is disabled by default. The trusted homelab
 # profile does not require the admission webhook; enable it separately when
 # additional admission protection is desired.
