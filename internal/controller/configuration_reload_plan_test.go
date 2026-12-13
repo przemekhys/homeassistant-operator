@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,6 +216,33 @@ func TestPlanConfigReload(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCanonicalYAMLNodeSizeIsBounded(t *testing.T) {
+	const depth = 40
+	var input strings.Builder
+	input.WriteString("root: ")
+	for range depth {
+		input.WriteString("{n: ")
+	}
+	input.WriteString("value")
+	for range depth {
+		input.WriteString("}")
+	}
+	input.WriteString("\n")
+
+	_, doc, err := parseConfigDocument(input.String())
+	if err != nil {
+		t.Fatalf("parseConfigDocument() error = %v", err)
+	}
+	sections := canonicalConfigSections(doc)
+	fingerprint, ok := sections["root"]
+	if !ok {
+		t.Fatal("canonicalConfigSections() did not return the root section")
+	}
+	if len(fingerprint) > 256 {
+		t.Fatalf("canonical fingerprint grew to %d bytes for %d nested levels", len(fingerprint), depth)
 	}
 }
 

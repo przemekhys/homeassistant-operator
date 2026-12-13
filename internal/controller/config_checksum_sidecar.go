@@ -111,7 +111,8 @@ func (r *HomeAssistantReconciler) buildConfigChecksumSidecar(ha *hav1.HomeAssist
 			{
 				Name: "POD_IP",
 				ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{
-					FieldPath: "status.podIP",
+					APIVersion: "v1",
+					FieldPath:  "status.podIP",
 				}},
 			},
 		},

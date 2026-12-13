@@ -128,6 +128,76 @@ func TestUpdateConfigMapHashAnnotationForcesRestartOnSameHash(t *testing.T) {
 	}
 }
 
+func TestSyncConfigMapFromCRDSetsReloadPending(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := hav1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	config := &hav1.HomeAssistantConfiguration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "config", Namespace: "default", UID: "config-uid",
+		},
+		Spec: hav1.HomeAssistantConfigurationSpec{
+			HomeAssistantRef: hav1.HomeAssistantReference{Name: "home"},
+		},
+	}
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "home-configuration",
+			Namespace: "default",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "ha.homeassistant.io/v1",
+				Kind:       "HomeAssistantConfiguration",
+				Name:       config.Name,
+				UID:        config.UID,
+			}},
+		},
+		Data: map[string]string{configurationYamlKey: "externally-edited"},
+	}
+	reconciler := &HomeAssistantConfigurationReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(configMap).Build(),
+		Scheme: scheme,
+	}
+
+	restored, err := reconciler.syncConfigMapFromCRD(
+		context.Background(), config, "restored-content")
+	if err != nil {
+		t.Fatalf("syncConfigMapFromCRD() error = %v", err)
+	}
+	if !restored {
+		t.Fatal("syncConfigMapFromCRD() did not report restored content")
+	}
+
+	updated := &corev1.ConfigMap{}
+	if err := reconciler.Get(context.Background(), types.NamespacedName{
+		Name: "home-configuration", Namespace: "default",
+	}, updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Data[configurationYamlKey] != "restored-content" {
+		t.Fatalf("content = %q, want restored content", updated.Data[configurationYamlKey])
+	}
+	if updated.Annotations[configReloadPendingAnnotationKey] != "true" {
+		t.Fatal("reload-pending annotation was not set")
+	}
+
+	if err := reconciler.clearReloadPending(context.Background(), config); err != nil {
+		t.Fatalf("clearReloadPending() error = %v", err)
+	}
+	cleared := &corev1.ConfigMap{}
+	if err := reconciler.Get(context.Background(), types.NamespacedName{
+		Name: "home-configuration", Namespace: "default",
+	}, cleared); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cleared.Annotations[configReloadPendingAnnotationKey]; ok {
+		t.Fatal("reload-pending annotation was not cleared")
+	}
+}
+
 func TestIsPermanentConfigCheckError(t *testing.T) {
 	tests := []struct {
 		name string

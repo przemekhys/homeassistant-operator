@@ -237,6 +237,7 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 	// and on retry oldConfig == transformedConfig triggers the restart fallback instead
 	// of the correct hot-reload decision.
 	syncedContent := false
+	reloadPending := existingConfigMap.Annotations[configReloadPendingAnnotationKey] == "true"
 	if config.Status.ConfigHash == configHash {
 		var syncErr error
 		syncedContent, syncErr = r.syncConfigMapFromCRD(ctx, config, canonicalContent)
@@ -244,6 +245,7 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 			log.Error(syncErr, "Failed to sync ConfigMap from CRD")
 		}
 	}
+	reloadPending = reloadPending || syncedContent
 
 	// Create or update the ConfigMap
 	if err := r.reconcileGeneratedConfigMap(ctx, config, canonicalContent); err != nil {
@@ -263,22 +265,12 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 		return ctrl.Result{}, err
 	}
 
-	// Perform configuration reload if hash changed or if ConfigMap was restored from external edit
-	if (config.Status.ConfigHash != configHash || syncedContent) &&
-		!isDeliveryChannelSwitchOnly(oldHadHTTP, syncedContent, oldConfig, canonicalContent) {
-		if err := r.performConfigReload(ctx, config, ha, configHash, oldConfig, canonicalContent, syncedContent); err != nil {
-			log.Error(err, "Failed to reload configuration")
-			meta.SetStatusCondition(&config.Status.Conditions, metav1.Condition{
-				Type:               conditionTypeReady,
-				Status:             metav1.ConditionFalse,
-				Reason:             "ReloadFailed",
-				Message:            err.Error(),
-				ObservedGeneration: config.Generation,
-			})
-			setReconcilingTransition(&config.Status.Conditions, false, err.Error(), config.Generation)
-			_ = r.Status().Update(ctx, config)
-			return ctrl.Result{}, err
-		}
+	if err := r.applyConfigReload(
+		ctx, config, ha, configHash, oldConfig, canonicalContent,
+		reloadPending, syncedContent, oldHadHTTP,
+	); err != nil {
+		log.Error(err, "Failed to reload configuration")
+		return ctrl.Result{}, err
 	}
 
 	// Update status
@@ -675,8 +667,48 @@ func waitForRetry(ctx context.Context, d time.Duration) error {
 // shouldReloadConfig reports whether a reload must run. A content restored by
 // syncConfigMapFromCRD bypasses the same-hash guard even when the status hash
 // already matches.
-func shouldReloadConfig(statusHash, newHash string, syncedContent bool) bool {
-	return syncedContent || statusHash != newHash
+func shouldReloadConfig(statusHash, newHash string, reloadPending bool) bool {
+	return reloadPending || statusHash != newHash
+}
+
+// applyConfigReload decides whether a reload is needed and performs it. A pure
+// http delivery-channel switch is handled by reconcileHTTPConfig. Restored
+// content keeps its pending marker until a reload or restart request succeeds.
+func (r *HomeAssistantConfigurationReconciler) applyConfigReload(
+	ctx context.Context,
+	config *hav1.HomeAssistantConfiguration,
+	ha *hav1.HomeAssistant,
+	configHash, oldConfig, canonicalContent string,
+	reloadPending, syncedContent, oldHadHTTP bool,
+) error {
+	if config.Status.ConfigHash == configHash && !reloadPending {
+		return nil
+	}
+	if isDeliveryChannelSwitchOnly(oldHadHTTP, syncedContent, oldConfig, canonicalContent) {
+		if reloadPending {
+			return r.clearReloadPending(ctx, config)
+		}
+		return nil
+	}
+
+	if err := r.performConfigReload(
+		ctx, config, ha, configHash, oldConfig, canonicalContent, reloadPending,
+	); err != nil {
+		meta.SetStatusCondition(&config.Status.Conditions, metav1.Condition{
+			Type:               conditionTypeReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             "ReloadFailed",
+			Message:            err.Error(),
+			ObservedGeneration: config.Generation,
+		})
+		setReconcilingTransition(&config.Status.Conditions, false, err.Error(), config.Generation)
+		_ = r.Status().Update(ctx, config)
+		return err
+	}
+	if reloadPending {
+		return r.clearReloadPending(ctx, config)
+	}
+	return nil
 }
 
 // performConfigReload executes reload based on strategy
@@ -688,7 +720,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	newHash string,
 	oldConfig string,
 	canonicalContent string,
-	syncedContent bool,
+	reloadPending bool,
 ) error {
 	log := logf.FromContext(ctx)
 
@@ -701,7 +733,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	// A content change normally skips the reload when the status already holds
 	// the new hash. Content restored by syncConfigMapFromCRD must bypass that
 	// guard: Home Assistant may still be running the externally edited file.
-	if !shouldReloadConfig(config.Status.ConfigHash, newHash, syncedContent) {
+	if !shouldReloadConfig(config.Status.ConfigHash, newHash, reloadPending) {
 		log.V(1).Info("Configuration hash unchanged, no reload needed")
 		return nil
 	}
@@ -981,6 +1013,13 @@ func (r *HomeAssistantConfigurationReconciler) syncConfigMapFromCRD(
 		"configMapName", configMapName)
 
 	existingConfigMap.Data[configurationYamlKey] = canonicalContent
+	// Persist a durable marker: the restored content has not necessarily reached
+	// Home Assistant yet. A failed reload must be retried even after the
+	// ConfigMap content already matches the CRD again.
+	if existingConfigMap.Annotations == nil {
+		existingConfigMap.Annotations = make(map[string]string)
+	}
+	existingConfigMap.Annotations[configReloadPendingAnnotationKey] = "true"
 	// DO NOT update annotation hash here - it's managed by performConfigReload() only
 
 	if err := r.Update(ctx, existingConfigMap); err != nil {
@@ -990,6 +1029,33 @@ func (r *HomeAssistantConfigurationReconciler) syncConfigMapFromCRD(
 
 	log.Info("Successfully restored ConfigMap to CRD state", "configMapName", configMapName)
 	return true, nil
+}
+
+// clearReloadPending removes the durable marker once the restored content has
+// been applied (hot reload or restart request). It is best-effort: a failed
+// clear causes one extra idempotent reload on the next reconcile, never a stale
+// running configuration.
+func (r *HomeAssistantConfigurationReconciler) clearReloadPending(
+	ctx context.Context,
+	config *hav1.HomeAssistantConfiguration,
+) error {
+	configMapName := config.Spec.HomeAssistantRef.Name + generatedConfigmapSuffix
+	configMap := &corev1.ConfigMap{}
+	if err := r.Get(ctx, types.NamespacedName{
+		Name:      configMapName,
+		Namespace: config.Namespace,
+	}, configMap); err != nil {
+		if errors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if configMap.Annotations == nil ||
+		configMap.Annotations[configReloadPendingAnnotationKey] == "" {
+		return nil
+	}
+	delete(configMap.Annotations, configReloadPendingAnnotationKey)
+	return r.Update(ctx, configMap)
 }
 
 // findHomeAssistantConfigurationForConfigMap finds the HomeAssistantConfiguration

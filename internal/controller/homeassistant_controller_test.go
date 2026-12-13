@@ -1176,6 +1176,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 					g.Expect(sidecar.Env).To(ContainElement(Satisfy(func(env corev1.EnvVar) bool {
 						return env.Name == "POD_IP" && env.ValueFrom != nil &&
 							env.ValueFrom.FieldRef != nil &&
+							env.ValueFrom.FieldRef.APIVersion == "v1" &&
 							env.ValueFrom.FieldRef.FieldPath == "status.podIP"
 					})))
 				}

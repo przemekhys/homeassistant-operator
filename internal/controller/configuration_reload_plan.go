@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"reflect"
 	"sort"
@@ -248,31 +249,38 @@ func canonicalYAMLNode(node *yaml.Node) string {
 	switch node.Kind {
 	case yaml.DocumentNode:
 		if len(node.Content) == 0 {
-			return "empty"
+			return "doc:empty"
 		}
-		return canonicalYAMLNode(node.Content[0])
+		return "doc:" + canonicalYAMLNode(node.Content[0])
 	case yaml.MappingNode:
 		entries := make([]string, 0, len(node.Content)/2)
 		for i := 0; i+1 < len(node.Content); i += 2 {
-			entries = append(entries, fmt.Sprintf("%q:%q",
-				canonicalYAMLNode(node.Content[i]),
-				canonicalYAMLNode(node.Content[i+1])))
+			entries = append(entries, canonicalYAMLNode(node.Content[i])+
+				"="+canonicalYAMLNode(node.Content[i+1]))
 		}
 		sort.Strings(entries)
-		return "map{" + strings.Join(entries, ",") + "}"
+		return "map:" + canonicalDigest(strings.Join(entries, "\x00"))
 	case yaml.SequenceNode:
 		entries := make([]string, len(node.Content))
 		for i, child := range node.Content {
 			entries[i] = canonicalYAMLNode(child)
 		}
-		return "seq[" + strings.Join(entries, ",") + "]"
+		return "seq:" + canonicalDigest(strings.Join(entries, "\x00"))
 	case yaml.AliasNode:
-		return "alias{" + canonicalYAMLNode(node.Alias) + "}"
+		return "alias:" + canonicalYAMLNode(node.Alias)
 	case yaml.ScalarNode:
-		return fmt.Sprintf("scalar{%q,%q}", node.Tag, node.Value)
+		return "scalar:" + canonicalDigest(node.Tag+"\x00"+node.Value)
 	default:
-		return fmt.Sprintf("node{%d,%q,%q}", node.Kind, node.Tag, node.Value)
+		return fmt.Sprintf("node:%d:%s", node.Kind,
+			canonicalDigest(node.Tag+"\x00"+node.Value))
 	}
+}
+
+// canonicalDigest bounds every node fingerprint to a fixed size, so a deeply
+// nested value cannot grow the parent representation exponentially.
+func canonicalDigest(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return fmt.Sprintf("%x", sum)
 }
 
 // configSectionChanged reports whether a top-level section changed without
