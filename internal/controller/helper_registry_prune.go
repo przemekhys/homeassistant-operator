@@ -376,32 +376,40 @@ func helperEntityRefsFromAnnotationKey(
 	return out, true
 }
 
-// maxHelperRefsPerAnnotation bounds each helper-refs annotation. A very large
-// configuration must not block ConfigMap delivery on the annotation size limit;
-// after this cap the excess references are no longer tracked, so they will not
-// be pruned automatically. The cap is deterministic (sorted order) and only
-// affects pathological helper counts.
+// maxHelperRefsPerAnnotation is a secondary count bound; the serialized-byte
+// budget below is what actually protects the Kubernetes annotation limit.
 const maxHelperRefsPerAnnotation = 1024
 
+const (
+	maxCRAnnotationsBytes  = 256 * 1024
+	helperAnnotationMargin = 8 * 1024
+)
+
 func helperEntityRefsJSON(refs map[helperEntityRef]struct{}) string {
-	ordered := make([]helperEntityRef, 0, len(refs))
-	for ref := range refs {
-		ordered = append(ordered, ref)
-	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].Domain != ordered[j].Domain {
-			return ordered[i].Domain < ordered[j].Domain
-		}
-		if ordered[i].Platform == ordered[j].Platform {
-			return ordered[i].UniqueID < ordered[j].UniqueID
-		}
-		return ordered[i].Platform < ordered[j].Platform
-	})
+	return helperEntityRefsJSONWithBudget(refs, maxCRAnnotationsBytes)
+}
+
+func helperEntityRefsJSONWithBudget(refs map[helperEntityRef]struct{}, budget int) string {
+	ordered := sortedHelperRefs(refs)
 	if len(ordered) > maxHelperRefsPerAnnotation {
 		ordered = ordered[:maxHelperRefsPerAnnotation]
 	}
-	encoded, err := json.Marshal(ordered)
-	if err != nil {
+	if budget <= len("[]") {
+		return "[]"
+	}
+
+	low, high := 0, len(ordered)
+	for low < high {
+		mid := (low + high + 1) / 2
+		encoded, err := json.Marshal(ordered[:mid])
+		if err != nil || len(encoded) > budget {
+			high = mid - 1
+			continue
+		}
+		low = mid
+	}
+	encoded, err := json.Marshal(ordered[:low])
+	if err != nil || len(encoded) > budget {
 		return "[]"
 	}
 	return string(encoded)
@@ -440,6 +448,14 @@ func helperPruneEnabled(config *hav1.HomeAssistantConfiguration) bool {
 // entities are still live (or have no recorded state yet). The controller
 // schedules another reconcile instead of forgetting them.
 var errHelperPrunePending = errors.New("helper prune pending")
+
+// errHelperPruneWaiting means the configuration that drops a helper has not
+// been applied yet. Deletion stays deferred until a later confirmed apply.
+var errHelperPruneWaiting = errors.New("helper prune waiting for apply")
+
+// errHelperConfigGenerationChanged means a concurrent spec update advanced the
+// resource generation while the helper baseline was being patched.
+var errHelperConfigGenerationChanged = errors.New("configuration generation changed during helper registry update")
 
 // helperPruneRemovalBudget bounds one pruning pass as a whole. Individual
 // removals inherit this deadline instead of each starting a fresh client
@@ -499,6 +515,10 @@ func setHelperPruneCondition(config *hav1.HomeAssistantConfiguration, pruneErr e
 		condition.Status = metav1.ConditionFalse
 		condition.Reason = reasonHelperPruneUnsupported
 		condition.Message = "Home Assistant does not expose the entity registry API; pending references are retained"
+	case errors.Is(pruneErr, errHelperPruneWaiting):
+		condition.Status = metav1.ConditionFalse
+		condition.Reason = reasonHelperPruneWaiting
+		condition.Message = "Waiting for Home Assistant to apply the configuration before pruning helpers"
 	case errors.Is(pruneErr, errHelperPrunePending):
 		condition.Status = metav1.ConditionFalse
 		condition.Reason = reasonHelperPrunePending
@@ -581,7 +601,13 @@ func (r *HomeAssistantConfigurationReconciler) finalizeHelperRegistry(
 	plan *helperRegistryPlan,
 	applied bool,
 ) error {
-	if plan == nil || !applied {
+	if plan == nil {
+		return nil
+	}
+	if !applied {
+		if len(plan.pending) > 0 {
+			return errHelperPruneWaiting
+		}
 		return nil
 	}
 
@@ -599,14 +625,18 @@ func (r *HomeAssistantConfigurationReconciler) finalizeHelperRegistry(
 			continue
 		}
 		if _, still := refreshed.refs[ref]; still {
+			// The refreshed spec re-added the helper. Do not delete it now,
+			// but keep it pending so removing it again can retry cleanup.
+			retained[ref] = struct{}{}
 			continue
 		}
 		candidates[ref] = struct{}{}
 	}
+	keepApplied = unionHelperRefs(keepApplied, retained)
 
 	if !helperPruneEnabled(config) {
 		if err := r.setHelperRefsAnnotation(
-			ctx, config, helperPendingRefsAnnotationKey, candidates,
+			ctx, config, helperPendingRefsAnnotationKey, unionHelperRefs(candidates, retained),
 		); err != nil {
 			return err
 		}
@@ -786,7 +816,14 @@ func (r *HomeAssistantConfigurationReconciler) setHelperRefsAnnotation(
 	annotationKey string,
 	refs map[helperEntityRef]struct{},
 ) error {
-	desired := helperEntityRefsJSON(refs)
+	desired, ok := helperRefsAnnotationValue(config, annotationKey, refs)
+	if !ok {
+		logf.FromContext(ctx).Info(
+			"Skipping helper reference annotation because the annotation budget is exhausted",
+			"annotation", annotationKey,
+		)
+		return nil
+	}
 	if current, ok := config.Annotations[annotationKey]; ok && current == desired {
 		return nil
 	}
@@ -805,6 +842,39 @@ func (r *HomeAssistantConfigurationReconciler) setHelperRefsAnnotation(
 	if err := r.Patch(ctx, patchTarget, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("failed to record helper entity references: %w", err)
 	}
+	if patchTarget.Generation != config.Generation {
+		// A concurrent spec update landed while patching. Do not adopt the newer
+		// generation or let this reconcile save the older Configuration hash.
+		return errHelperConfigGenerationChanged
+	}
 	config.ObjectMeta = *patchTarget.ObjectMeta.DeepCopy()
 	return nil
+}
+
+// helperRefsAnnotationValue keeps both helper annotations within the
+// Kubernetes total-annotation budget, leaving room for pre-existing metadata.
+// It returns false when even an empty value would not fit; delivery proceeds
+// without tracking removals in that degenerate case.
+func helperRefsAnnotationValue(
+	config *hav1.HomeAssistantConfiguration,
+	annotationKey string,
+	refs map[helperEntityRef]struct{},
+) (string, bool) {
+	used := 0
+	for key, value := range config.Annotations {
+		if key == annotationKey {
+			continue
+		}
+		used += len(key) + len(value)
+	}
+	available := maxCRAnnotationsBytes - helperAnnotationMargin - used
+	budget := (available - len(annotationKey)) / 2
+	if budget < len("[]") {
+		return "", false
+	}
+	value := helperEntityRefsJSONWithBudget(refs, budget)
+	if len(annotationKey)+len(value) > available {
+		return "", false
+	}
+	return value, true
 }

@@ -86,6 +86,7 @@ const (
 	reasonHelperPruneFailed      = "HelperPruneFailed"
 	reasonHelperPrunePending     = "HelperPrunePending"
 	reasonHelperPruneUnsupported = "HelperPruneUnsupported"
+	reasonHelperPruneWaiting     = "HelperPruneWaiting"
 
 	// TLS / cert-manager integration condition types
 	conditionCertManagerAvailable = "CertManagerAvailable"

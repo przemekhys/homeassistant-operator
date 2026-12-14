@@ -157,6 +157,22 @@ func TestHelperEntityRefsJSONIsBounded(t *testing.T) {
 	}
 }
 
+func TestHelperRefsAnnotationValueRespectsExistingBudget(t *testing.T) {
+	config := &hav1.HomeAssistantConfiguration{
+		ObjectMeta: metav1.ObjectMeta{
+			Annotations: map[string]string{
+				strings.Repeat("x", 16): strings.Repeat("y", maxCRAnnotationsBytes),
+			},
+		},
+	}
+	refs := map[helperEntityRef]struct{}{
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "guest"}: {},
+	}
+	if _, ok := helperRefsAnnotationValue(config, helperEntityRefsAnnotationKey, refs); ok {
+		t.Fatal("must skip the helper annotation when existing annotations exhaust the budget")
+	}
+}
+
 func TestHelperEntityRefsFromYAMLMarksUnresolvableSections(t *testing.T) {
 	t.Run("include", func(t *testing.T) {
 		extraction := extractHelperEntityRefs(`
@@ -761,8 +777,8 @@ func TestFinalizeHelperRegistrySkipsPruneUntilApplied(t *testing.T) {
 	}
 	if err := reconciler.finalizeHelperRegistry(
 		context.Background(), config, &hav1.HomeAssistant{}, plan, false,
-	); err != nil {
-		t.Fatalf("finalizeHelperRegistry: %v", err)
+	); !errors.Is(err, errHelperPruneWaiting) {
+		t.Fatalf("finalizeHelperRegistry = %v, want errHelperPruneWaiting", err)
 	}
 
 	applied, _ := helperEntityRefsFromAnnotationKey(config.Annotations, helperEntityRefsAnnotationKey)
@@ -816,12 +832,12 @@ func TestFinalizeHelperRegistrySkipsRefsStillInRefreshedSpec(t *testing.T) {
 	}
 
 	applied, _ := helperEntityRefsFromAnnotationKey(config.Annotations, helperEntityRefsAnnotationKey)
-	if len(applied) != 0 {
-		t.Fatalf("applied baseline must follow the refreshed, still-present spec: %v", applied)
+	if _, found := applied[helperEntityRef{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "guest_mode"}]; !found {
+		t.Fatalf("applied baseline must include the refreshed, still-present ref: %v", applied)
 	}
 	pending, _ := helperEntityRefsFromAnnotationKey(config.Annotations, helperPendingRefsAnnotationKey)
-	if len(pending) != 0 {
-		t.Fatalf("ref still present in the refreshed spec must not stay pending: %v", pending)
+	if _, found := pending[helperEntityRef{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "guest_mode"}]; !found {
+		t.Fatalf("ref still present in the refreshed spec must stay pending: %v", pending)
 	}
 }
 
@@ -831,6 +847,9 @@ func TestHelperPruneRetryable(t *testing.T) {
 	}
 	if !helperPruneRetryable(errHelperPrunePending) {
 		t.Fatal("pending live entries must be retried")
+	}
+	if !helperPruneRetryable(errHelperPruneWaiting) {
+		t.Fatal("waiting for apply must be retried after confirmation")
 	}
 	if !helperPruneRetryable(errors.New("transient failure")) {
 		t.Fatal("transient failures must be retried")

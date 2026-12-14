@@ -260,12 +260,7 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 		ctx, config, existingConfigMap, canonicalContent, oldConfig, syncedContent,
 	)
 	if err != nil {
-		log.Error(err, "Failed to persist helper entity registry baseline")
-		setHelperPruneCondition(config, err)
-		if statusErr := r.Status().Update(ctx, config); statusErr != nil {
-			log.Error(statusErr, "Failed to update status")
-		}
-		return ctrl.Result{}, err
+		return r.helperPrepareFailure(ctx, config, err)
 	}
 
 	// Create or update the ConfigMap
@@ -304,10 +299,11 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 	// Track helper definitions and, when opted in, prune entity registry entries
 	// for helpers that no longer exist in the configuration. Pruning waits until
 	// Home Assistant has actually applied the configuration that removed them.
-	var helperRegistryErr error
-	if err := r.finalizeHelperRegistry(ctx, config, ha, helperPlan, configApplied); err != nil {
-		helperRegistryErr = err
-		log.Error(err, "Failed to reconcile helper entity registry")
+	helperRegistryErr, stop := r.finalizeHelperRegistryOutcome(
+		ctx, config, ha, helperPlan, configApplied,
+	)
+	if stop {
+		return ctrl.Result{}, helperRegistryErr
 	}
 	setHelperPruneCondition(config, helperRegistryErr)
 
@@ -369,6 +365,41 @@ func (r *HomeAssistantConfigurationReconciler) prepareHelperRegistryForReconcile
 		baseline = oldConfig
 	}
 	return r.prepareHelperRegistry(ctx, config, canonicalContent, baseline)
+}
+
+func (r *HomeAssistantConfigurationReconciler) helperPrepareFailure(
+	ctx context.Context,
+	config *hav1.HomeAssistantConfiguration,
+	err error,
+) (ctrl.Result, error) {
+	log := logf.FromContext(ctx)
+	if stderrors.Is(err, errHelperConfigGenerationChanged) {
+		return ctrl.Result{}, err
+	}
+	log.Error(err, "Failed to persist helper entity registry baseline")
+	setHelperPruneCondition(config, err)
+	if statusErr := r.Status().Update(ctx, config); statusErr != nil {
+		log.Error(statusErr, "Failed to update status")
+	}
+	return ctrl.Result{}, err
+}
+
+func (r *HomeAssistantConfigurationReconciler) finalizeHelperRegistryOutcome(
+	ctx context.Context,
+	config *hav1.HomeAssistantConfiguration,
+	ha *hav1.HomeAssistant,
+	plan *helperRegistryPlan,
+	applied bool,
+) (error, bool) {
+	err := r.finalizeHelperRegistry(ctx, config, ha, plan, applied)
+	if err == nil {
+		return nil, false
+	}
+	if stderrors.Is(err, errHelperConfigGenerationChanged) {
+		return err, true
+	}
+	logf.FromContext(ctx).Error(err, "Failed to reconcile helper entity registry")
+	return err, false
 }
 
 // reconcileGeneratedConfigMap creates or updates the ConfigMap containing
