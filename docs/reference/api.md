@@ -979,6 +979,7 @@ _Appears in:_
 | `logger` _[LoggerConfig](#loggerconfig)_ | Logger component configuration (optional typed section) |  | Optional: \{\} <br /> |
 | `recorder` _[RecorderConfig](#recorderconfig)_ | Recorder component configuration (optional typed section) |  | Optional: \{\} <br /> |
 | `mqtt` _[MQTTConfig](#mqttconfig)_ | MQTT component configuration (optional typed section) |  | Optional: \{\} <br /> |
+| `pruneOrphanedHelpers` _boolean_ | PruneOrphanedHelpers enables best-effort removal of Home Assistant entity<br />registry entries for helpers that were defined in this configuration and<br />have since been removed. Only YAML-defined helpers in the input_* domains<br />plus timer, counter and template are eligible; entities provided by<br />integrations (for example MQTT, SUPLA or Shelly) are never touched.<br />Disabled by default: without this opt-in, removed helpers stay in the<br />registry as unavailable entities. |  | Optional: \{\} <br /> |
 
 
 #### HomeAssistantConfigurationStatus

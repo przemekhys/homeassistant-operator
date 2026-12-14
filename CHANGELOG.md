@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running instance recreates the pod, and the CRD schema rejects a constraint
   without the required `labelSelector`.
 
+- **Opt-in cleanup of removed helper entities (`spec.pruneOrphanedHelpers`).**
+  Helpers declared inline in `configuration` (`input_*`, `timer`, `counter`,
+  `template`) now have their entity registry entries removed when their YAML
+  definition disappears, instead of remaining forever as `unavailable`. The
+  feature is disabled by default and restricted to matching helper platforms,
+  YAML-defined entries (no integration config entries), and entities that are
+  actually unavailable; still-live entities are retried later. The durable
+  baseline is stored in the `ha.homeassistant.io/helper-entity-refs` annotation.
+
 ### Fixed
 
 - **Helper configuration changes reload instead of always restarting Home Assistant.** `configuration.yaml` was mounted with `subPath`, which kubelet never refreshes after the ConfigMap changes, so every `input_*`, `template` or `group` edit ended as a pod recreation. The generated ConfigMap is now mounted as a directory at `/config/configuration.d` and `config-init` links `/config/configuration.yaml` to it, so the running pod sees the update. The configuration controller dispatches each changed section to the matching Home Assistant reload service (`automation.reload`, `script.reload`, `input_*.reload`, `timer.reload`, `counter.reload`, `zone.reload`, `person.reload`; `homeassistant.reload_all` for `template` and `group`), and only `name`, `time_zone` and `auth_providers` under `homeassistant:` force a restart. Reloads are gated on the SHA-256 checksum of `/config/configuration.yaml` exposed by a small `configuration-checksum` sidecar, so Home Assistant never reloads a stale file; the operator does not gain `pods/exec`. Sections Home Assistant cannot genuinely reload (the first `template:`/`group:` section, `logger:`, `http:` on the YAML path, `homeassistant.packages`, `auth_mfa_modules`) still restart. The sidecar port is configurable through the chart's `configChecksumPort` value for `hostNetwork` installs, and its listener follows the pod IP family (IPv4 or IPv6). Existing pods roll once on upgrade to pick up the new mount and sidecar; later helper changes no longer roll them.

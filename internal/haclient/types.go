@@ -106,6 +106,23 @@ type ConfigEntry struct {
 	Source  string `json:"source"`
 }
 
+// EntityRegistryEntry represents one entry from the Home Assistant entity registry.
+// Platform identifies the integration that created the entity; UniqueID is the
+// platform-scoped identifier Home Assistant uses to reconnect the registry entry
+// to an entity definition.
+type EntityRegistryEntry struct {
+	EntityID      string `json:"entity_id"`
+	Platform      string `json:"platform"`
+	UniqueID      string `json:"unique_id"`
+	ConfigEntryID string `json:"config_entry_id"`
+}
+
+// EntityState represents one entry from GET /api/states.
+type EntityState struct {
+	EntityID string `json:"entity_id"`
+	State    string `json:"state"`
+}
+
 // FlowResponse represents a response from Config Entry Flow API
 type FlowResponse struct {
 	FlowID     string          `json:"flow_id"`
