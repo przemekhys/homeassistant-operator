@@ -20,16 +20,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gorilla/websocket"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
@@ -73,6 +76,85 @@ template:
 		{Domain: "timer", Platform: "timer", UniqueID: "laundry"},
 	}
 	assertHelperRefs(t, refs, expected)
+}
+
+func TestHelperEntityRefsFromYAMLIncludesInlinePackages(t *testing.T) {
+	configYAML := `
+homeassistant:
+  packages:
+    helper_pack:
+      input_boolean:
+        package_flag:
+      template:
+        - sensor:
+            - name: Package sensor
+              unique_id: package_sensor
+    file_pack: !include file_pack.yaml
+`
+	extraction := extractHelperEntityRefs(configYAML)
+
+	for _, want := range []helperEntityRef{
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "package_flag"},
+		{Domain: "sensor", Platform: "template", UniqueID: "package_sensor"},
+	} {
+		if _, found := extraction.refs[want]; !found {
+			t.Fatalf("missing package ref %v in %v", want, extraction.refs)
+		}
+	}
+	// One unresolved package can define any helper scope; the previous
+	// baseline for every helper scope must be preserved.
+	for _, ref := range []helperEntityRef{
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "old_flag"},
+		{Domain: "sensor", Platform: "template", UniqueID: "old_template"},
+	} {
+		if !extraction.unresolved(ref) {
+			t.Fatalf("scope for %v must be unresolved after an include package", ref)
+		}
+	}
+}
+
+func TestTemplateNonStringUniqueIDIsUnresolved(t *testing.T) {
+	for name, configYAML := range map[string]string{
+		"entity unique_id": `
+template:
+  - sensor:
+      - name: Bad
+        unique_id: 42
+`,
+		"block unique_id": `
+template:
+  - unique_id: 42
+    sensor:
+      - name: Bad
+        unique_id: bad
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			extraction := extractHelperEntityRefs(configYAML)
+			if !extraction.unresolved(helperEntityRef{Domain: "sensor", Platform: "template"}) {
+				t.Fatalf("non-string unique_id must mark template unresolved: %+v", extraction)
+			}
+		})
+	}
+}
+
+func TestHelperEntityRefsJSONIsBounded(t *testing.T) {
+	refs := make(map[helperEntityRef]struct{}, maxHelperRefsPerAnnotation+10)
+	for i := 0; i < maxHelperRefsPerAnnotation+10; i++ {
+		refs[helperEntityRef{
+			Domain:   "input_boolean",
+			Platform: "input_boolean",
+			UniqueID: strings.Repeat("x", 8) + string(rune('a'+i%26)) + fmt.Sprint(i),
+		}] = struct{}{}
+	}
+
+	var decoded []helperEntityRef
+	if err := json.Unmarshal([]byte(helperEntityRefsJSON(refs)), &decoded); err != nil {
+		t.Fatalf("decode refs: %v", err)
+	}
+	if len(decoded) != maxHelperRefsPerAnnotation {
+		t.Fatalf("decoded refs = %d, want %d", len(decoded), maxHelperRefsPerAnnotation)
+	}
 }
 
 func TestHelperEntityRefsFromYAMLMarksUnresolvableSections(t *testing.T) {
@@ -203,10 +285,8 @@ func TestRemoveHelperRegistryEntriesScopesAndSafety(t *testing.T) {
 		{EntityID: "sensor.mqtt_temperature", State: "unavailable"},
 	}
 
-	var removed []string
-	server := newHelperRegistryHAServer(t, entries, states, func(entityID string) {
-		removed = append(removed, entityID)
-	})
+	recorder := &helperRemovalRecorder{}
+	server := newHelperRegistryHAServer(t, entries, states, recorder.record)
 	defer server.Close()
 
 	reconciler := &HomeAssistantConfigurationReconciler{
@@ -230,6 +310,7 @@ func TestRemoveHelperRegistryEntriesScopesAndSafety(t *testing.T) {
 		t.Fatalf("removeHelperRegistryEntries: %v", err)
 	}
 
+	removed := recorder.snapshot()
 	sort.Strings(removed)
 	wantRemoved := []string{
 		"binary_sensor.template_same",
@@ -250,6 +331,87 @@ func TestRemoveHelperRegistryEntriesScopesAndSafety(t *testing.T) {
 	}
 	if len(remaining) != 2 {
 		t.Fatalf("remaining = %v, want only live and no-state helpers", remaining)
+	}
+}
+
+func TestRemoveHelperRegistryEntriesKeepsTransientRetry(t *testing.T) {
+	entries := []haclient.EntityRegistryEntry{
+		{EntityID: "input_boolean.transient", Platform: "input_boolean", UniqueID: "transient"},
+		{EntityID: "input_boolean.unsupported", Platform: "input_boolean", UniqueID: "unsupported"},
+		{EntityID: "input_boolean.ok", Platform: "input_boolean", UniqueID: "ok"},
+	}
+	states := []haclient.EntityState{
+		{EntityID: "input_boolean.transient", State: "unavailable"},
+		{EntityID: "input_boolean.unsupported", State: "unavailable"},
+		{EntityID: "input_boolean.ok", State: "unavailable"},
+	}
+	server := newHelperRegistryHAServerWithErrors(t, entries, states, nil, map[string]string{
+		"input_boolean.transient":   "unknown_error",
+		"input_boolean.unsupported": "unknown_command",
+	})
+	defer server.Close()
+
+	reconciler := &HomeAssistantConfigurationReconciler{
+		NewHAClient: func(string) *haclient.Client { return haclient.NewClient(server.URL) },
+	}
+	refs := map[helperEntityRef]struct{}{
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "transient"}:   {},
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "unsupported"}: {},
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "ok"}:          {},
+	}
+
+	remaining, err := reconciler.removeHelperRegistryEntries(
+		context.Background(), &hav1.HomeAssistant{}, "token", refs,
+	)
+	if err == nil {
+		t.Fatal("a transient removal failure must be reported")
+	}
+	if errors.Is(err, haclient.ErrEntityRegistryUnsupported) {
+		t.Fatalf("transient failure must not be hidden by a later unsupported error: %v", err)
+	}
+	if !helperPruneRetryable(err) {
+		t.Fatalf("transient failure must remain retryable: %v", err)
+	}
+	for _, want := range []helperEntityRef{
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "transient"},
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "unsupported"},
+	} {
+		if _, found := remaining[want]; !found {
+			t.Fatalf("%v must be retained for retry: %v", want, remaining)
+		}
+	}
+	if _, found := remaining[helperEntityRef{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "ok"}]; found {
+		t.Fatalf("independent entry should have been removed: %v", remaining)
+	}
+}
+
+func TestRemoveHelperRegistryEntriesUnsupportedIsNotRetryable(t *testing.T) {
+	entries := []haclient.EntityRegistryEntry{
+		{EntityID: "input_boolean.unsupported", Platform: "input_boolean", UniqueID: "unsupported"},
+	}
+	states := []haclient.EntityState{
+		{EntityID: "input_boolean.unsupported", State: "unavailable"},
+	}
+	server := newHelperRegistryHAServerWithErrors(t, entries, states, nil, map[string]string{
+		"input_boolean.unsupported": "unknown_command",
+	})
+	defer server.Close()
+
+	reconciler := &HomeAssistantConfigurationReconciler{
+		NewHAClient: func(string) *haclient.Client { return haclient.NewClient(server.URL) },
+	}
+	refs := map[helperEntityRef]struct{}{
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "unsupported"}: {},
+	}
+
+	_, err := reconciler.removeHelperRegistryEntries(
+		context.Background(), &hav1.HomeAssistant{}, "token", refs,
+	)
+	if !errors.Is(err, haclient.ErrEntityRegistryUnsupported) {
+		t.Fatalf("expected unsupported error, got %v", err)
+	}
+	if helperPruneRetryable(err) {
+		t.Fatalf("unsupported capability must not be retried: %v", err)
 	}
 }
 
@@ -281,22 +443,28 @@ func TestReconcileHelperRegistryDisabledPreservesRemovedRefs(t *testing.T) {
 		t.Fatalf("prepareHelperRegistry: %v", err)
 	}
 	if err := reconciler.finalizeHelperRegistry(
-		context.Background(), config, &hav1.HomeAssistant{}, plan,
+		context.Background(), config, &hav1.HomeAssistant{}, plan, true,
 	); err != nil {
 		t.Fatalf("finalizeHelperRegistry: %v", err)
 	}
 
-	refs, ok := helperEntityRefsFromAnnotation(config.Annotations)
+	applied, ok := helperEntityRefsFromAnnotationKey(
+		config.Annotations, helperEntityRefsAnnotationKey,
+	)
 	if !ok {
-		t.Fatal("annotation missing after disabled reconcile")
+		t.Fatal("applied annotation missing after disabled reconcile")
 	}
-	for _, ref := range []helperEntityRef{
-		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "removed_earlier"},
-		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "added_now"},
-	} {
-		if _, found := refs[ref]; !found {
-			t.Fatalf("missing %v in %v", ref, refs)
-		}
+	if _, found := applied[helperEntityRef{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "added_now"}]; !found {
+		t.Fatalf("applied baseline must reflect the confirmed config: %v", applied)
+	}
+	pending, ok := helperEntityRefsFromAnnotationKey(
+		config.Annotations, helperPendingRefsAnnotationKey,
+	)
+	if !ok {
+		t.Fatal("pending annotation missing after disabled reconcile")
+	}
+	if _, found := pending[helperEntityRef{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "removed_earlier"}]; !found {
+		t.Fatalf("removed ref must be staged for a future opt-in: %v", pending)
 	}
 }
 
@@ -332,7 +500,7 @@ func TestReconcileHelperRegistryPrunesAndUpdatesBaseline(t *testing.T) {
 		Data:       map[string][]byte{"token": []byte("token")},
 	}
 
-	var removed []string
+	recorder := &helperRemovalRecorder{}
 	server := newHelperRegistryHAServer(t,
 		[]haclient.EntityRegistryEntry{
 			{EntityID: "input_boolean.guest_mode", Platform: "input_boolean", UniqueID: "guest_mode"},
@@ -340,7 +508,7 @@ func TestReconcileHelperRegistryPrunesAndUpdatesBaseline(t *testing.T) {
 		[]haclient.EntityState{
 			{EntityID: "input_boolean.guest_mode", State: "unavailable"},
 		},
-		func(entityID string) { removed = append(removed, entityID) },
+		recorder.record,
 	)
 	defer server.Close()
 
@@ -362,13 +530,13 @@ func TestReconcileHelperRegistryPrunesAndUpdatesBaseline(t *testing.T) {
 		t.Fatalf("prepareHelperRegistry: %v", err)
 	}
 	if err := reconciler.finalizeHelperRegistry(
-		context.Background(), config, ha, plan,
+		context.Background(), config, ha, plan, true,
 	); err != nil {
 		t.Fatalf("finalizeHelperRegistry: %v", err)
 	}
 
-	if len(removed) != 1 || removed[0] != "input_boolean.guest_mode" {
-		t.Fatalf("removed = %v", removed)
+	if got := recorder.snapshot(); len(got) != 1 || got[0] != "input_boolean.guest_mode" {
+		t.Fatalf("removed = %v", got)
 	}
 	refs, ok := helperEntityRefsFromAnnotation(config.Annotations)
 	if !ok {
@@ -411,7 +579,7 @@ func TestReconcileHelperRegistryKeepsLiveEntryForRetry(t *testing.T) {
 		Data:       map[string][]byte{"token": []byte("token")},
 	}
 
-	var removed []string
+	recorder := &helperRemovalRecorder{}
 	server := newHelperRegistryHAServer(t,
 		[]haclient.EntityRegistryEntry{
 			{EntityID: "input_boolean.guest_mode", Platform: "input_boolean", UniqueID: "guest_mode"},
@@ -419,7 +587,7 @@ func TestReconcileHelperRegistryKeepsLiveEntryForRetry(t *testing.T) {
 		[]haclient.EntityState{
 			{EntityID: "input_boolean.guest_mode", State: "off"},
 		},
-		func(entityID string) { removed = append(removed, entityID) },
+		recorder.record,
 	)
 	defer server.Close()
 
@@ -440,20 +608,22 @@ func TestReconcileHelperRegistryKeepsLiveEntryForRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepareHelperRegistry: %v", err)
 	}
-	err = reconciler.finalizeHelperRegistry(context.Background(), config, ha, plan)
+	err = reconciler.finalizeHelperRegistry(context.Background(), config, ha, plan, true)
 	if !errors.Is(err, errHelperPrunePending) {
 		t.Fatalf("finalizeHelperRegistry = %v, want errHelperPrunePending", err)
 	}
 
-	if len(removed) != 0 {
-		t.Fatalf("live entry must not be removed: %v", removed)
+	if got := recorder.snapshot(); len(got) != 0 {
+		t.Fatalf("live entry must not be removed: %v", got)
 	}
-	refs, ok := helperEntityRefsFromAnnotation(config.Annotations)
+	refs, ok := helperEntityRefsFromAnnotationKey(
+		config.Annotations, helperPendingRefsAnnotationKey,
+	)
 	if !ok {
-		t.Fatal("annotation missing after deferred prune")
+		t.Fatal("pending annotation missing after deferred prune")
 	}
 	if _, found := refs[helperEntityRef{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "guest_mode"}]; !found {
-		t.Fatalf("live ref must stay in the baseline for retry: %v", refs)
+		t.Fatalf("live ref must stay in the pending set for retry: %v", refs)
 	}
 }
 
@@ -494,7 +664,7 @@ func TestPrepareHelperRegistryKeepsRefsFromUnresolvedInclude(t *testing.T) {
 		t.Fatalf("unresolved include must not schedule removals: %v", plan.removed)
 	}
 	if err := reconciler.finalizeHelperRegistry(
-		context.Background(), config, &hav1.HomeAssistant{}, plan,
+		context.Background(), config, &hav1.HomeAssistant{}, plan, true,
 	); err != nil {
 		t.Fatalf("finalizeHelperRegistry: %v", err)
 	}
@@ -514,6 +684,55 @@ func TestPrepareHelperRegistryPersistsBaselineBeforeConfigOverwrite(t *testing.T
 		t.Fatal(err)
 	}
 
+	config := &hav1.HomeAssistantConfiguration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "config",
+			Namespace: "default",
+		},
+		Spec: hav1.HomeAssistantConfigurationSpec{
+			HomeAssistantRef: hav1.HomeAssistantReference{Name: "home"},
+		},
+	}
+	reconciler := &HomeAssistantConfigurationReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(config).Build(),
+	}
+
+	// A later ConfigMap/reload failure would leave only this durable pending set.
+	if _, err := reconciler.prepareHelperRegistry(
+		context.Background(),
+		config,
+		"homeassistant:\n  name: Home\n",
+		"input_boolean:\n  guest_mode:\n",
+	); err != nil {
+		t.Fatalf("prepareHelperRegistry: %v", err)
+	}
+
+	fresh := &hav1.HomeAssistantConfiguration{}
+	if err := reconciler.Get(
+		context.Background(),
+		types.NamespacedName{Name: config.Name, Namespace: config.Namespace},
+		fresh,
+	); err != nil {
+		t.Fatalf("get fresh config: %v", err)
+	}
+	refs, ok := helperEntityRefsFromAnnotationKey(
+		fresh.Annotations, helperPendingRefsAnnotationKey,
+	)
+	if !ok {
+		t.Fatal("pending annotation missing from the persisted object")
+	}
+	if _, found := refs[helperEntityRef{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "guest_mode"}]; !found {
+		t.Fatalf("removed ref must survive a later failure: %v", refs)
+	}
+}
+
+func TestFinalizeHelperRegistrySkipsPruneUntilApplied(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	enabled := true
 	previous := map[helperEntityRef]struct{}{
 		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "guest_mode"}: {},
 	}
@@ -526,26 +745,83 @@ func TestPrepareHelperRegistryPersistsBaselineBeforeConfigOverwrite(t *testing.T
 			},
 		},
 		Spec: hav1.HomeAssistantConfigurationSpec{
-			HomeAssistantRef: hav1.HomeAssistantReference{Name: "home"},
+			HomeAssistantRef:     hav1.HomeAssistantReference{Name: "home"},
+			PruneOrphanedHelpers: &enabled,
 		},
 	}
 	reconciler := &HomeAssistantConfigurationReconciler{
 		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(config).Build(),
 	}
 
-	// A later ConfigMap/reload failure would leave only this durable baseline.
-	if _, err := reconciler.prepareHelperRegistry(
+	plan, err := reconciler.prepareHelperRegistry(
 		context.Background(), config, "homeassistant:\n  name: Home\n", "",
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatalf("prepareHelperRegistry: %v", err)
 	}
-
-	refs, ok := helperEntityRefsFromAnnotation(config.Annotations)
-	if !ok {
-		t.Fatal("baseline annotation missing")
+	if err := reconciler.finalizeHelperRegistry(
+		context.Background(), config, &hav1.HomeAssistant{}, plan, false,
+	); err != nil {
+		t.Fatalf("finalizeHelperRegistry: %v", err)
 	}
-	if _, found := refs[helperEntityRef{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "guest_mode"}]; !found {
-		t.Fatalf("removed ref must survive a later failure: %v", refs)
+
+	applied, _ := helperEntityRefsFromAnnotationKey(config.Annotations, helperEntityRefsAnnotationKey)
+	if _, found := applied[helperEntityRef{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "guest_mode"}]; !found {
+		t.Fatalf("applied baseline must not advance before delivery: %v", applied)
+	}
+	pending, _ := helperEntityRefsFromAnnotationKey(config.Annotations, helperPendingRefsAnnotationKey)
+	if _, found := pending[helperEntityRef{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "guest_mode"}]; !found {
+		t.Fatalf("pending ref must survive an unapplied config: %v", pending)
+	}
+}
+
+func TestFinalizeHelperRegistrySkipsRefsStillInRefreshedSpec(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	enabled := true
+	previous := map[helperEntityRef]struct{}{
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: "guest_mode"}: {},
+	}
+	config := &hav1.HomeAssistantConfiguration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "config",
+			Namespace: "default",
+			Annotations: map[string]string{
+				helperEntityRefsAnnotationKey: helperEntityRefsJSON(previous),
+			},
+		},
+		Spec: hav1.HomeAssistantConfigurationSpec{
+			HomeAssistantRef:     hav1.HomeAssistantReference{Name: "home"},
+			PruneOrphanedHelpers: &enabled,
+			Configuration:        "input_boolean:\n  guest_mode:\n",
+		},
+	}
+	reconciler := &HomeAssistantConfigurationReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(config).Build(),
+	}
+
+	plan, err := reconciler.prepareHelperRegistry(
+		context.Background(), config, "homeassistant:\n  name: Home\n", "",
+	)
+	if err != nil {
+		t.Fatalf("prepareHelperRegistry: %v", err)
+	}
+	if err := reconciler.finalizeHelperRegistry(
+		context.Background(), config, &hav1.HomeAssistant{}, plan, true,
+	); err != nil {
+		t.Fatalf("finalizeHelperRegistry: %v", err)
+	}
+
+	applied, _ := helperEntityRefsFromAnnotationKey(config.Annotations, helperEntityRefsAnnotationKey)
+	if len(applied) != 0 {
+		t.Fatalf("applied baseline must follow the refreshed, still-present spec: %v", applied)
+	}
+	pending, _ := helperEntityRefsFromAnnotationKey(config.Annotations, helperPendingRefsAnnotationKey)
+	if len(pending) != 0 {
+		t.Fatalf("ref still present in the refreshed spec must not stay pending: %v", pending)
 	}
 }
 
@@ -580,6 +856,16 @@ func newHelperRegistryHAServer(
 	entries []haclient.EntityRegistryEntry,
 	states []haclient.EntityState,
 	onRemove func(entityID string),
+) *httptest.Server {
+	return newHelperRegistryHAServerWithErrors(t, entries, states, onRemove, nil)
+}
+
+func newHelperRegistryHAServerWithErrors(
+	t *testing.T,
+	entries []haclient.EntityRegistryEntry,
+	states []haclient.EntityState,
+	onRemove func(entityID string),
+	removeErrors map[string]string,
 ) *httptest.Server {
 	t.Helper()
 	upgrader := websocket.Upgrader{}
@@ -626,7 +912,15 @@ func newHelperRegistryHAServer(
 				if onRemove != nil {
 					onRemove(entityID)
 				}
-				response["result"] = nil
+				if code := removeErrors[entityID]; code != "" {
+					response["success"] = false
+					response["error"] = map[string]interface{}{
+						"code":    code,
+						"message": code,
+					}
+				} else {
+					response["result"] = nil
+				}
 			default:
 				response["success"] = false
 				response["error"] = map[string]interface{}{
@@ -641,4 +935,21 @@ func newHelperRegistryHAServer(
 	}))
 
 	return server
+}
+
+type helperRemovalRecorder struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func (r *helperRemovalRecorder) record(entityID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ids = append(r.ids, entityID)
+}
+
+func (r *helperRemovalRecorder) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.ids...)
 }

@@ -23,10 +23,13 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -39,6 +42,12 @@ import (
 // for pruning registry entries after a helper definition is removed, even when
 // the controller restarts between applying the ConfigMap and talking to HA.
 const helperEntityRefsAnnotationKey = "ha.homeassistant.io/helper-entity-refs"
+
+// helperPendingRefsAnnotationKey holds references that are candidates for
+// removal once the configuration that dropped them has actually been applied.
+// Keeping them separate from the applied baseline means a failed delivery never
+// authorizes deleting a registry entry.
+const helperPendingRefsAnnotationKey = "ha.homeassistant.io/helper-pending-refs"
 
 // helperEntityRef identifies a registry entry by the triple Home Assistant uses
 // to bind a registry entry to its YAML definition. Input helpers use their config
@@ -117,10 +126,14 @@ var templatePlatformDomains = map[string]bool{
 	"weather":             true,
 }
 
+// maxHelperPackageDepth bounds recursive package resolution so a malformed or
+// self-referential package cannot make extraction unbounded.
+const maxHelperPackageDepth = 4
+
 // extractHelperEntityRefs extracts the helper references defined by a
-// configuration.yaml document. It only understands inline YAML; scopes loaded
-// through !include are marked unresolved so their previous references are
-// preserved instead of being classified as removed.
+// configuration.yaml document. Inline YAML and inline homeassistant.packages are
+// resolved; scopes loaded through an include are marked unresolved so their
+// previous references are preserved instead of being classified as removed.
 func extractHelperEntityRefs(configYAML string) helperConfigExtraction {
 	result := helperConfigExtraction{
 		refs:             make(map[helperEntityRef]struct{}),
@@ -138,6 +151,15 @@ func extractHelperEntityRefs(configYAML string) helperConfigExtraction {
 		return result
 	}
 
+	extractHelperRefsFromRoot(root, &result, 0)
+	return result
+}
+
+func extractHelperRefsFromRoot(
+	root map[string]interface{},
+	result *helperConfigExtraction,
+	depth int,
+) {
 	for domain := range helperYAMLPlatforms {
 		section, ok := root[domain]
 		if !ok {
@@ -161,12 +183,64 @@ func extractHelperEntityRefs(configYAML string) helperConfigExtraction {
 	}
 
 	if section, ok := root["template"]; ok && section != nil {
-		if !addTemplateHelperRefs(section, &result) {
+		if !addTemplateHelperRefs(section, result) {
 			result.unresolvedScopes["template"] = true
 		}
 	}
 
-	return result
+	extractPackageHelperRefs(root, result, depth)
+}
+
+// extractPackageHelperRefs resolves inline homeassistant.packages entries. An
+// unresolved package may define any helper scope, so every helper scope is
+// marked unresolved and the previous baseline is preserved.
+func extractPackageHelperRefs(
+	root map[string]interface{},
+	result *helperConfigExtraction,
+	depth int,
+) {
+	haSection, ok := root["homeassistant"]
+	if !ok || haSection == nil {
+		return
+	}
+	haMap, ok := yamlStringMap(haSection)
+	if !ok {
+		markHelperScopesUnresolved(result)
+		return
+	}
+
+	packages, ok := haMap["packages"]
+	if !ok || packages == nil {
+		return
+	}
+	packageMap, ok := yamlStringMap(packages)
+	if !ok {
+		markHelperScopesUnresolved(result)
+		return
+	}
+	if depth >= maxHelperPackageDepth {
+		markHelperScopesUnresolved(result)
+		return
+	}
+
+	for _, rawPackage := range packageMap {
+		if rawPackage == nil {
+			continue
+		}
+		packageRoot, ok := yamlStringMap(rawPackage)
+		if !ok {
+			markHelperScopesUnresolved(result)
+			continue
+		}
+		extractHelperRefsFromRoot(packageRoot, result, depth+1)
+	}
+}
+
+func markHelperScopesUnresolved(result *helperConfigExtraction) {
+	for domain := range helperYAMLPlatforms {
+		result.unresolvedScopes[domain] = true
+	}
+	result.unresolvedScopes["template"] = true
 }
 
 // addTemplateHelperRefs walks modern template YAML blocks and records the
@@ -186,7 +260,14 @@ func addTemplateHelperRefs(section interface{}, result *helperConfigExtraction) 
 		if !ok {
 			return false
 		}
-		blockPrefix, _ := block["unique_id"].(string)
+		blockPrefix := ""
+		if rawPrefix, exists := block["unique_id"]; exists && rawPrefix != nil {
+			prefix, ok := rawPrefix.(string)
+			if !ok {
+				return false
+			}
+			blockPrefix = prefix
+		}
 		recognized := false
 
 		for domain := range templatePlatformDomains {
@@ -204,7 +285,14 @@ func addTemplateHelperRefs(section interface{}, result *helperConfigExtraction) 
 				if !ok {
 					return false
 				}
-				uniqueID, _ := entity["unique_id"].(string)
+				rawUniqueID, exists := entity["unique_id"]
+				if !exists || rawUniqueID == nil {
+					continue
+				}
+				uniqueID, ok := rawUniqueID.(string)
+				if !ok {
+					return false
+				}
 				if uniqueID == "" {
 					continue
 				}
@@ -263,7 +351,14 @@ func yamlList(value interface{}) ([]interface{}, bool) {
 func helperEntityRefsFromAnnotation(
 	annotations map[string]string,
 ) (map[helperEntityRef]struct{}, bool) {
-	raw, ok := annotations[helperEntityRefsAnnotationKey]
+	return helperEntityRefsFromAnnotationKey(annotations, helperEntityRefsAnnotationKey)
+}
+
+func helperEntityRefsFromAnnotationKey(
+	annotations map[string]string,
+	key string,
+) (map[helperEntityRef]struct{}, bool) {
+	raw, ok := annotations[key]
 	if !ok {
 		return nil, false
 	}
@@ -281,6 +376,13 @@ func helperEntityRefsFromAnnotation(
 	return out, true
 }
 
+// maxHelperRefsPerAnnotation bounds each helper-refs annotation. A very large
+// configuration must not block ConfigMap delivery on the annotation size limit;
+// after this cap the excess references are no longer tracked, so they will not
+// be pruned automatically. The cap is deterministic (sorted order) and only
+// affects pathological helper counts.
+const maxHelperRefsPerAnnotation = 1024
+
 func helperEntityRefsJSON(refs map[helperEntityRef]struct{}) string {
 	ordered := make([]helperEntityRef, 0, len(refs))
 	for ref := range refs {
@@ -295,6 +397,9 @@ func helperEntityRefsJSON(refs map[helperEntityRef]struct{}) string {
 		}
 		return ordered[i].Platform < ordered[j].Platform
 	})
+	if len(ordered) > maxHelperRefsPerAnnotation {
+		ordered = ordered[:maxHelperRefsPerAnnotation]
+	}
 	encoded, err := json.Marshal(ordered)
 	if err != nil {
 		return "[]"
@@ -335,6 +440,11 @@ func helperPruneEnabled(config *hav1.HomeAssistantConfiguration) bool {
 // entities are still live (or have no recorded state yet). The controller
 // schedules another reconcile instead of forgetting them.
 var errHelperPrunePending = errors.New("helper prune pending")
+
+// helperPruneRemovalBudget bounds one pruning pass as a whole. Individual
+// removals inherit this deadline instead of each starting a fresh client
+// timeout, so a large orphan set cannot occupy the reconcile indefinitely.
+const helperPruneRemovalBudget = 30 * time.Second
 
 // helperPruneRetryable reports whether a helper-registry failure can be retried.
 // An unsupported entity registry API is a capability limitation, not a transient
@@ -401,29 +511,34 @@ func setHelperPruneCondition(config *hav1.HomeAssistantConfiguration, pruneErr e
 	meta.SetStatusCondition(&config.Status.Conditions, condition)
 }
 
-// helperRegistryPlan is the durable decision made before the ConfigMap is
-// replaced. Prepare persists the union of previous and current references first,
-// so a failed reload, missing token or failed removal cannot lose the evidence
-// needed to retry.
+// helperRegistryPlan is the decision made before the ConfigMap is replaced.
+// Pending references are persisted separately from the applied baseline so a
+// failed delivery cannot authorize deletion.
 type helperRegistryPlan struct {
 	previous  map[helperEntityRef]struct{}
 	current   map[helperEntityRef]struct{}
 	preserved map[helperEntityRef]struct{}
 	removed   map[helperEntityRef]struct{}
+	pending   map[helperEntityRef]struct{}
 }
 
-// prepareHelperRegistry records the baseline before the new configuration
-// overwrites the old one. References in unresolved scopes are kept out of the
-// removal set.
+// prepareHelperRegistry stages removal candidates before the new configuration
+// overwrites the old one. The applied baseline is not advanced here: only a
+// confirmed reload/apply moves it forward.
 func (r *HomeAssistantConfigurationReconciler) prepareHelperRegistry(
 	ctx context.Context,
 	config *hav1.HomeAssistantConfiguration,
 	canonicalContent, oldConfig string,
 ) (*helperRegistryPlan, error) {
-	previous, hasAnnotation := helperEntityRefsFromAnnotation(config.Annotations)
-	if !hasAnnotation {
+	previous, hasApplied := helperEntityRefsFromAnnotationKey(
+		config.Annotations, helperEntityRefsAnnotationKey,
+	)
+	if !hasApplied {
 		previous = extractHelperEntityRefs(oldConfig).refs
 	}
+	pending, _ := helperEntityRefsFromAnnotationKey(
+		config.Annotations, helperPendingRefsAnnotationKey,
+	)
 
 	currentExtraction := extractHelperEntityRefs(canonicalContent)
 	current := currentExtraction.refs
@@ -433,19 +548,21 @@ func (r *HomeAssistantConfigurationReconciler) prepareHelperRegistry(
 	for ref := range preserved {
 		delete(removed, ref)
 	}
+	pending = unionHelperRefs(pending, removed)
 
 	plan := &helperRegistryPlan{
 		previous:  previous,
 		current:   current,
 		preserved: preserved,
 		removed:   removed,
+		pending:   pending,
 	}
 
-	// Persist the union before the ConfigMap loses the previous YAML. On any
-	// later failure the annotation still contains the references to remove.
-	if len(differenceHelperRefs(previous, current)) > 0 {
-		if err := r.setHelperEntityRefsAnnotation(
-			ctx, config, unionHelperRefs(previous, current),
+	// Persist staged candidates before the ConfigMap loses the previous YAML.
+	// A later failure leaves them available for the next reconcile.
+	if len(removed) > 0 {
+		if err := r.setHelperRefsAnnotation(
+			ctx, config, helperPendingRefsAnnotationKey, pending,
 		); err != nil {
 			return nil, err
 		}
@@ -454,50 +571,108 @@ func (r *HomeAssistantConfigurationReconciler) prepareHelperRegistry(
 	return plan, nil
 }
 
-// finalizeHelperRegistry removes the planned references and resolves the
-// durable baseline. When a helper remains live it is kept in the baseline and
-// errHelperPrunePending tells the controller to reconcile again later.
+// finalizeHelperRegistry prunes staged references once the configuration has
+// been applied. A skipped reload or a requested rollout leaves the applied
+// baseline and pending references untouched.
 func (r *HomeAssistantConfigurationReconciler) finalizeHelperRegistry(
 	ctx context.Context,
 	config *hav1.HomeAssistantConfiguration,
 	ha *hav1.HomeAssistant,
 	plan *helperRegistryPlan,
+	applied bool,
 ) error {
-	if plan == nil {
+	if plan == nil || !applied {
 		return nil
 	}
 
+	refreshed, err := r.refreshedHelperExtraction(ctx, config)
+	if err != nil {
+		return err
+	}
+
+	keepApplied := unionHelperRefs(plan.current, plan.preserved)
+	retained := make(map[helperEntityRef]struct{})
+	candidates := make(map[helperEntityRef]struct{})
+	for ref := range plan.pending {
+		if refreshed.unresolved(ref) {
+			retained[ref] = struct{}{}
+			continue
+		}
+		if _, still := refreshed.refs[ref]; still {
+			continue
+		}
+		candidates[ref] = struct{}{}
+	}
+
 	if !helperPruneEnabled(config) {
-		return r.setHelperEntityRefsAnnotation(
-			ctx, config, unionHelperRefs(plan.previous, plan.current),
+		if err := r.setHelperRefsAnnotation(
+			ctx, config, helperPendingRefsAnnotationKey, candidates,
+		); err != nil {
+			return err
+		}
+		return r.setHelperRefsAnnotation(
+			ctx, config, helperEntityRefsAnnotationKey, keepApplied,
 		)
 	}
 
-	keep := unionHelperRefs(plan.current, plan.preserved)
-	if len(plan.removed) == 0 {
-		return r.setHelperEntityRefsAnnotation(ctx, config, keep)
+	if len(candidates) == 0 {
+		if err := r.setHelperRefsAnnotation(
+			ctx, config, helperPendingRefsAnnotationKey, retained,
+		); err != nil {
+			return err
+		}
+		return r.setHelperRefsAnnotation(
+			ctx, config, helperEntityRefsAnnotationKey, keepApplied,
+		)
 	}
 
 	token, err := getAPIToken(ctx, r.Client, ha)
 	if err != nil {
-		// The union was persisted by prepareHelperRegistry.
 		return fmt.Errorf("helper prune requires an API token: %w", err)
 	}
 
-	remaining, pruneErr := r.removeHelperRegistryEntries(ctx, ha, token, plan.removed)
-	keep = unionHelperRefs(keep, remaining)
+	remaining, pruneErr := r.removeHelperRegistryEntries(ctx, ha, token, candidates)
 	if pruneErr != nil {
-		// Keep the union persisted by prepareHelperRegistry so the next
-		// reconcile detects the same references.
+		// Pending references were persisted before the ConfigMap was replaced.
 		return pruneErr
 	}
-	if err := r.setHelperEntityRefsAnnotation(ctx, config, keep); err != nil {
+
+	newPending := unionHelperRefs(retained, remaining)
+	if err := r.setHelperRefsAnnotation(
+		ctx, config, helperPendingRefsAnnotationKey, newPending,
+	); err != nil {
+		return err
+	}
+	if err := r.setHelperRefsAnnotation(
+		ctx, config, helperEntityRefsAnnotationKey, keepApplied,
+	); err != nil {
 		return err
 	}
 	if len(remaining) > 0 {
 		return errHelperPrunePending
 	}
 	return nil
+}
+
+func (r *HomeAssistantConfigurationReconciler) refreshedHelperExtraction(
+	ctx context.Context,
+	config *hav1.HomeAssistantConfiguration,
+) (helperConfigExtraction, error) {
+	latest := &hav1.HomeAssistantConfiguration{}
+	err := r.Get(
+		ctx,
+		types.NamespacedName{Name: config.Name, Namespace: config.Namespace},
+		latest,
+	)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			// The resource disappeared mid-reconcile: do not treat that as
+			// evidence that any helper was removed.
+			return helperConfigExtraction{allUnresolved: true}, nil
+		}
+		return helperConfigExtraction{}, err
+	}
+	return extractHelperEntityRefs(latest.Spec.Configuration), nil
 }
 
 // removeHelperRegistryEntries removes matching registry entries whose entities
@@ -526,9 +701,18 @@ func (r *HomeAssistantConfigurationReconciler) removeHelperRegistryEntries(
 	}
 
 	remaining := make(map[helperEntityRef]struct{})
+	var transientErr error
 	var lastErr error
-	for ref := range removed {
+	removeCtx, cancel := context.WithTimeout(ctx, helperPruneRemovalBudget)
+	defer cancel()
+
+	for _, ref := range sortedHelperRefs(removed) {
 		if !helperRegistryEntrySupported(ref.Platform) {
+			continue
+		}
+		if removeCtx.Err() != nil {
+			// Budget exhausted: retain anything not attempted for a later pass.
+			remaining[ref] = struct{}{}
 			continue
 		}
 		for _, entry := range entries {
@@ -550,12 +734,19 @@ func (r *HomeAssistantConfigurationReconciler) removeHelperRegistryEntries(
 				remaining[ref] = struct{}{}
 				continue
 			}
+			if removeCtx.Err() != nil {
+				remaining[ref] = struct{}{}
+				continue
+			}
 
-			if err := haClient.RemoveEntityRegistryEntry(ctx, token, entry.EntityID); err != nil {
+			if err := haClient.RemoveEntityRegistryEntry(removeCtx, token, entry.EntityID); err != nil {
 				log.Error(err, "Failed to remove helper entity registry entry",
 					"entityID", entry.EntityID, "platform", entry.Platform)
 				remaining[ref] = struct{}{}
 				lastErr = err
+				if !errors.Is(err, haclient.ErrEntityRegistryUnsupported) {
+					transientErr = err
+				}
 				continue
 			}
 			log.Info("Removed orphaned helper entity registry entry",
@@ -563,29 +754,57 @@ func (r *HomeAssistantConfigurationReconciler) removeHelperRegistryEntries(
 		}
 	}
 
+	if transientErr != nil {
+		return remaining, fmt.Errorf("failed to remove orphaned helper registry entries: %w", transientErr)
+	}
 	if lastErr != nil {
 		return remaining, fmt.Errorf("failed to remove orphaned helper registry entries: %w", lastErr)
 	}
 	return remaining, nil
 }
 
-func (r *HomeAssistantConfigurationReconciler) setHelperEntityRefsAnnotation(
+func sortedHelperRefs(refs map[helperEntityRef]struct{}) []helperEntityRef {
+	ordered := make([]helperEntityRef, 0, len(refs))
+	for ref := range refs {
+		ordered = append(ordered, ref)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].Domain != ordered[j].Domain {
+			return ordered[i].Domain < ordered[j].Domain
+		}
+		if ordered[i].Platform == ordered[j].Platform {
+			return ordered[i].UniqueID < ordered[j].UniqueID
+		}
+		return ordered[i].Platform < ordered[j].Platform
+	})
+	return ordered
+}
+
+func (r *HomeAssistantConfigurationReconciler) setHelperRefsAnnotation(
 	ctx context.Context,
 	config *hav1.HomeAssistantConfiguration,
+	annotationKey string,
 	refs map[helperEntityRef]struct{},
 ) error {
 	desired := helperEntityRefsJSON(refs)
-	if current, ok := config.Annotations[helperEntityRefsAnnotationKey]; ok && current == desired {
+	if current, ok := config.Annotations[annotationKey]; ok && current == desired {
 		return nil
 	}
 
-	base := config.DeepCopy()
-	if config.Annotations == nil {
-		config.Annotations = make(map[string]string)
+	// Patch a metadata-only object. Patching config directly would replace the
+	// object with the server response and could overwrite reload status computed
+	// locally in this reconcile.
+	patchTarget := &hav1.HomeAssistantConfiguration{
+		ObjectMeta: *config.ObjectMeta.DeepCopy(),
 	}
-	config.Annotations[helperEntityRefsAnnotationKey] = desired
-	if err := r.Patch(ctx, config, client.MergeFrom(base)); err != nil {
+	base := patchTarget.DeepCopy()
+	if patchTarget.Annotations == nil {
+		patchTarget.Annotations = make(map[string]string)
+	}
+	patchTarget.Annotations[annotationKey] = desired
+	if err := r.Patch(ctx, patchTarget, client.MergeFrom(base)); err != nil {
 		return fmt.Errorf("failed to record helper entity references: %w", err)
 	}
+	config.ObjectMeta = *patchTarget.ObjectMeta.DeepCopy()
 	return nil
 }

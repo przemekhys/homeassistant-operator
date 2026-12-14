@@ -253,13 +253,12 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 	reloadPending = reloadPending || syncedContent
 
 	// Make the helper baseline durable before the ConfigMap replaces the YAML that
-	// described the previous helper set. An externally modified ConfigMap is
-	// excluded: its extra helpers were never managed through this resource.
-	helperBaseline := oldConfig
-	if syncedContent {
-		helperBaseline = ""
-	}
-	helperPlan, err := r.prepareHelperRegistry(ctx, config, canonicalContent, helperBaseline)
+	// described the previous helper set. Only a ConfigMap already controlled by
+	// this CR is trusted as prune history: an unowned, adopted or foreign object
+	// may describe a set this resource never managed.
+	helperPlan, err := r.prepareHelperRegistryForReconcile(
+		ctx, config, existingConfigMap, canonicalContent, oldConfig, syncedContent,
+	)
 	if err != nil {
 		log.Error(err, "Failed to persist helper entity registry baseline")
 		setHelperPruneCondition(config, err)
@@ -270,7 +269,8 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 	}
 
 	// Create or update the ConfigMap
-	if err := r.reconcileGeneratedConfigMap(ctx, config, canonicalContent); err != nil {
+	configMapWritten, err := r.reconcileGeneratedConfigMap(ctx, config, canonicalContent)
+	if err != nil {
 		log.Error(err, "Failed to reconcile generated ConfigMap")
 		meta.SetStatusCondition(&config.Status.Conditions, metav1.Condition{
 			Type:               conditionTypeReady,
@@ -286,21 +286,26 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 		}
 		return ctrl.Result{}, err
 	}
+	if !configMapWritten {
+		// The write was skipped because the object belongs to another resource.
+		// Do not prune against a plan this CR did not apply.
+		helperPlan = nil
+	}
 
-	if err := r.applyConfigReload(
+	configApplied, err := r.applyConfigReload(
 		ctx, config, ha, configHash, oldConfig, canonicalContent,
 		reloadPending, syncedContent, oldHadHTTP,
-	); err != nil {
+	)
+	if err != nil {
 		log.Error(err, "Failed to reload configuration")
 		return ctrl.Result{}, err
 	}
 
 	// Track helper definitions and, when opted in, prune entity registry entries
-	// for helpers that no longer exist in the configuration. This is independent
-	// of the reload outcome above: a failed prune is retried with a requeue so it
-	// never blocks the configuration status from reporting a successful apply.
+	// for helpers that no longer exist in the configuration. Pruning waits until
+	// Home Assistant has actually applied the configuration that removed them.
 	var helperRegistryErr error
-	if err := r.finalizeHelperRegistry(ctx, config, ha, helperPlan); err != nil {
+	if err := r.finalizeHelperRegistry(ctx, config, ha, helperPlan, configApplied); err != nil {
 		helperRegistryErr = err
 		log.Error(err, "Failed to reconcile helper entity registry")
 	}
@@ -349,13 +354,30 @@ func helperRegistryResult(err error, httpResult ctrl.Result) ctrl.Result {
 	return ctrl.Result{RequeueAfter: 30 * time.Second}
 }
 
+// prepareHelperRegistryForReconcile trusts ConfigMap contents as prune history
+// only when this CR already controls the object. Adopted or foreign content may
+// describe helper entities this resource never managed.
+func (r *HomeAssistantConfigurationReconciler) prepareHelperRegistryForReconcile(
+	ctx context.Context,
+	config *hav1.HomeAssistantConfiguration,
+	existingConfigMap *corev1.ConfigMap,
+	canonicalContent, oldConfig string,
+	syncedContent bool,
+) (*helperRegistryPlan, error) {
+	baseline := ""
+	if existingConfigMap.UID != "" && metav1.IsControlledBy(existingConfigMap, config) && !syncedContent {
+		baseline = oldConfig
+	}
+	return r.prepareHelperRegistry(ctx, config, canonicalContent, baseline)
+}
+
 // reconcileGeneratedConfigMap creates or updates the ConfigMap containing
 // configuration.yaml
 func (r *HomeAssistantConfigurationReconciler) reconcileGeneratedConfigMap(
 	ctx context.Context,
 	config *hav1.HomeAssistantConfiguration,
 	canonicalContent string,
-) error {
+) (bool, error) {
 	log := logf.FromContext(ctx)
 
 	configMapName := config.Spec.HomeAssistantRef.Name + generatedConfigmapSuffix
@@ -385,16 +407,16 @@ func (r *HomeAssistantConfigurationReconciler) reconcileGeneratedConfigMap(
 
 			// Set HomeAssistantConfiguration as the owner
 			if err := controllerutil.SetControllerReference(config, configMap, r.Scheme); err != nil {
-				return err
+				return false, err
 			}
 
 			log.Info("Creating new generated ConfigMap (no hash annotation initially)", "configMapName", configMapName)
 			if err := r.Create(ctx, configMap); err != nil {
-				return err
+				return false, err
 			}
-			return nil
+			return true, nil
 		}
-		return err
+		return false, err
 	}
 
 	// Update existing ConfigMap content if changed
@@ -411,7 +433,7 @@ func (r *HomeAssistantConfigurationReconciler) reconcileGeneratedConfigMap(
 			log.Info("ConfigMap exists but is owned by different HomeAssistantConfiguration; skipping update",
 				"configMapName", configMapName,
 				"owner", owner.Name)
-			return nil
+			return false, nil
 		}
 		// If owner name matches but UID different (e.g., CR was deleted and recreated),
 		// update the owner reference to point to current CR
@@ -419,20 +441,20 @@ func (r *HomeAssistantConfigurationReconciler) reconcileGeneratedConfigMap(
 			log.Info("ConfigMap owned by old instance of same CR, updating owner reference",
 				"configMapName", configMapName)
 			if err := controllerutil.SetControllerReference(config, existingConfigMap, r.Scheme); err != nil {
-				return err
+				return false, err
 			}
 			if err := r.Update(ctx, existingConfigMap); err != nil {
-				return err
+				return false, err
 			}
 		}
 	} else {
 		// ConfigMap exists but has no owner - adopt it by setting owner reference
 		log.Info("Adopting existing ConfigMap (no owner reference)", "configMapName", configMapName)
 		if err := controllerutil.SetControllerReference(config, existingConfigMap, r.Scheme); err != nil {
-			return err
+			return false, err
 		}
 		if err := r.Update(ctx, existingConfigMap); err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -442,11 +464,11 @@ func (r *HomeAssistantConfigurationReconciler) reconcileGeneratedConfigMap(
 			"configMapName", configMapName)
 		existingConfigMap.Data[configurationYamlKey] = canonicalContent
 		if err := r.Update(ctx, existingConfigMap); err != nil {
-			return err
+			return false, err
 		}
 	}
 
-	return nil
+	return true, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -726,20 +748,23 @@ func (r *HomeAssistantConfigurationReconciler) applyConfigReload(
 	ha *hav1.HomeAssistant,
 	configHash, oldConfig, canonicalContent string,
 	reloadPending, syncedContent, oldHadHTTP bool,
-) error {
+) (bool, error) {
 	if config.Status.ConfigHash == configHash && !reloadPending {
-		return nil
+		return true, nil
 	}
 	if isDeliveryChannelSwitchOnly(oldHadHTTP, syncedContent, oldConfig, canonicalContent) {
 		if reloadPending {
-			return r.clearReloadPending(ctx, config)
+			if err := r.clearReloadPending(ctx, config); err != nil {
+				return false, err
+			}
 		}
-		return nil
+		return true, nil
 	}
 
-	if err := r.performConfigReload(
+	applied, err := r.performConfigReload(
 		ctx, config, ha, configHash, oldConfig, canonicalContent, reloadPending,
-	); err != nil {
+	)
+	if err != nil {
 		meta.SetStatusCondition(&config.Status.Conditions, metav1.Condition{
 			Type:               conditionTypeReady,
 			Status:             metav1.ConditionFalse,
@@ -749,12 +774,14 @@ func (r *HomeAssistantConfigurationReconciler) applyConfigReload(
 		})
 		setReconcilingTransition(&config.Status.Conditions, false, err.Error(), config.Generation)
 		_ = r.Status().Update(ctx, config)
-		return err
+		return false, err
 	}
 	if reloadPending {
-		return r.clearReloadPending(ctx, config)
+		if err := r.clearReloadPending(ctx, config); err != nil {
+			return false, err
+		}
 	}
-	return nil
+	return applied, nil
 }
 
 // performConfigReload executes reload based on strategy
@@ -767,13 +794,13 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	oldConfig string,
 	canonicalContent string,
 	reloadPending bool,
-) error {
+) (bool, error) {
 	log := logf.FromContext(ctx)
 
 	// Check if autoReload is enabled (default: true)
 	if config.Spec.AutoReload != nil && !*config.Spec.AutoReload {
 		log.V(1).Info("AutoReload disabled, skipping reload")
-		return nil
+		return false, nil
 	}
 
 	// A content change normally skips the reload when the status already holds
@@ -781,7 +808,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	// guard: Home Assistant may still be running the externally edited file.
 	if !shouldReloadConfig(config.Status.ConfigHash, newHash, reloadPending) {
 		log.V(1).Info("Configuration hash unchanged, no reload needed")
-		return nil
+		return true, nil
 	}
 
 	// Get API token for hot-reload attempts
@@ -846,7 +873,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 		config.Status.LastReloadMethod = reloadMethodNone
 		config.Status.LastError = ""
 		log.Info("Configuration file changed but no reloadable section difference was detected")
-		return nil
+		return true, nil
 	}
 
 	// Execute strategy
@@ -856,7 +883,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	if strategy == string(hav1.ConfigurationReloadStrategyRestart) || strategy == reloadMethodRestart {
 		// Update ConfigMap annotation hash to trigger pod restart via HomeAssistant Controller
 		if err := r.updateConfigMapHashAnnotation(ctx, config, newHash); err != nil {
-			return fmt.Errorf("failed to update ConfigMap hash for restart: %w", err)
+			return false, fmt.Errorf("failed to update ConfigMap hash for restart: %w", err)
 		}
 
 		config.Status.LastReloadMethod = reloadMethodRestart
@@ -865,7 +892,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 			"Configuration reload: restart "+
 				"(updated ConfigMap hash to trigger StatefulSet rolling restart)",
 			"hash", newHash)
-		return nil
+		return false, nil
 	}
 
 	// Try hot-reload (strategy is hot-reload or auto decided to try it)
@@ -873,7 +900,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 		// If user explicitly requested hot-reload strategy, fail instead of falling back
 		if requestedStrategy == string(hav1.ConfigurationReloadStrategyHotReload) {
 			config.Status.LastError = fmt.Sprintf("Hot-reload strategy requested but no API token available: %v", tokenErr)
-			return fmt.Errorf("hot-reload strategy requires API token but none available: %w", tokenErr)
+			return false, fmt.Errorf("hot-reload strategy requires API token but none available: %w", tokenErr)
 		}
 
 		// Auto strategy can fallback to restart
@@ -882,12 +909,12 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 
 		// Update ConfigMap annotation to trigger restart via HomeAssistant Controller
 		if err := r.updateConfigMapHashAnnotation(ctx, config, newHash); err != nil {
-			return fmt.Errorf("failed to update ConfigMap hash for restart fallback: %w", err)
+			return false, fmt.Errorf("failed to update ConfigMap hash for restart fallback: %w", err)
 		}
 
 		config.Status.LastReloadMethod = reloadMethodRestart
 		log.Info("Configuration reload: restart (fallback - no API token)", "hash", newHash)
-		return nil
+		return false, nil
 	}
 
 	// Check if Home Assistant Service is ready before attempting hot-reload
@@ -897,7 +924,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 		// If user explicitly requested hot-reload strategy, fail instead of falling back
 		if requestedStrategy == string(hav1.ConfigurationReloadStrategyHotReload) {
 			config.Status.LastError = "Hot-reload strategy requested but Service not ready (pod not ready)"
-			return fmt.Errorf("hot-reload strategy requires ready Service but pod is not ready yet")
+			return false, fmt.Errorf("hot-reload strategy requires ready Service but pod is not ready yet")
 		}
 
 		// Auto strategy can fallback to restart
@@ -906,12 +933,12 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 
 		// Update ConfigMap annotation to trigger restart via HomeAssistant Controller
 		if err := r.updateConfigMapHashAnnotation(ctx, config, newHash); err != nil {
-			return fmt.Errorf("failed to update ConfigMap hash for restart fallback: %w", err)
+			return false, fmt.Errorf("failed to update ConfigMap hash for restart fallback: %w", err)
 		}
 
 		config.Status.LastReloadMethod = reloadMethodRestart
 		log.Info("Configuration reload: restart (fallback - Service not ready)", "hash", newHash)
-		return nil
+		return false, nil
 	}
 
 	// Attempt hot-reload
@@ -919,7 +946,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 		// If user explicitly requested hot-reload strategy, fail instead of falling back
 		if requestedStrategy == string(hav1.ConfigurationReloadStrategyHotReload) {
 			config.Status.LastError = fmt.Sprintf("Hot-reload failed: %v", err)
-			return fmt.Errorf("hot-reload strategy failed: %w", err)
+			return false, fmt.Errorf("hot-reload strategy failed: %w", err)
 		}
 
 		// Auto strategy can fallback to restart
@@ -928,12 +955,12 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 
 		// Update ConfigMap annotation to trigger restart via HomeAssistant Controller
 		if updateErr := r.updateConfigMapHashAnnotation(ctx, config, newHash); updateErr != nil {
-			return fmt.Errorf("failed to update ConfigMap hash for restart fallback: %w", updateErr)
+			return false, fmt.Errorf("failed to update ConfigMap hash for restart fallback: %w", updateErr)
 		}
 
 		config.Status.LastReloadMethod = reloadMethodRestart
 		log.Info("Configuration reload: restart (fallback - hot-reload failed)", "hash", newHash)
-		return nil
+		return false, nil
 	}
 
 	// Hot-reload succeeded - do NOT update ConfigMap hash annotation
@@ -941,7 +968,7 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	config.Status.LastReloadMethod = reloadMethodHotReload
 	config.Status.LastError = ""
 	log.Info("Configuration reload: hot-reload (no pod restart)", "hash", newHash)
-	return nil
+	return true, nil
 }
 
 // updateConfigMapHashAnnotation updates the hash annotation on ConfigMap to trigger pod restart.
