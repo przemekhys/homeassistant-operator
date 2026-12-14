@@ -173,6 +173,50 @@ func TestHelperRefsAnnotationValueRespectsExistingBudget(t *testing.T) {
 	}
 }
 
+func TestSetHelperRefsAnnotationRejectsTruncation(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	bigValue := strings.Repeat("y", maxCRAnnotationsBytes-helperAnnotationMargin-200)
+	config := &hav1.HomeAssistantConfiguration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "config",
+			Namespace: "default",
+			Annotations: map[string]string{
+				"big":                          bigValue,
+				helperPendingRefsAnnotationKey: "old",
+			},
+		},
+	}
+	reconciler := &HomeAssistantConfigurationReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(config).Build(),
+	}
+	refs := map[helperEntityRef]struct{}{
+		{Domain: "input_boolean", Platform: "input_boolean", UniqueID: strings.Repeat("a", 200)}: {},
+	}
+
+	err := reconciler.setHelperRefsAnnotation(
+		context.Background(), config, helperPendingRefsAnnotationKey, refs,
+	)
+	if !errors.Is(err, errHelperRefsAnnotationIncomplete) {
+		t.Fatalf("setHelperRefsAnnotation = %v, want errHelperRefsAnnotationIncomplete", err)
+	}
+
+	fresh := &hav1.HomeAssistantConfiguration{}
+	if err := reconciler.Get(
+		context.Background(),
+		types.NamespacedName{Name: config.Name, Namespace: config.Namespace},
+		fresh,
+	); err != nil {
+		t.Fatalf("get fresh config: %v", err)
+	}
+	if got := fresh.Annotations[helperPendingRefsAnnotationKey]; got != "old" {
+		t.Fatalf("incomplete persistence must keep the previous annotation, got %q", got)
+	}
+}
+
 func TestHelperEntityRefsFromYAMLMarksUnresolvableSections(t *testing.T) {
 	t.Run("include", func(t *testing.T) {
 		extraction := extractHelperEntityRefs(`

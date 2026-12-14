@@ -386,16 +386,25 @@ const (
 )
 
 func helperEntityRefsJSON(refs map[helperEntityRef]struct{}) string {
-	return helperEntityRefsJSONWithBudget(refs, maxCRAnnotationsBytes)
+	value, _ := helperEntityRefsJSONWithBudgetComplete(refs, maxCRAnnotationsBytes)
+	return value
 }
 
-func helperEntityRefsJSONWithBudget(refs map[helperEntityRef]struct{}, budget int) string {
+func helperEntityRefsJSONWithBudgetComplete(
+	refs map[helperEntityRef]struct{},
+	budget int,
+) (string, bool) {
 	ordered := sortedHelperRefs(refs)
+	complete := true
 	if len(ordered) > maxHelperRefsPerAnnotation {
 		ordered = ordered[:maxHelperRefsPerAnnotation]
+		complete = false
+	}
+	if len(ordered) == 0 {
+		return "[]", complete
 	}
 	if budget <= len("[]") {
-		return "[]"
+		return "[]", false
 	}
 
 	low, high := 0, len(ordered)
@@ -408,11 +417,14 @@ func helperEntityRefsJSONWithBudget(refs map[helperEntityRef]struct{}, budget in
 		}
 		low = mid
 	}
+	if low < len(ordered) {
+		complete = false
+	}
 	encoded, err := json.Marshal(ordered[:low])
 	if err != nil || len(encoded) > budget {
-		return "[]"
+		return "[]", false
 	}
-	return string(encoded)
+	return string(encoded), complete
 }
 
 func differenceHelperRefs(
@@ -456,6 +468,11 @@ var errHelperPruneWaiting = errors.New("helper prune waiting for apply")
 // errHelperConfigGenerationChanged means a concurrent spec update advanced the
 // resource generation while the helper baseline was being patched.
 var errHelperConfigGenerationChanged = errors.New("configuration generation changed during helper registry update")
+
+// errHelperRefsAnnotationIncomplete means the annotation budget could not store
+// every reference. The previous annotation is kept intact so overflow history
+// remains durable and the caller can retry or surface the problem.
+var errHelperRefsAnnotationIncomplete = errors.New("helper reference annotation cannot persist every reference")
 
 // helperPruneRemovalBudget bounds one pruning pass as a whole. Individual
 // removals inherit this deadline instead of each starting a fresh client
@@ -816,13 +833,9 @@ func (r *HomeAssistantConfigurationReconciler) setHelperRefsAnnotation(
 	annotationKey string,
 	refs map[helperEntityRef]struct{},
 ) error {
-	desired, ok := helperRefsAnnotationValue(config, annotationKey, refs)
-	if !ok {
-		logf.FromContext(ctx).Info(
-			"Skipping helper reference annotation because the annotation budget is exhausted",
-			"annotation", annotationKey,
-		)
-		return nil
+	desired, complete := helperRefsAnnotationValue(config, annotationKey, refs)
+	if !complete {
+		return fmt.Errorf("%w: %s", errHelperRefsAnnotationIncomplete, annotationKey)
 	}
 	if current, ok := config.Annotations[annotationKey]; ok && current == desired {
 		return nil
@@ -853,8 +866,8 @@ func (r *HomeAssistantConfigurationReconciler) setHelperRefsAnnotation(
 
 // helperRefsAnnotationValue keeps both helper annotations within the
 // Kubernetes total-annotation budget, leaving room for pre-existing metadata.
-// It returns false when even an empty value would not fit; delivery proceeds
-// without tracking removals in that degenerate case.
+// It reports false when every reference cannot be persisted; the caller must
+// keep the previous annotation instead of replacing it with a truncated value.
 func helperRefsAnnotationValue(
 	config *hav1.HomeAssistantConfiguration,
 	annotationKey string,
@@ -872,7 +885,10 @@ func helperRefsAnnotationValue(
 	if budget < len("[]") {
 		return "", false
 	}
-	value := helperEntityRefsJSONWithBudget(refs, budget)
+	value, complete := helperEntityRefsJSONWithBudgetComplete(refs, budget)
+	if !complete {
+		return "", false
+	}
 	if len(annotationKey)+len(value) > available {
 		return "", false
 	}
