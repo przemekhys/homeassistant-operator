@@ -2282,7 +2282,7 @@ func initContainersEqual(current, desired []corev1.Container) bool {
 		if !reflect.DeepEqual(c.Command, d.Command) || !reflect.DeepEqual(c.Args, d.Args) {
 			return false
 		}
-		if !reflect.DeepEqual(c.Env, d.Env) {
+		if !containerEnvEqual(c.Env, d.Env) {
 			return false
 		}
 		if !reflect.DeepEqual(c.VolumeMounts, d.VolumeMounts) {
@@ -2295,9 +2295,26 @@ func initContainersEqual(current, desired []corev1.Container) bool {
 	return true
 }
 
+// Field references default their API version when the pod is admitted.
+func containerEnvEqual(current, desired []corev1.EnvVar) bool {
+	normalize := func(env []corev1.EnvVar) []corev1.EnvVar {
+		result := make([]corev1.EnvVar, len(env))
+		for i := range env {
+			env[i].DeepCopyInto(&result[i])
+			if result[i].ValueFrom != nil && result[i].ValueFrom.FieldRef != nil &&
+				result[i].ValueFrom.FieldRef.APIVersion == "" {
+				result[i].ValueFrom.FieldRef.APIVersion = "v1"
+			}
+		}
+		return result
+	}
+	return equality.Semantic.DeepEqual(normalize(current), normalize(desired))
+}
+
 // resourcesEqual compares two ResourceRequirements
 func resourcesEqual(current, desired corev1.ResourceRequirements) bool {
-	return limitsEqual(current.Limits, desired.Limits) && limitsEqual(current.Requests, desired.Requests)
+	return limitsEqual(current.Limits, desired.Limits) && limitsEqual(current.Requests, desired.Requests) &&
+		equality.Semantic.DeepEqual(current.Claims, desired.Claims)
 }
 
 // limitsEqual compares two ResourceLists
@@ -2713,6 +2730,20 @@ func (r *HomeAssistantReconciler) buildInitContainers(
 	}
 	if hasCR {
 		containers = append(containers, r.buildCommunityRepositoryInitContainer(ha))
+	}
+
+	for _, user := range ha.Spec.InitContainers {
+		user := user.DeepCopy()
+		policy := user.ImagePullPolicy
+		if policy == "" {
+			policy = corev1.PullIfNotPresent
+		}
+		containers = append(containers, corev1.Container{
+			Name: user.Name, Image: user.Image, ImagePullPolicy: policy,
+			Command: append([]string(nil), user.Command...), Args: append([]string(nil), user.Args...),
+			Env: user.Env, VolumeMounts: user.VolumeMounts,
+			Resources: *user.Resources.DeepCopy(),
+		})
 	}
 
 	return containers, nil

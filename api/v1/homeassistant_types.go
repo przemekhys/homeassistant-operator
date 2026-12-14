@@ -131,6 +131,16 @@ type HomeAssistantSpec struct {
 	// +optional
 	Scheduling *SchedulingSpec `json:"scheduling,omitempty"`
 
+	// InitContainers run after the operator-managed init containers and before
+	// Home Assistant starts. Volume mounts can reference pod volumes including
+	// config and volumes declared in spec.additionalVolumes.
+	// Names must be unique and must not use operator-reserved names.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:XValidation:rule="self.all(c, !(c.name in ['config-init', 'unban-operator-ip', 'community-repository-init', 'home-assistant', 'community-repository-sidecar', 'migration-verification-proxy', 'migration-onboarding-proxy']))",message="init container name is reserved by the operator"
+	// +kubebuilder:validation:XValidation:rule="self.all(c, self.filter(x, x.name == c.name).size() == 1)",message="init container names must be unique"
+	InitContainers []UserInitContainer `json:"initContainers,omitempty"`
+
 	// Alpha groups experimental, unstable fields. Fields here may change or be
 	// removed without a deprecation notice.
 	// +optional
@@ -213,6 +223,37 @@ type AlphaSpec struct {
 	// actionable validation error instead of being silently pruned.
 	// +optional
 	TLS *RemovedNativeTLSSpec `json:"tls,omitempty"`
+}
+
+// UserInitContainer describes a user-provided initialization step.
+type UserInitContainer struct {
+	// Name is the Kubernetes container name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+	// Image is the container image.
+	// +kubebuilder:validation:MinLength=1
+	Image string `json:"image"`
+	// ImagePullPolicy defaults to IfNotPresent.
+	// +optional
+	// +kubebuilder:validation:Enum=Always;IfNotPresent;Never
+	ImagePullPolicy corev1.PullPolicy `json:"imagePullPolicy,omitempty"`
+	// Command overrides the image entrypoint.
+	// +optional
+	Command []string `json:"command,omitempty"`
+	// Args overrides the image arguments.
+	// +optional
+	Args []string `json:"args,omitempty"`
+	// Env defines environment variables.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+	// VolumeMounts references volumes in the Home Assistant pod.
+	// +optional
+	VolumeMounts []corev1.VolumeMount `json:"volumeMounts,omitempty"`
+	// Resources defines resource requests and limits.
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // MigrationRestoreAlphaSpec controls the experimental migration-restore gate.
