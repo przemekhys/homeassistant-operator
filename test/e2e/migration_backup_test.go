@@ -202,7 +202,10 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 	}
 	projection := backupPrepareVerification(t, ctx, api, endpoint, token)
 	password := "disposable-qualification-backup-key"
-	if _, err := api.SendWebSocketCommand(ctx, token, "backup/config/update", map[string]any{"create_backup": map[string]any{"agent_ids": []string{"backup.local"}, "include_database": true, "password": password}}); err != nil {
+	if _, err := api.SendWebSocketCommand(ctx, token, "backup/config/update", map[string]any{
+		"create_backup": map[string]any{"agent_ids": []string{"backup.local"}, "include_database": true, "password": password},
+		"agents":        map[string]any{"backup.local": map[string]any{"protected": true}},
+	}); err != nil {
 		t.Fatal("backup settings failed")
 	}
 	// Prove CNI enforcement with both positive and negative controls, rather

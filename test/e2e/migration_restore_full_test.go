@@ -180,7 +180,10 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 	}
 	projection := backupPrepareVerification(t, ctx, api, endpoint, token)
 	password := "disposable-restore-test-key"
-	if _, err := api.SendWebSocketCommand(ctx, token, "backup/config/update", map[string]any{"create_backup": map[string]any{"agent_ids": []string{"backup.local"}, "include_database": true, "password": password}}); err != nil {
+	if _, err := api.SendWebSocketCommand(ctx, token, "backup/config/update", map[string]any{
+		"create_backup": map[string]any{"agent_ids": []string{"backup.local"}, "include_database": true, "password": password},
+		"agents":        map[string]any{"backup.local": map[string]any{"protected": true}},
+	}); err != nil {
 		t.Fatal("backup settings failed")
 	}
 	sourcePod := &corev1.Pod{}
@@ -228,6 +231,9 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 	if report.Backup == nil || report.Backup.Status != "Ready" {
+		t.Logf("backup preflight: status=%q reason=%q includeDatabase=%v includeAllAddons=%v agentIDs=%v protected=%v addons=%s folders=%s",
+			report.Backup.Status, report.Backup.Reason, report.Backup.IncludeDatabase, report.Backup.IncludeAllAddons,
+			report.Backup.AgentIDs, report.Backup.Protected, report.Backup.IncludeAddons, report.Backup.IncludeFolders)
 		t.Fatal("protected preflight unavailable")
 	}
 	scope, err := migration.BackupScopeDigest(report.Backup)

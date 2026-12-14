@@ -546,13 +546,13 @@ func TestObserveTargetReadinessAcceptsQualifiedVersionAndExplainsRejection(t *te
 	if got := observeTargetReadiness(context.Background(), kube, op); got.Result != "Pass" {
 		t.Fatalf("qualified target rejected: %#v", got)
 	}
-	target.Spec.Version = "2026.12.2"
+	target.Spec.Version = "2026.10.4"
 	if err := kube.Update(context.Background(), target); err != nil {
 		t.Fatal(err)
 	}
 	got := observeTargetReadiness(context.Background(), kube, op)
 	if got.Result != "Fail" || got.Reason != "UnsupportedTargetVersion" ||
-		!strings.Contains(got.Remediation, "2026.12.2") || !strings.Contains(got.Remediation, "2026.11.0") {
+		!strings.Contains(got.Remediation, "2026.10.4") || !strings.Contains(got.Remediation, "2026.11.0") {
 		t.Fatalf("unsupported version lacks actionable remediation: %#v", got)
 	}
 }
