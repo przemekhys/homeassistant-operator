@@ -19,8 +19,7 @@ type archiveProfile struct {
 
 var qualifiedArchiveProfiles = []archiveProfile{
 	{Version: "2026.11.0", Profile: "ha-container-2026.11.0-securetar-v3"},
-	// Adding another version requires an exact entry after a real backup/restore
-	// qualification. See docs/reference/compatibility.md.
+	{Version: "2026.12.2", Profile: "ha-container-2026.12.2-securetar-v3"},
 }
 
 // ArchiveValidationProfile is retained for archive descriptors written before

@@ -255,3 +255,32 @@ func TestValidateBackupPayload(t *testing.T) {
 		})
 	}
 }
+
+func TestArchiveMetadataAcceptsEveryQualifiedVersionProfile(t *testing.T) {
+	for _, version := range SupportedHomeAssistantVersions() {
+		metadata := profileMetadata()
+		metadata["homeassistant"] = map[string]any{"version": version, "exclude_database": false}
+		raw, err := json.Marshal(metadata)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validateArchiveMetadata(raw, archiveMetadataExpectation{
+			Slug: "backup-id", IncludeDatabase: true, Date: "2026-11-15T22:18:00Z",
+		}); err != nil {
+			t.Fatalf("qualified version %s rejected: %v", version, err)
+		}
+		profile, ok := ArchiveProfileForVersion(version)
+		if !ok || !SupportedArchiveProfile(profile) {
+			t.Fatalf("qualified version %s has no supported profile", version)
+		}
+	}
+	unqualified := profileMetadata()
+	unqualified["homeassistant"] = map[string]any{"version": "2026.10.4", "exclude_database": false}
+	raw, err := json.Marshal(unqualified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateArchiveMetadata(raw, archiveMetadataExpectation{Slug: "backup-id", IncludeDatabase: true}); err == nil {
+		t.Fatal("unqualified archive version accepted")
+	}
+}
