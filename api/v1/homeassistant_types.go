@@ -137,7 +137,7 @@ type HomeAssistantSpec struct {
 	// Names must be unique and must not use operator-reserved names.
 	// +optional
 	// +kubebuilder:validation:MaxItems=32
-	// +kubebuilder:validation:XValidation:rule="self.all(c, !(c.name in ['config-init', 'unban-operator-ip', 'community-repository-init', 'home-assistant', 'community-repository-sidecar', 'migration-verification-proxy', 'migration-onboarding-proxy']))",message="init container name is reserved by the operator"
+	// +kubebuilder:validation:XValidation:rule="self.all(c, !(c.name in ['config-init', 'unban-operator-ip', 'community-repository-init', 'home-assistant', 'community-repository-sidecar', 'configuration-checksum', 'migration-verification-proxy', 'migration-onboarding-proxy']))",message="init container name is reserved by the operator"
 	// +kubebuilder:validation:XValidation:rule="self.all(c, self.filter(x, x.name == c.name).size() == 1)",message="init container names must be unique"
 	InitContainers []UserInitContainer `json:"initContainers,omitempty"`
 

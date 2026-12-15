@@ -3406,7 +3406,7 @@ spec:
                 - message: init container name is reserved by the operator
                   rule: self.all(c, !(c.name in ['config-init', 'unban-operator-ip',
                     'community-repository-init', 'home-assistant', 'community-repository-sidecar',
-                    'migration-verification-proxy', 'migration-onboarding-proxy']))
+                    'configuration-checksum', 'migration-verification-proxy', 'migration-onboarding-proxy']))
                 - message: init container names must be unique
                   rule: self.all(c, self.filter(x, x.name == c.name).size() == 1)
               labels:

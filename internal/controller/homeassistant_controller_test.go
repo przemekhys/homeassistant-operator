@@ -2850,7 +2850,7 @@ var _ = Describe("HomeAssistant Controller", func() {
 		})
 
 		It("rejects reserved and duplicate user init container names", func() {
-			for _, names := range [][]string{{"config-init"}, {"home-assistant"}, {"repeat", "repeat"}} {
+			for _, names := range [][]string{{"config-init"}, {"home-assistant"}, {"configuration-checksum"}, {"repeat", "repeat"}} {
 				ha := &hav1.HomeAssistant{
 					ObjectMeta: metav1.ObjectMeta{GenerateName: "invalid-init-", Namespace: "default"},
 				}
