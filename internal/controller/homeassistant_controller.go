@@ -2285,7 +2285,7 @@ func initContainersEqual(current, desired []corev1.Container) bool {
 		if !containerEnvEqual(c.Env, d.Env) {
 			return false
 		}
-		if !reflect.DeepEqual(c.VolumeMounts, d.VolumeMounts) {
+		if !equality.Semantic.DeepEqual(c.VolumeMounts, d.VolumeMounts) {
 			return false
 		}
 		if !resourcesEqual(c.Resources, d.Resources) {

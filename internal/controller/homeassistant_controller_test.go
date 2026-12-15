@@ -661,6 +661,44 @@ var _ = Describe("HomeAssistant Controller", func() {
 			}, time.Second*2, interval).Should(Equal(initialResourceVersion))
 		})
 
+		It("does not update the StatefulSet for empty custom init container mounts", func() {
+			ha := &hav1.HomeAssistant{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceName, Namespace: namespace},
+				Spec: hav1.HomeAssistantSpec{InitContainers: []hav1.UserInitContainer{{
+					Name: "prepare", Image: "busybox:1", VolumeMounts: []corev1.VolumeMount{},
+				}}},
+			}
+			Expect(k8sClient.Create(ctx, ha)).To(Succeed())
+			// Preserve an explicit empty slice in desired state; the API server
+			// omits it when returning the StatefulSet.
+			ha.Spec.InitContainers[0].VolumeMounts = []corev1.VolumeMount{}
+			reconciler := &HomeAssistantReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+			sts := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ha), sts)).To(Succeed())
+			version := sts.ResourceVersion
+			updates := 0
+			countingClient := interceptor.NewClient(testClientWithWatch{Client: k8sClient}, interceptor.Funcs{
+				Update: func(updateCtx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if _, ok := obj.(*appsv1.StatefulSet); ok {
+						updates++
+					}
+					return cl.Update(updateCtx, obj, opts...)
+				},
+			})
+			reconciler.Client = countingClient
+			Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+			Expect(updates).To(BeZero())
+			sts = &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ha), sts)).To(Succeed())
+			Expect(sts.ResourceVersion).To(Equal(version))
+			current := []corev1.Container{{Name: "prepare", VolumeMounts: nil}}
+			desired := []corev1.Container{{Name: "prepare", VolumeMounts: []corev1.VolumeMount{}}}
+			Expect(initContainersEqual(current, desired)).To(BeTrue())
+			desired[0].VolumeMounts = []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}
+			Expect(initContainersEqual(current, desired)).To(BeFalse())
+		})
+
 		It("should set owner references on all child resources", func() {
 			By("Creating a new HomeAssistant")
 			ha := &hav1.HomeAssistant{
