@@ -376,6 +376,12 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	if err != nil {
 		return statusResult, err
 	}
+	// Observe declared YAML integrations after readiness and credential status
+	// are known. A temporary API failure only updates the auxiliary condition;
+	// it never turns the lifecycle reconcile into an error.
+	if err := r.observeDeclaredIntegrations(ctx, ha); err != nil {
+		log.Error(err, "Failed to update integration observation")
+	}
 	result = earliestRequeue(statusResult, backupResult)
 	if result.RequeueAfter > 0 {
 		return result, nil

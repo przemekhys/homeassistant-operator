@@ -4998,6 +4998,37 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              integrationObservation:
+                description: |-
+                  IntegrationObservation is the last successful comparison of top-level
+                  integration domains declared in configuration.yaml against the components
+                  reported by Home Assistant's GET /api/config while it was running. The
+                  field is cleared when no trustworthy current observation is available.
+                properties:
+                  configHash:
+                    description: ConfigHash is the SHA-256 hash of the configuration.yaml
+                      content compared.
+                    type: string
+                  declared:
+                    description: |-
+                      Declared contains the sorted top-level integration domains declared in
+                      configuration.yaml.
+                    items:
+                      type: string
+                    type: array
+                  missing:
+                    description: |-
+                      Missing contains the sorted declared domains absent from the running
+                      instance's GET /api/config components list.
+                    items:
+                      type: string
+                    type: array
+                  observedGeneration:
+                    description: ObservedGeneration is the HomeAssistant generation
+                      observed for this check.
+                    format: int64
+                    type: integer
+                type: object
               lastSelfUnban:
                 description: LastSelfUnban is the timestamp of the most recent ban-recovery
                   pod restart.

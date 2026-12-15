@@ -89,6 +89,7 @@ type AnalyticsPreferences struct {
 // Contains Home Assistant configuration including loaded components
 type ConfigResponse struct {
 	Components            []string `json:"components"`
+	State                 string   `json:"state,omitempty"`
 	Version               string   `json:"version"`
 	LocationName          string   `json:"location_name"`
 	TimeZone              string   `json:"time_zone"`

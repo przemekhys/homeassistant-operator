@@ -1,0 +1,235 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+
+	dto "github.com/prometheus/client_model/go"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
+)
+
+func integrationObserverScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := observerScheme(t)
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	return scheme
+}
+
+func TestIntegrationLoadedMetricContract(t *testing.T) {
+	observer := newResourceConditionObserver()
+	observer.publish(resourceConditionsSnapshot{
+		synced: true,
+		integrations: map[resourceKey]integrationValue{
+			{kind: "HomeAssistant", namespace: "home", name: "ha"}: {
+				declared: []string{"homeassistant", "recorder", "supla"},
+				missing:  []string{"supla"},
+			},
+		},
+	})
+
+	family := gatherFamily(t, observer, integrationLoadedMetricName)
+	if family == nil {
+		t.Fatalf("metric %s not found", integrationLoadedMetricName)
+	}
+	if family.GetType() != dto.MetricType_GAUGE {
+		t.Fatalf("%s must be a gauge", integrationLoadedMetricName)
+	}
+	if got := len(family.GetMetric()); got != 3 {
+		t.Fatalf("expected three series (one per declared domain), got %d", got)
+	}
+	values := map[string]float64{}
+	for _, metric := range family.GetMetric() {
+		labels := map[string]string{}
+		for _, label := range metric.GetLabel() {
+			labels[label.GetName()] = label.GetValue()
+		}
+		if len(labels) != 3 || labels["namespace"] != "home" || labels["name"] != "ha" || labels["integration"] == "" {
+			t.Fatalf("unexpected labels on %s: %v", integrationLoadedMetricName, labels)
+		}
+		for _, forbidden := range []string{"reason", "message", "uid", "generation", "state"} {
+			if _, ok := labels[forbidden]; ok {
+				t.Fatalf("volatile identifier %q must not be a metric label", forbidden)
+			}
+		}
+		values[labels["integration"]] = metric.GetGauge().GetValue()
+	}
+	if values["homeassistant"] != 1 || values["recorder"] != 1 || values["supla"] != 0 {
+		t.Fatalf("unexpected integration values: %v", values)
+	}
+
+	observer.publish(emptyResourceConditionsSnapshot())
+	if family := gatherFamily(t, observer, integrationLoadedMetricName); family != nil && len(family.GetMetric()) != 0 {
+		t.Fatalf("a cleared snapshot must not publish integration series: %#v", family)
+	}
+}
+
+func TestIntegrationLoadedMetricCardinalityUsesDeclaredDomains(t *testing.T) {
+	scheme := integrationObserverScheme(t)
+	configuration := "homeassistant:\nrecorder:\nsupla:\n"
+	generation := int64(3)
+	components := make([]string, 0, 200)
+	for i := 0; i < 200; i++ {
+		components = append(components, fmt.Sprintf("component_%d", i))
+	}
+	components = append(components, "homeassistant", "recorder")
+	observation := buildIntegrationObservation(
+		calculateConfigHash(configuration),
+		[]string{"homeassistant", "recorder", "supla"},
+		components,
+		generation,
+	)
+	if !slices.Equal(observation.Declared, []string{"homeassistant", "recorder", "supla"}) {
+		t.Fatalf("unexpected declared domains: %v", observation.Declared)
+	}
+	if !slices.Equal(observation.Missing, []string{"supla"}) {
+		t.Fatalf("unexpected missing domains: %v", observation.Missing)
+	}
+	ha := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "home", Namespace: "default", Generation: generation},
+		Status: hav1.HomeAssistantStatus{
+			Phase: hav1.PhaseRunning, Ready: true,
+			Conditions:             []metav1.Condition{readyCondition(generation)},
+			IntegrationObservation: observation,
+		},
+	}
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "home-configuration", Namespace: "default"},
+		Data:       map[string]string{configurationYamlKey: configuration},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap).Build()
+	observer := newResourceConditionObserver()
+	observer.setReader(kube)
+	if err := observer.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	family := gatherFamily(t, observer, integrationLoadedMetricName)
+	if family == nil || len(family.GetMetric()) != 3 {
+		t.Fatalf("expected series bounded by declared top-level domains (3), got %#v", family)
+	}
+}
+
+func TestIntegrationLoadedMetricWithheldUnlessObservationMatchesCurrentState(t *testing.T) {
+	scheme := integrationObserverScheme(t)
+	const configuration = "homeassistant:\nsupla:\n"
+	const generation = int64(4)
+	type mutation func(t *testing.T, ha *hav1.HomeAssistant, configMap *corev1.ConfigMap)
+	cases := []struct {
+		name   string
+		mutate mutation
+	}{
+		{
+			name:   "valid observation publishes series",
+			mutate: func(*testing.T, *hav1.HomeAssistant, *corev1.ConfigMap) {},
+		},
+		{
+			name: "configuration content changed after observation",
+			mutate: func(_ *testing.T, _ *hav1.HomeAssistant, configMap *corev1.ConfigMap) {
+				configMap.Data[configurationYamlKey] = "homeassistant:\nsupla:\nrecorder:\n"
+			},
+		},
+		{
+			name: "observation generation is stale",
+			mutate: func(_ *testing.T, ha *hav1.HomeAssistant, _ *corev1.ConfigMap) {
+				ha.Status.IntegrationObservation.ObservedGeneration = generation - 1
+			},
+		},
+		{
+			name: "instance is not ready",
+			mutate: func(_ *testing.T, ha *hav1.HomeAssistant, _ *corev1.ConfigMap) {
+				ha.Status.Conditions = []metav1.Condition{{
+					Type: conditionTypeReady, Status: metav1.ConditionFalse,
+					Reason: "StatefulSetNotReady", ObservedGeneration: generation,
+				}}
+			},
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ha := &hav1.HomeAssistant{
+				ObjectMeta: metav1.ObjectMeta{Name: "home", Namespace: "default", Generation: generation},
+				Status: hav1.HomeAssistantStatus{
+					Phase: hav1.PhaseRunning, Ready: true,
+					Conditions: []metav1.Condition{readyCondition(generation)},
+					IntegrationObservation: &hav1.IntegrationObservation{
+						ConfigHash:         calculateConfigHash(configuration),
+						Declared:           []string{"homeassistant", "supla"},
+						Missing:            []string{"supla"},
+						ObservedGeneration: generation,
+					},
+				},
+			}
+			configMap := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: "home-configuration", Namespace: "default"},
+				Data:       map[string]string{configurationYamlKey: configuration},
+			}
+			tt.mutate(t, ha, configMap)
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap).Build()
+			observer := newResourceConditionObserver()
+			observer.setReader(kube)
+			if err := observer.refresh(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			family := gatherFamily(t, observer, integrationLoadedMetricName)
+			if tt.name == "valid observation publishes series" {
+				if family == nil || len(family.GetMetric()) != 2 {
+					t.Fatalf("expected two integration series for matching state, got %#v", family)
+				}
+				return
+			}
+			if family != nil && len(family.GetMetric()) != 0 {
+				t.Fatalf("expected integration series to be withheld, got %#v", family)
+			}
+		})
+	}
+
+	t.Run("generated configuration ConfigMap is absent", func(t *testing.T) {
+		ha := &hav1.HomeAssistant{
+			ObjectMeta: metav1.ObjectMeta{Name: "home", Namespace: "default", Generation: generation},
+			Status: hav1.HomeAssistantStatus{
+				Phase: hav1.PhaseRunning, Ready: true,
+				Conditions: []metav1.Condition{readyCondition(generation)},
+				IntegrationObservation: &hav1.IntegrationObservation{
+					ConfigHash:         calculateConfigHash(configuration),
+					Declared:           []string{"homeassistant", "supla"},
+					Missing:            []string{"supla"},
+					ObservedGeneration: generation,
+				},
+			},
+		}
+		kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha).Build()
+		observer := newResourceConditionObserver()
+		observer.setReader(kube)
+		if err := observer.refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if family := gatherFamily(t, observer, integrationLoadedMetricName); family != nil && len(family.GetMetric()) != 0 {
+			t.Fatalf("expected integration series to be withheld without configuration.yaml, got %#v", family)
+		}
+	})
+}

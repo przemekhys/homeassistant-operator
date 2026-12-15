@@ -1,0 +1,225 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
+)
+
+const (
+	conditionTypeIntegrationsReady = "IntegrationsReady"
+
+	reasonIntegrationsLoaded                = "IntegrationsLoaded"
+	reasonNoIntegrationsDeclared            = "NoIntegrationsDeclared"
+	reasonIntegrationNotLoaded              = "IntegrationNotLoaded"
+	reasonIntegrationObservationUnavailable = "ObservationUnavailable"
+
+	integrationObservationTimeout = 10 * time.Second
+)
+
+var integrationDomainPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// declaredIntegrationDomains returns the sorted top-level YAML keys that can
+// name Home Assistant integration domains. It reads only the generated
+// configuration.yaml mapping; includes and packages are intentionally not
+// expanded.
+func declaredIntegrationDomains(configurationYAML string) ([]string, error) {
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(configurationYAML), &document); err != nil {
+		return nil, fmt.Errorf("parse configuration.yaml: %w", err)
+	}
+	if len(document.Content) == 0 {
+		return nil, nil
+	}
+	root := document.Content[0]
+	if root.Kind == yaml.ScalarNode && (root.Tag == "!!null" || strings.TrimSpace(root.Value) == "") {
+		return nil, nil
+	}
+	if root.Kind != yaml.MappingNode {
+		return nil, errors.New("configuration.yaml root is not a mapping")
+	}
+
+	domains := map[string]struct{}{}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key := root.Content[i]
+		if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
+			continue
+		}
+		if !integrationDomainPattern.MatchString(key.Value) {
+			continue
+		}
+		domains[key.Value] = struct{}{}
+	}
+	if len(domains) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(domains))
+	for domain := range domains {
+		out = append(out, domain)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// buildIntegrationObservation compares sorted declared domains with the
+// components reported by the running Home Assistant instance.
+func buildIntegrationObservation(
+	configHash string,
+	declared []string,
+	components []string,
+	observedGeneration int64,
+) *hav1.IntegrationObservation {
+	loaded := make(map[string]struct{}, len(components))
+	for _, component := range components {
+		loaded[component] = struct{}{}
+	}
+	declaredCopy := slices.Clone(declared)
+	sort.Strings(declaredCopy)
+	var missing []string
+	for _, domain := range declaredCopy {
+		if _, ok := loaded[domain]; !ok {
+			missing = append(missing, domain)
+		}
+	}
+	sort.Strings(missing)
+	return &hav1.IntegrationObservation{
+		ConfigHash:         configHash,
+		Declared:           declaredCopy,
+		Missing:            missing,
+		ObservedGeneration: observedGeneration,
+	}
+}
+
+// observeDeclaredIntegrations reads the generated configuration.yaml and, only
+// when Home Assistant reports the running state, compares its top-level YAML
+// domains with GET /api/config components. Any unavailable or uncertain state
+// clears the stored observation so the metrics pipeline withholds all series
+// instead of publishing a misleading zero.
+func (r *HomeAssistantReconciler) observeDeclaredIntegrations(
+	ctx context.Context, ha *hav1.HomeAssistant,
+) error {
+	log := logf.FromContext(ctx)
+	if ha.Spec.Bootstrap != nil && ha.Spec.Bootstrap.Enabled &&
+		(ha.Status.Bootstrap == nil || !ha.Status.Bootstrap.Completed) {
+		return nil
+	}
+
+	setUnavailable := func(reason, message string) error {
+		return r.updateIntegrationObservation(ctx, ha, nil, metav1.ConditionUnknown, reason, message)
+	}
+	if !ha.Status.Ready {
+		return setUnavailable(reasonIntegrationObservationUnavailable, "Home Assistant is not ready")
+	}
+
+	configMap := &corev1.ConfigMap{}
+	configMapKey := types.NamespacedName{Name: ha.Name + generatedConfigmapSuffix, Namespace: ha.Namespace}
+	if err := r.Get(ctx, configMapKey, configMap); err != nil {
+		if !apierrors.IsNotFound(err) {
+			log.V(1).Info("Cannot read generated configuration for integration observation", "error", err)
+		}
+		return setUnavailable(reasonIntegrationObservationUnavailable, "generated configuration.yaml is unavailable")
+	}
+	configurationYAML, ok := configMap.Data[configurationYamlKey]
+	if !ok {
+		return setUnavailable(reasonIntegrationObservationUnavailable, "generated configuration.yaml is unavailable")
+	}
+	declared, err := declaredIntegrationDomains(configurationYAML)
+	if err != nil {
+		log.V(1).Info("Cannot parse generated configuration for integration observation", "error", err)
+		return setUnavailable(reasonIntegrationObservationUnavailable, "generated configuration.yaml cannot be parsed")
+	}
+
+	token, err := getAPIToken(ctx, r.Client, ha)
+	if err != nil {
+		log.V(1).Info("API token unavailable for integration observation", "error", err)
+		return setUnavailable(reasonTokenNotAvailable, "Home Assistant API token is not available")
+	}
+	haClient := newHAClientForHA(ha, r.NewHAClient).WithTimeout(integrationObservationTimeout)
+	config, err := haClient.GetConfig(ctx, token)
+	if err != nil {
+		log.V(1).Info("Home Assistant config API unavailable for integration observation", "error", err)
+		return setUnavailable(reasonIntegrationObservationUnavailable, "Home Assistant config API is unavailable")
+	}
+	if !strings.EqualFold(config.State, "running") {
+		return setUnavailable(reasonIntegrationObservationUnavailable, "Home Assistant is not running")
+	}
+
+	observation := buildIntegrationObservation(
+		calculateConfigHash(configurationYAML), declared, config.Components, ha.Generation,
+	)
+	switch {
+	case len(observation.Declared) == 0:
+		return r.updateIntegrationObservation(ctx, ha, observation,
+			metav1.ConditionTrue, reasonNoIntegrationsDeclared,
+			"No top-level integrations are declared in configuration.yaml")
+	case len(observation.Missing) == 0:
+		return r.updateIntegrationObservation(ctx, ha, observation,
+			metav1.ConditionTrue, reasonIntegrationsLoaded,
+			fmt.Sprintf("All declared integrations are loaded (%d)", len(observation.Declared)))
+	default:
+		return r.updateIntegrationObservation(ctx, ha, observation,
+			metav1.ConditionFalse, reasonIntegrationNotLoaded,
+			"Missing integrations: "+strings.Join(observation.Missing, ", "))
+	}
+}
+
+func (r *HomeAssistantReconciler) updateIntegrationObservation(
+	ctx context.Context,
+	ha *hav1.HomeAssistant,
+	observation *hav1.IntegrationObservation,
+	status metav1.ConditionStatus,
+	reason, message string,
+) error {
+	evaluatedGeneration := ha.Generation
+	return r.updateHAStatusWithRetry(ctx, ha, func(h *hav1.HomeAssistant) bool {
+		if h.Generation != evaluatedGeneration {
+			return false
+		}
+		changed := !equality.Semantic.DeepEqual(h.Status.IntegrationObservation, observation)
+		if changed {
+			h.Status.IntegrationObservation = observation
+		}
+		if meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{
+			Type:               conditionTypeIntegrationsReady,
+			Status:             status,
+			Reason:             reason,
+			Message:            message,
+			ObservedGeneration: evaluatedGeneration,
+		}) {
+			changed = true
+		}
+		return changed
+	})
+}

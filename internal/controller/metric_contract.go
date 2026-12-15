@@ -42,6 +42,7 @@ const (
 	reconcileTotalMetricName     = "homeassistant_operator_reconcile_total"
 	reconcileDurationMetricName  = "homeassistant_operator_reconcile_duration_seconds"
 	homeAssistantReadyMetricName = "homeassistant_operator_homeassistant_ready"
+	integrationLoadedMetricName  = "homeassistant_operator_ha_integration_loaded"
 	managedResourcesMetricName   = "homeassistant_operator_managed_resources"
 
 	reloadTotalMetricName    = "homeassistant_reload_total"

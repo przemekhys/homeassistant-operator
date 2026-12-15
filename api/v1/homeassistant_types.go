@@ -876,6 +876,33 @@ type HomeAssistantStatus struct {
 	// credentials, backup encryption keys, or a complete operation history.
 	// +optional
 	Backup *BackupStatus `json:"backup,omitempty"`
+
+	// IntegrationObservation is the last successful comparison of top-level
+	// integration domains declared in configuration.yaml against the components
+	// reported by Home Assistant's GET /api/config while it was running. The
+	// field is cleared when no trustworthy current observation is available.
+	// +optional
+	IntegrationObservation *IntegrationObservation `json:"integrationObservation,omitempty"`
+}
+
+// IntegrationObservation records one successful check of YAML integration
+// domains declared in the generated configuration.yaml.
+type IntegrationObservation struct {
+	// ConfigHash is the SHA-256 hash of the configuration.yaml content compared.
+	ConfigHash string `json:"configHash,omitempty"`
+
+	// Declared contains the sorted top-level integration domains declared in
+	// configuration.yaml.
+	// +optional
+	Declared []string `json:"declared,omitempty"`
+
+	// Missing contains the sorted declared domains absent from the running
+	// instance's GET /api/config components list.
+	// +optional
+	Missing []string `json:"missing,omitempty"`
+
+	// ObservedGeneration is the HomeAssistant generation observed for this check.
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
 // BackupStatus is the operator's current view of native backups.

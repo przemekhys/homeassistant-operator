@@ -135,6 +135,9 @@ func TestDashboardStructureAndQueries(t *testing.T) {
 			t.Fatalf("%s must surface any replica reporting the problem: %s", title, exprs[title])
 		}
 	}
+	if !strings.Contains(exprs["Integrations not loaded"], "min by (namespace, name, integration)") {
+		t.Fatalf("Integrations not loaded must surface any replica reporting a missing integration: %s", exprs["Integrations not loaded"])
+	}
 }
 
 func valuesOf(values map[string]string) []string {

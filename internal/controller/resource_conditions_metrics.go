@@ -18,10 +18,12 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -42,6 +44,7 @@ const (
 	metricLabelNamespace        = "namespace"
 	metricLabelName             = "name"
 	metricLabelCondition        = "condition"
+	metricLabelIntegration      = "integration"
 )
 
 // conditionStatusValues is the stable one-hot order used for every condition.
@@ -61,23 +64,31 @@ type conditionValue struct {
 	status    string
 }
 
+// integrationValue is a validated observation for one Home Assistant instance.
+type integrationValue struct {
+	declared []string
+	missing  []string
+}
+
 // resourceConditionsSnapshot is the immutable view published on scrape. It is
 // replaced atomically so a scrape never observes a partially refreshed set.
 type resourceConditionsSnapshot struct {
-	resources map[resourceKey][]conditionValue
-	counts    map[string]int
-	readiness map[resourceKey]bool
-	synced    bool
+	resources    map[resourceKey][]conditionValue
+	counts       map[string]int
+	readiness    map[resourceKey]bool
+	integrations map[resourceKey]integrationValue
+	synced       bool
 }
 
 // resourceConditionObserver periodically materializes a snapshot from the
 // manager cache. It never reads the API server on scrape and runs on every
 // replica independently of leader election.
 type resourceConditionObserver struct {
-	descCondition *prometheus.Desc
-	descSynced    *prometheus.Desc
-	descReady     *prometheus.Desc
-	descManaged   *prometheus.Desc
+	descCondition   *prometheus.Desc
+	descSynced      *prometheus.Desc
+	descReady       *prometheus.Desc
+	descIntegration *prometheus.Desc
+	descManaged     *prometheus.Desc
 
 	mu       sync.RWMutex
 	reader   client.Reader
@@ -104,6 +115,12 @@ func newResourceConditionObserver() *resourceConditionObserver {
 			[]string{metricLabelNamespace, metricLabelName},
 			nil,
 		),
+		descIntegration: prometheus.NewDesc(
+			integrationLoadedMetricName,
+			"Whether a top-level integration domain declared in configuration.yaml was loaded in the last successful running-state observation (1 loaded, 0 missing; no series when unavailable).",
+			[]string{metricLabelNamespace, metricLabelName, metricLabelIntegration},
+			nil,
+		),
 		descManaged: prometheus.NewDesc(
 			managedResourcesMetricName,
 			"Number of managed custom resources observed per kind in the last complete snapshot.",
@@ -111,9 +128,10 @@ func newResourceConditionObserver() *resourceConditionObserver {
 			nil,
 		),
 		snapshot: resourceConditionsSnapshot{
-			resources: map[resourceKey][]conditionValue{},
-			counts:    map[string]int{},
-			readiness: map[resourceKey]bool{},
+			resources:    map[resourceKey][]conditionValue{},
+			counts:       map[string]int{},
+			readiness:    map[resourceKey]bool{},
+			integrations: map[resourceKey]integrationValue{},
 		},
 	}
 }
@@ -123,6 +141,7 @@ func (o *resourceConditionObserver) Describe(ch chan<- *prometheus.Desc) {
 	ch <- o.descCondition
 	ch <- o.descSynced
 	ch <- o.descReady
+	ch <- o.descIntegration
 	ch <- o.descManaged
 }
 
@@ -160,6 +179,21 @@ func (o *resourceConditionObserver) Collect(ch chan<- prometheus.Metric) {
 			ch <- prometheus.MustNewConstMetric(
 				o.descReady, prometheus.GaugeValue, value, key.namespace, key.name,
 			)
+		}
+		for key, observation := range snapshot.integrations {
+			missing := make(map[string]struct{}, len(observation.missing))
+			for _, domain := range observation.missing {
+				missing[domain] = struct{}{}
+			}
+			for _, domain := range observation.declared {
+				value := 1.0
+				if _, absent := missing[domain]; absent {
+					value = 0
+				}
+				ch <- prometheus.MustNewConstMetric(
+					o.descIntegration, prometheus.GaugeValue, value, key.namespace, key.name, domain,
+				)
+			}
 		}
 		for _, kind := range managedResourceKinds {
 			ch <- prometheus.MustNewConstMetric(
@@ -213,19 +247,31 @@ func (o *resourceConditionObserver) refresh(ctx context.Context) error {
 	resources := snapshot.resources
 	counts := snapshot.counts
 	readiness := snapshot.readiness
+	integrations := snapshot.integrations
 
 	list := func(kind string, objectList client.ObjectList, extract func() []conditionedResource) error {
 		if err := reader.List(ctx, objectList); err != nil {
 			return err
 		}
 		items := extract()
+		if haList, ok := objectList.(*hav1.HomeAssistantList); ok {
+			for i := range items {
+				items[i].integration = haList.Items[i].Status.IntegrationObservation
+			}
+		}
 		counts[kind] = len(items)
 		for _, resource := range items {
-			resources[resourceKey{kind: kind, namespace: resource.namespace, name: resource.name}] =
-				conditionValues(resource.conditions, resource.generation)
+			key := resourceKey{kind: kind, namespace: resource.namespace, name: resource.name}
+			resources[key] = conditionValues(resource.conditions, resource.generation)
 			if kind == "HomeAssistant" {
-				if ready, known := homeAssistantReadiness(resource); known {
-					readiness[resourceKey{kind: kind, namespace: resource.namespace, name: resource.name}] = ready
+				ready, known := homeAssistantReadiness(resource)
+				if known {
+					readiness[key] = ready
+				}
+				if known && ready {
+					if observation, ok := validIntegrationObservation(ctx, reader, resource); ok {
+						integrations[key] = observation
+					}
 				}
 			}
 		}
@@ -246,10 +292,37 @@ func (o *resourceConditionObserver) refresh(ctx context.Context) error {
 
 func emptyResourceConditionsSnapshot() resourceConditionsSnapshot {
 	return resourceConditionsSnapshot{
-		resources: map[resourceKey][]conditionValue{},
-		counts:    map[string]int{},
-		readiness: map[resourceKey]bool{},
+		resources:    map[resourceKey][]conditionValue{},
+		counts:       map[string]int{},
+		readiness:    map[resourceKey]bool{},
+		integrations: map[resourceKey]integrationValue{},
 	}
+}
+
+// validIntegrationObservation publishes an observation only while it matches
+// the current configuration.yaml content and Home Assistant generation.
+func validIntegrationObservation(
+	ctx context.Context, reader client.Reader, resource conditionedResource,
+) (integrationValue, bool) {
+	observation := resource.integration
+	if observation == nil || observation.ObservedGeneration != resource.generation {
+		return integrationValue{}, false
+	}
+	configMap := &corev1.ConfigMap{}
+	if err := reader.Get(ctx, client.ObjectKey{
+		Namespace: resource.namespace,
+		Name:      resource.name + generatedConfigmapSuffix,
+	}, configMap); err != nil {
+		return integrationValue{}, false
+	}
+	content, ok := configMap.Data[configurationYamlKey]
+	if !ok || calculateConfigHash(content) != observation.ConfigHash {
+		return integrationValue{}, false
+	}
+	return integrationValue{
+		declared: slices.Clone(observation.Declared),
+		missing:  slices.Clone(observation.Missing),
+	}, true
 }
 
 // homeAssistantReadiness projects the stored Ready condition for the current
@@ -279,6 +352,9 @@ func (o *resourceConditionObserver) publish(snapshot resourceConditionsSnapshot)
 	}
 	if snapshot.readiness == nil {
 		snapshot.readiness = map[resourceKey]bool{}
+	}
+	if snapshot.integrations == nil {
+		snapshot.integrations = map[resourceKey]integrationValue{}
 	}
 	o.mu.Lock()
 	o.snapshot = snapshot
@@ -337,10 +413,11 @@ func conditionStatusValue(status metav1.ConditionStatus) string {
 
 // conditionedResource is a generic view of one managed CR.
 type conditionedResource struct {
-	namespace  string
-	name       string
-	generation int64
-	conditions []metav1.Condition
+	namespace   string
+	name        string
+	generation  int64
+	conditions  []metav1.Condition
+	integration *hav1.IntegrationObservation
 }
 
 type conditionSource struct {

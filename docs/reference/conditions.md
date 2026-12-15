@@ -86,6 +86,30 @@ readiness. `OperatorCredentialReady=True` uses `Verified`;
 Credential failures set `Degraded=True`. See
 [explicit recovery](../how-to/recover-operator-credential.md).
 
+### `IntegrationsReady`
+
+Reports whether the top-level integration domains declared in the generated
+`configuration.yaml` are present in the running instance's `GET /api/config`
+`components` list. It is separate from `Ready` and `Degraded`: Home Assistant
+can be running while a legacy YAML integration failed setup and will not retry
+until a restart.
+
+| Reason | Meaning |
+|--------|---------|
+| `IntegrationsLoaded` | Every declared top-level domain is present in `components` |
+| `NoIntegrationsDeclared` | `configuration.yaml` has no top-level integration domains |
+| `IntegrationNotLoaded` | One or more declared domains are absent; `message` lists them |
+| `ObservationUnavailable` | Home Assistant is not ready or running, `GET /api/config` failed, or the generated configuration could not be read or parsed |
+| `TokenNotAvailable` | The API token Secret is not available; the command is retried |
+
+`status.integrationObservation` stores the bounded last successful comparison:
+the configuration hash, declared domains, missing domains and observed
+HomeAssistant generation. It is cleared on any unavailable or uncertain state,
+and a changed `configuration.yaml` hash invalidates the stored observation until
+the next successful check. This is the source for the
+`homeassistant_operator_ha_integration_loaded` gauge; no `0` is published merely
+because Home Assistant or its API is unavailable.
+
 ### `BanRecoveryFailed`
 
 Home Assistant can ban the operator's own IP after repeated failed logins. The
@@ -342,6 +366,8 @@ ordinary synchronization is intentionally disabled for imported objects.
 | Metric | Type | Labels | Meaning |
 |--------|------|--------|---------|
 | `homeassistant_operator_resource_condition` | gauge | `kind`, `namespace`, `name`, `condition`, `status` | One-hot value of a stored condition. `status` is `true`, `false` or `unknown`; exactly three series exist per reported condition. |
+| `homeassistant_operator_homeassistant_ready` | gauge | `namespace`, `name` | `1` ready, `0` not ready; derived from the current-generation `Ready` condition |
+| `homeassistant_operator_ha_integration_loaded` | gauge | `namespace`, `name`, `integration` | `1` loaded, `0` missing among top-level domains declared in `configuration.yaml`; series withheld when observation is unavailable or stale |
 | `homeassistant_operator_resource_observer_synced` | gauge | — | `1` only after a complete snapshot of all 13 managed kinds was observed from the cache; otherwise `0`. |
 
 Contract details:
@@ -363,6 +389,9 @@ Contract details:
   series are produced for namespaces outside the configured scope.
 - Missing telemetry is not healthy. Use `homeassistant_operator_resource_observer_synced`
   and the endpoint's scrape status to distinguish "no data" from "all ready".
+- `homeassistant_operator_ha_integration_loaded` is a last-observation gauge,
+  not a live probe; a missing `integration` series means its observation is
+  unavailable or stale, not that the integration is loaded.
 
 ### Installing alerts and the dashboard
 
@@ -405,7 +434,8 @@ To load the same rules into a standalone Prometheus:
 Defaults and tuning:
 
 - `Ready=False` and `Ready=Unknown` alert after 10 minutes; `Degraded=True`
-  after 10 minutes; `Reconciling=True` is informational after 30 minutes.
+  and `homeassistant_operator_ha_integration_loaded == 0` after 10 minutes;
+  `Reconciling=True` is informational after 30 minutes.
 - `for` windows damp normal reconciliation. They are starting values, not SLOs;
   tune them per cluster without changing the metric contract.
 - Queries use `max by (kind, namespace, name, …)` to surface a problem reported

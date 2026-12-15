@@ -186,6 +186,26 @@ groups:
               10 minutes. This is a projection of the Ready condition, not a live probe.
               Check the HomeAssistant status.conditions and pod state.
 
+        - alert: HomeAssistantOperatorIntegrationNotLoaded
+          expr: |
+            min by (namespace, name, integration) (
+              homeassistant_operator_ha_integration_loaded
+            ) == 0
+          for: 10m
+          labels:
+            severity: warning
+            category: integration-not-loaded
+          annotations:
+            summary: "HomeAssistant {{ $labels.namespace }}/{{ $labels.name }} integration {{ $labels.integration }} is not loaded"
+            description: >-
+              A top-level integration declared in configuration.yaml has been
+              absent from Home Assistant's GET /api/config components for
+              10 minutes after a successful read while Home Assistant was
+              running. Legacy YAML integrations do not retry setup; check Home
+              Assistant logs and restart the instance once the dependency is
+              available. The series is withheld while Home Assistant or its API
+              is unavailable; homeassistant_ready covers that case.
+
         - alert: HomeAssistantOperatorReloadFailing
           expr: |
             sum by (component) (

@@ -1601,6 +1601,7 @@ _Appears in:_
 | `banRestartWindowStart` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | BanRestartWindowStart is the start of the current ban-recovery sliding window.<br />Nil means no window is active (no ban seen or window has expired). |  | Optional: \{\} <br /> |
 | `banRestartWindowCount` _integer_ | BanRestartWindowCount is the number of ban-recovery pod restarts within the<br />current sliding window. When it reaches banRestartMaxCount the operator stops<br />restarting and sets condition BanRecoveryFailed=True. |  | Optional: \{\} <br /> |
 | `backup` _[BackupStatus](#backupstatus)_ | Backup contains the latest bounded backup observations. It never contains<br />credentials, backup encryption keys, or a complete operation history. |  | Optional: \{\} <br /> |
+| `integrationObservation` _[IntegrationObservation](#integrationobservation)_ | IntegrationObservation is the last successful comparison of top-level<br />integration domains declared in configuration.yaml against the components<br />reported by Home Assistant's GET /api/config while it was running. The<br />field is cleared when no trustworthy current observation is available. |  | Optional: \{\} <br /> |
 
 
 #### IngressSpec
@@ -1675,6 +1676,26 @@ _Appears in:_
 | `name` _string_ | Name of the Secret. |  | MinLength: 1 <br /> |
 | `key` _string_ | Key within the Secret containing the file bytes. |  | MinLength: 1 <br /> |
 | `fileName` _string_ | FileName is the name presented to Home Assistant. Defaults to Key when omitted. |  | Optional: \{\} <br /> |
+
+
+#### IntegrationObservation
+
+
+
+IntegrationObservation records one successful check of YAML integration
+domains declared in the generated configuration.yaml.
+
+
+
+_Appears in:_
+- [HomeAssistantStatus](#homeassistantstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `configHash` _string_ | ConfigHash is the SHA-256 hash of the configuration.yaml content compared. |  |  |
+| `declared` _string array_ | Declared contains the sorted top-level integration domains declared in<br />configuration.yaml. |  | Optional: \{\} <br /> |
+| `missing` _string array_ | Missing contains the sorted declared domains absent from the running<br />instance's GET /api/config components list. |  | Optional: \{\} <br /> |
+| `observedGeneration` _integer_ | ObservedGeneration is the HomeAssistant generation observed for this check. |  |  |
 
 
 #### IntegrationSecretKeyRef
