@@ -661,6 +661,44 @@ var _ = Describe("HomeAssistant Controller", func() {
 			}, time.Second*2, interval).Should(Equal(initialResourceVersion))
 		})
 
+		It("does not update the StatefulSet for empty custom init container mounts", func() {
+			ha := &hav1.HomeAssistant{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceName, Namespace: namespace},
+				Spec: hav1.HomeAssistantSpec{InitContainers: []hav1.UserInitContainer{{
+					Name: "prepare", Image: "busybox:1", VolumeMounts: []corev1.VolumeMount{},
+				}}},
+			}
+			Expect(k8sClient.Create(ctx, ha)).To(Succeed())
+			// Preserve an explicit empty slice in desired state; the API server
+			// omits it when returning the StatefulSet.
+			ha.Spec.InitContainers[0].VolumeMounts = []corev1.VolumeMount{}
+			reconciler := &HomeAssistantReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+			sts := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ha), sts)).To(Succeed())
+			version := sts.ResourceVersion
+			updates := 0
+			countingClient := interceptor.NewClient(testClientWithWatch{Client: k8sClient}, interceptor.Funcs{
+				Update: func(updateCtx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if _, ok := obj.(*appsv1.StatefulSet); ok {
+						updates++
+					}
+					return cl.Update(updateCtx, obj, opts...)
+				},
+			})
+			reconciler.Client = countingClient
+			Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+			Expect(updates).To(BeZero())
+			sts = &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ha), sts)).To(Succeed())
+			Expect(sts.ResourceVersion).To(Equal(version))
+			current := []corev1.Container{{Name: "prepare", VolumeMounts: nil}}
+			desired := []corev1.Container{{Name: "prepare", VolumeMounts: []corev1.VolumeMount{}}}
+			Expect(initContainersEqual(current, desired)).To(BeTrue())
+			desired[0].VolumeMounts = []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}
+			Expect(initContainersEqual(current, desired)).To(BeFalse())
+		})
+
 		It("should set owner references on all child resources", func() {
 			By("Creating a new HomeAssistant")
 			ha := &hav1.HomeAssistant{
@@ -2785,6 +2823,52 @@ var _ = Describe("HomeAssistant Controller", func() {
 				Client: k8sClient,
 				Scheme: k8sClient.Scheme(),
 			}
+		})
+
+		It("appends independent user init containers in order", func() {
+			ha := &hav1.HomeAssistant{
+				ObjectMeta: metav1.ObjectMeta{Name: "custom-init-test", Namespace: "default"},
+				Spec: hav1.HomeAssistantSpec{InitContainers: []hav1.UserInitContainer{
+					{Name: "first", Image: "busybox:1", Command: []string{"sh"}, VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
+					{Name: "second", Image: "busybox:2", ImagePullPolicy: corev1.PullAlways},
+				}},
+			}
+			containers, err := reconciler.buildInitContainers(ctx, ha)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(containers[0].Name).To(Equal("config-init"))
+			custom := containers[len(containers)-2:]
+			Expect(custom[0].Name).To(Equal("first"))
+			Expect(custom[0].ImagePullPolicy).To(Equal(corev1.PullIfNotPresent))
+			Expect(custom[1].Name).To(Equal("second"))
+			Expect(custom[1].ImagePullPolicy).To(Equal(corev1.PullAlways))
+			Expect(initContainersEqual(containers, containers)).To(BeTrue())
+			custom[0].Command[0] = "changed"
+			Expect(ha.Spec.InitContainers[0].Command[0]).To(Equal("sh"))
+			rebuilt, err := reconciler.buildInitContainers(ctx, ha)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(initContainersEqual(containers, rebuilt)).To(BeFalse())
+		})
+
+		It("rejects reserved and duplicate user init container names", func() {
+			for _, names := range [][]string{{"config-init"}, {"home-assistant"}, {"configuration-checksum"}, {"repeat", "repeat"}} {
+				ha := &hav1.HomeAssistant{
+					ObjectMeta: metav1.ObjectMeta{GenerateName: "invalid-init-", Namespace: "default"},
+				}
+				for _, name := range names {
+					ha.Spec.InitContainers = append(ha.Spec.InitContainers, hav1.UserInitContainer{Name: name, Image: "busybox:1"})
+				}
+				err := k8sClient.Create(ctx, ha)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("init container name"))
+			}
+			valid := &hav1.HomeAssistant{
+				ObjectMeta: metav1.ObjectMeta{GenerateName: "valid-init-", Namespace: "default"},
+				Spec: hav1.HomeAssistantSpec{InitContainers: []hav1.UserInitContainer{
+					{Name: "prepare", Image: "busybox:1"},
+				}},
+			}
+			Expect(k8sClient.Create(ctx, valid)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, valid)).To(Succeed()) })
 		})
 
 		It("should include unban-operator-ip init-container when POD_IP is set", func() {

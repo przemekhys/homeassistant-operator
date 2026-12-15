@@ -199,6 +199,34 @@ mount is added to the main Home Assistant container, not to the operator's init
 containers or sidecars. Changing either list updates the pod template and rolls
 out the Home Assistant pod.
 
+## Run custom init containers
+
+The `spec.initContainers` list runs in order after the
+operator-managed init containers and before Home Assistant starts. A failed
+init container prevents the pod from starting. Changes roll out the pod.
+During migration restore preparation these containers do not run.
+
+```yaml
+spec:
+  initContainers:
+    - name: prepare-custom-files
+      image: busybox:1.36
+      command: ["sh", "-c", "mkdir -p /config/custom"]
+      volumeMounts:
+        - name: config
+          mountPath: /config
+```
+
+Containers can mount `config` and volumes declared in `spec.additionalVolumes`;
+mounts are not added automatically. Supported fields are `name`, `image`,
+`imagePullPolicy`, `command`, `args`, `env`, `volumeMounts`, and `resources`.
+The default image pull policy is `IfNotPresent`. Names must be unique and cannot
+match operator-managed container names. Init containers have access to any
+volumes and secrets explicitly granted to them; use trusted images and limit
+their permissions.
+
+## Additional volume example
+
 This example requests a certificate through the
 [cert-manager CSI driver](https://cert-manager.io/docs/usage/csi-driver/) and
 mounts it at `/config/tls`:
