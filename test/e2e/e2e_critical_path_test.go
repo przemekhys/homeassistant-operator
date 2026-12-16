@@ -1858,9 +1858,39 @@ e2e_delayed:
 			"spec": map[string]any{"configuration": configuration},
 		})
 		Expect(marshalErr).NotTo(HaveOccurred())
+		originalPodUID := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+			"-o", "jsonpath={.metadata.uid}")
+		Expect(originalPodUID).NotTo(BeEmpty())
 		_, err = utils.Run(exec.Command("kubectl", "patch", "haconfig", configName, "-n", namespace,
 			"--type=merge", "-p", string(patchPayload)))
 		Expect(err).NotTo(HaveOccurred())
+
+		By("waiting for the generated configuration to include the declared integration")
+		Eventually(func(g Gomega) {
+			cm := utils.Kubectl("get", "configmap", haName+"-configuration", "-n", namespace,
+				"-o", "jsonpath={.data.configuration\\.yaml}")
+			g.Expect(cm).To(ContainSubstring("e2e_delayed:"))
+		}, time.Minute, reconcileInterval).Should(Succeed())
+		By("restarting Home Assistant to load the updated configuration")
+		_, err = utils.Run(exec.Command("kubectl", "delete", "pod", haName+"-0", "-n", namespace, "--wait=false"))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("waiting for a restarted pod that loaded the updated configuration")
+		Eventually(func(g Gomega) {
+			uid := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+				"-o", "jsonpath={.metadata.uid}")
+			g.Expect(uid).NotTo(Equal(originalPodUID))
+			phase := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+				"-o", "jsonpath={.status.phase}")
+			g.Expect(phase).To(Equal("Running"))
+			ready := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+				"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
+			g.Expect(ready).To(Equal("True"))
+			cmd := exec.Command("kubectl", "exec", haName+"-0", "-n", namespace, "--",
+				"sh", "-c", "grep -q '^e2e_delayed:' /config/configuration.yaml")
+			_, err := utils.Run(cmd)
+			g.Expect(err).NotTo(HaveOccurred())
+		}, 4*time.Minute, reconcileInterval).Should(Succeed())
 
 		By("waiting for the failed YAML integration to be observed as not loaded")
 		Eventually(func(g Gomega) {
@@ -1900,6 +1930,9 @@ e2e_delayed:
 		}
 		assertIntegrationMetric("0")
 
+		failurePodUID := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+			"-o", "jsonpath={.metadata.uid}")
+		Expect(failurePodUID).NotTo(BeEmpty())
 		By("making the fixture backend available and restarting Home Assistant")
 		_, err = utils.Run(exec.Command("kubectl", "exec", haName+"-0", "-n", namespace, "--",
 			"sh", "-c", "touch /config/e2e_delayed_ready"))
@@ -1909,6 +1942,9 @@ e2e_delayed:
 
 		By("waiting for the integration to be reported loaded after the restart")
 		Eventually(func(g Gomega) {
+			uid := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+				"-o", "jsonpath={.metadata.uid}")
+			g.Expect(uid).NotTo(Equal(failurePodUID))
 			phase := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
 				"-o", "jsonpath={.status.phase}")
 			ready := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,

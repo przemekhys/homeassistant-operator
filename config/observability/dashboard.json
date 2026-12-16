@@ -344,7 +344,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "min by (namespace, name, integration) (homeassistant_operator_ha_integration_loaded) == 0",
+          "expr": "min by (namespace, name, integration) (homeassistant_operator_ha_integration_loaded{namespace=~\"$namespace\"}) == 0",
           "format": "table",
           "instant": true,
           "refId": "A"

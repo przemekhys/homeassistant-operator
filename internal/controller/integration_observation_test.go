@@ -45,7 +45,12 @@ recorder:
 automation: !include automations.yaml
 supla:
   token: !secret supla_token
+sensor outdoor:
+  name: Outdoor
+sensor indoor:
+  name: Indoor
 default_config: {}
+Sensor: ignored-case
 9bad: ignored
 bad-domain: ignored
 `
@@ -53,7 +58,7 @@ bad-domain: ignored
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"automation", "default_config", "homeassistant", "recorder", "supla"}
+	want := []string{"automation", "default_config", "homeassistant", "recorder", "sensor", "supla"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("declaredIntegrationDomains() = %v, want %v", got, want)
 	}
@@ -86,6 +91,10 @@ func TestBuildIntegrationObservation(t *testing.T) {
 	}
 	if !slices.Equal(observation.Missing, []string{"supla"}) {
 		t.Fatalf("missing = %v, want [supla]", observation.Missing)
+	}
+	caseSensitive := buildIntegrationObservation("hash", []string{"sensor"}, []string{"Sensor"}, 7)
+	if !slices.Equal(caseSensitive.Missing, []string{"sensor"}) {
+		t.Fatalf("component comparison must be case-sensitive: %#v", caseSensitive)
 	}
 }
 

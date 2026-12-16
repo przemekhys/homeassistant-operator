@@ -316,6 +316,13 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if tlsResult.RequeueAfter > 0 {
+		// Do not call Home Assistant from this early return: bootstrap health
+		// handling, including ban recovery, has not run yet. Clear any prior
+		// evidence so stale integration series are withheld while TLS waits.
+		if err := r.updateIntegrationObservation(ctx, ha, nil, metav1.ConditionUnknown,
+			reasonIntegrationObservationUnavailable, "Integration observation is paused while TLS is pending"); err != nil {
+			log.Error(err, "Failed to invalidate integration observation")
+		}
 		return tlsResult, nil
 	}
 

@@ -203,8 +203,11 @@ groups:
               10 minutes after a successful read while Home Assistant was
               running. Legacy YAML integrations do not retry setup; check Home
               Assistant logs and restart the instance once the dependency is
-              available. The series is withheld while Home Assistant or its API
-              is unavailable; homeassistant_ready covers that case.
+              available. The series is withheld while the observation is
+              unavailable or stale; inspect IntegrationsReady=Unknown for
+              observation failures. A not-ready instance is covered by
+              homeassistant_ready, but that metric alone does not cover config
+              API observation failures while the pod remains ready.
 
         - alert: HomeAssistantOperatorReloadFailing
           expr: |

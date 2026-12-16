@@ -77,10 +77,11 @@ func declaredIntegrationDomains(configurationYAML string) ([]string, error) {
 		if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
 			continue
 		}
-		if !integrationDomainPattern.MatchString(key.Value) {
+		fields := strings.Fields(key.Value)
+		if len(fields) == 0 || !integrationDomainPattern.MatchString(fields[0]) {
 			continue
 		}
-		domains[key.Value] = struct{}{}
+		domains[fields[0]] = struct{}{}
 	}
 	if len(domains) == 0 {
 		return nil, nil

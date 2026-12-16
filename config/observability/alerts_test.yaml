@@ -404,7 +404,7 @@ tests:
               integration: supla
             exp_annotations:
               summary: "HomeAssistant home/ha integration supla is not loaded"
-              description: "A top-level integration declared in configuration.yaml has been absent from Home Assistant's GET /api/config components for 10 minutes after a successful read while Home Assistant was running. Legacy YAML integrations do not retry setup; check Home Assistant logs and restart the instance once the dependency is available. The series is withheld while Home Assistant or its API is unavailable; homeassistant_ready covers that case."
+              description: "A top-level integration declared in configuration.yaml has been absent from Home Assistant's GET /api/config components for 10 minutes after a successful read while Home Assistant was running. Legacy YAML integrations do not retry setup; check Home Assistant logs and restart the instance once the dependency is available. The series is withheld while the observation is unavailable or stale; inspect IntegrationsReady=Unknown for observation failures. A not-ready instance is covered by homeassistant_ready, but that metric alone does not cover config API observation failures while the pod remains ready."
 
   - name: integration not loaded clears on recovery and ignores missing series
     interval: 1m
@@ -423,7 +423,7 @@ tests:
               integration: supla
             exp_annotations:
               summary: "HomeAssistant home/ha integration supla is not loaded"
-              description: "A top-level integration declared in configuration.yaml has been absent from Home Assistant's GET /api/config components for 10 minutes after a successful read while Home Assistant was running. Legacy YAML integrations do not retry setup; check Home Assistant logs and restart the instance once the dependency is available. The series is withheld while Home Assistant or its API is unavailable; homeassistant_ready covers that case."
+              description: "A top-level integration declared in configuration.yaml has been absent from Home Assistant's GET /api/config components for 10 minutes after a successful read while Home Assistant was running. Legacy YAML integrations do not retry setup; check Home Assistant logs and restart the instance once the dependency is available. The series is withheld while the observation is unavailable or stale; inspect IntegrationsReady=Unknown for observation failures. A not-ready instance is covered by homeassistant_ready, but that metric alone does not cover config API observation failures while the pod remains ready."
       - eval_time: 40m
         alertname: HomeAssistantOperatorIntegrationNotLoaded
         exp_alerts: []
@@ -447,7 +447,7 @@ tests:
               integration: supla
             exp_annotations:
               summary: "HomeAssistant home/ha integration supla is not loaded"
-              description: "A top-level integration declared in configuration.yaml has been absent from Home Assistant's GET /api/config components for 10 minutes after a successful read while Home Assistant was running. Legacy YAML integrations do not retry setup; check Home Assistant logs and restart the instance once the dependency is available. The series is withheld while Home Assistant or its API is unavailable; homeassistant_ready covers that case."
+              description: "A top-level integration declared in configuration.yaml has been absent from Home Assistant's GET /api/config components for 10 minutes after a successful read while Home Assistant was running. Legacy YAML integrations do not retry setup; check Home Assistant logs and restart the instance once the dependency is available. The series is withheld while the observation is unavailable or stale; inspect IntegrationsReady=Unknown for observation failures. A not-ready instance is covered by homeassistant_ready, but that metric alone does not cover config API observation failures while the pod remains ready."
 
   - name: missing integration series does not fire
     interval: 1m

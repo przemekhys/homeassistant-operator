@@ -257,6 +257,7 @@ func (o *resourceConditionObserver) refresh(ctx context.Context) error {
 		if haList, ok := objectList.(*hav1.HomeAssistantList); ok {
 			for i := range items {
 				items[i].integration = haList.Items[i].Status.IntegrationObservation
+				items[i].dedicatedAccount = dedicatedOperatorAccount(&haList.Items[i])
 			}
 		}
 		counts[kind] = len(items)
@@ -307,6 +308,13 @@ func validIntegrationObservation(
 	observation := resource.integration
 	if observation == nil || observation.ObservedGeneration != resource.generation {
 		return integrationValue{}, false
+	}
+	if resource.dedicatedAccount {
+		credential := findCondition(resource.conditions, conditionOperatorCredentialReady)
+		if credential == nil || credential.ObservedGeneration < resource.generation ||
+			credential.Status != metav1.ConditionTrue || credential.Reason != "Verified" {
+			return integrationValue{}, false
+		}
 	}
 	configMap := &corev1.ConfigMap{}
 	if err := reader.Get(ctx, client.ObjectKey{
@@ -413,11 +421,12 @@ func conditionStatusValue(status metav1.ConditionStatus) string {
 
 // conditionedResource is a generic view of one managed CR.
 type conditionedResource struct {
-	namespace   string
-	name        string
-	generation  int64
-	conditions  []metav1.Condition
-	integration *hav1.IntegrationObservation
+	namespace        string
+	name             string
+	generation       int64
+	conditions       []metav1.Condition
+	integration      *hav1.IntegrationObservation
+	dedicatedAccount bool
 }
 
 type conditionSource struct {

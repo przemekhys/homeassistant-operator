@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
@@ -232,4 +233,65 @@ func TestIntegrationLoadedMetricWithheldUnlessObservationMatchesCurrentState(t *
 			t.Fatalf("expected integration series to be withheld without configuration.yaml, got %#v", family)
 		}
 	})
+}
+
+func TestIntegrationLoadedMetricRequiresVerifiedDedicatedCredential(t *testing.T) {
+	scheme := integrationObserverScheme(t)
+	const configuration = "homeassistant:\nrecorder:\n"
+	const generation = int64(5)
+	ha := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "home", Namespace: "default", Generation: generation},
+		Spec: hav1.HomeAssistantSpec{Bootstrap: &hav1.BootstrapSpec{
+			OperatorAccount: &hav1.OperatorAccountSpec{Mode: "dedicated", TokenSecretName: "operator"},
+		}},
+		Status: hav1.HomeAssistantStatus{
+			Phase: hav1.PhaseRunning, Ready: true,
+			Conditions: []metav1.Condition{
+				readyCondition(generation),
+				{
+					Type: conditionOperatorCredentialReady, Status: metav1.ConditionFalse,
+					Reason: "CredentialMissing", ObservedGeneration: generation,
+				},
+			},
+			IntegrationObservation: &hav1.IntegrationObservation{
+				ConfigHash:         calculateConfigHash(configuration),
+				Declared:           []string{"homeassistant", "recorder"},
+				ObservedGeneration: generation,
+			},
+		},
+	}
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "home-configuration", Namespace: "default"},
+		Data:       map[string]string{configurationYamlKey: configuration},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap).Build()
+	observer := newResourceConditionObserver()
+	observer.setReader(kube)
+	if err := observer.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if family := gatherFamily(t, observer, integrationLoadedMetricName); family != nil && len(family.GetMetric()) != 0 {
+		t.Fatalf("unavailable dedicated credential must withhold integration series, got %#v", family)
+	}
+
+	recovered := &hav1.HomeAssistant{}
+	if err := kube.Get(context.Background(), client.ObjectKeyFromObject(ha), recovered); err != nil {
+		t.Fatal(err)
+	}
+	recovered.Status.Conditions = []metav1.Condition{
+		readyCondition(generation),
+		{
+			Type: conditionOperatorCredentialReady, Status: metav1.ConditionTrue,
+			Reason: "Verified", ObservedGeneration: generation,
+		},
+	}
+	if err := kube.Update(context.Background(), recovered); err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if family := gatherFamily(t, observer, integrationLoadedMetricName); family == nil || len(family.GetMetric()) != 2 {
+		t.Fatalf("verified dedicated credential must publish integration series again, got %#v", family)
+	}
 }
