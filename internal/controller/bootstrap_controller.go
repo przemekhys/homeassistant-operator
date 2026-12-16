@@ -826,6 +826,13 @@ func (r *HomeAssistantReconciler) handleSelfBan(
 	log := logf.FromContext(ctx)
 	now := metav1.Now()
 
+	// A detected ban invalidates stored integration evidence immediately, even
+	// when pod lookup/removal later fails or the cooldown/limit branch returns.
+	if err := r.updateIntegrationObservation(ctx, ha, nil, metav1.ConditionUnknown,
+		reasonIntegrationObservationUnavailable, "Integration observation invalidated by ban-recovery detection"); err != nil {
+		log.Error(err, "Failed to invalidate integration observation for ban recovery")
+	}
+
 	// Reset expired sliding window before checking the limit.
 	if ha.Status.BanRestartWindowStart != nil &&
 		now.Sub(ha.Status.BanRestartWindowStart.Time) > banRestartWindow {
@@ -857,6 +864,7 @@ func (r *HomeAssistantReconciler) handleSelfBan(
 			"window", banRestartWindow)
 
 		patch := client.MergeFrom(ha.DeepCopy())
+		invalidateIntegrationObservationStatus(ha, "Integration observation invalidated by ban-recovery detection")
 		meta.SetStatusCondition(&ha.Status.Conditions, metav1.Condition{
 			Type:   conditionTypeBanRecovery,
 			Status: metav1.ConditionTrue,
@@ -907,6 +915,7 @@ func (r *HomeAssistantReconciler) handleSelfBan(
 
 	// Pod removed (or was already gone) — now persist the restart in status.
 	patch := client.MergeFrom(ha.DeepCopy())
+	invalidateIntegrationObservationStatus(ha, "Integration observation invalidated by ban-recovery restart")
 	if ha.Status.BanRestartWindowStart == nil {
 		ha.Status.BanRestartWindowStart = &now
 	}

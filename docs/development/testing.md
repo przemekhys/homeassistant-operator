@@ -233,7 +233,7 @@ the six concurrent jobs below.
 ### Running E2E locally
 
 ```bash
-make test-e2e-critical-a                 # HomeAssistant + sibling CRDs (15 specs)
+make test-e2e-critical-a                 # HomeAssistant + sibling CRDs (16 specs)
 make test-e2e-critical-b                 # spec.alpha.devices device passthrough (1 spec)
 make test-e2e-tls                        # TLS ingress/gateway/webhook (4 specs)
 make test-e2e-network-policy             # NetworkPolicy enforcement (1 spec)
@@ -307,7 +307,7 @@ skip-the-rebuild behavior locally against a pre-built image.
 
 | Job | Label filter | Specs | What is verified |
 |---|---|---|---|
-| `e2e-critical-a` | `critical-path && group-a` | 15 | All CRDs' core lifecycle (see table below) — shares one HA bootstrap |
+| `e2e-critical-a` | `critical-path && group-a` | 16 | All CRDs' core lifecycle (see table below) — shares one HA bootstrap |
 | `e2e-critical-b` | `critical-path && group-b` | 1 | `spec.alpha.devices` device passthrough — own cluster/instance, no shared bootstrap |
 | `e2e-tls` | `tls` | 4 | TLS via Ingress, Gateway API, and the validating webhook |
 | `e2e-network-policy` | `network-policy` | 1 | `spec.alpha.networkPolicy` actually restricts traffic, not just that the object exists |
@@ -357,7 +357,7 @@ measurements establish the new baseline. These limits are failure budgets,
 not measured durations. Image import and the shared `build` job also count
 toward the workflow's total duration.
 
-### `e2e-critical-a` tests (15 specs)
+### `e2e-critical-a` tests (16 specs)
 
 | # | CRD | What is verified |
 |---|-----|-----------------|
@@ -376,6 +376,7 @@ toward the workflow's total duration.
 | 10 | `HomeAssistantArea` | Created via WebSocket registry API, deleted |
 | 11 | Operator account recovery | Credential loss requires explicit recovery; observed requests are not replayed |
 | 12 | Legacy account adoption | Collisions reported; original token retained until deliberate cleanup |
+| 13 | `HomeAssistant` integration loading | YAML integration with unavailable startup backend reports `IntegrationsReady=False`/metric `0`; after backend recovery and restart reports `IntegrationsReady=True`/metric `1` |
 
 This job's specs share one Home Assistant bootstrap (real onboarding) and run
 sequentially (`Ordered`), continuing even if one fails (`ContinueOnFailure`)

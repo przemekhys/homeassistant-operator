@@ -132,6 +132,52 @@ deleted resource publishes **no series**. No series means unknown, not healthy.
 This gauge is not a live probe. It is derived from the manager cache and does not
 call Home Assistant on scrape.
 
+### Home Assistant integration loading
+
+| Metric | Type | Labels | Values |
+|--------|------|--------|--------|
+| `homeassistant_operator_ha_integration_loaded` | gauge | `namespace`, `name`, `integration` | `1` present in running instance, `0` absent |
+
+`integration` is limited to the top-level YAML keys in the generated
+`configuration.yaml` that name Home Assistant integration domains. It is not
+the full `components` list returned by `GET /api/config` (typically ~200
+entries). Top-level keys are validated as lowercase domain names; includes,
+`packages`, `default_config` expansion and config-entry-only integrations are
+not expanded. On Home Assistant 2026.8+ a literal `http:` mapping delivered
+through the API is omitted from `configuration.yaml`, so `http` is not
+represented by this metric; when the operator uses `http: !include http.yaml`,
+the section remains in the file and the observer may publish an `http` series.
+
+A `0` is a desired-versus-running difference: the generated configuration may
+not yet be applied by Home Assistant (a reload or restart is pending, including
+with `autoReload` disabled), or the declared integration's setup may have
+failed. The value alone does not prove that setup was attempted.
+
+The gateway is the last successful observation made during Home Assistant
+reconciliation, not a live probe:
+
+- A declared domain is `1` when it is present in `GET /api/config` `components`
+  and `0` when it is absent from the running instance.
+- Values are published only after a successful authenticated `GET /api/config`
+  while the instance reports `state="RUNNING"` and the stored observation still
+  matches the current `configuration.yaml` content hash, the current
+  `HomeAssistant` generation, the current serving pod UID, the running
+  `home-assistant` container ID (so a liveness container restart also
+  invalidates the result) and, for dedicated accounts, a verified
+  `OperatorCredentialReady` condition.
+- If the API is unavailable, the instance is starting or not ready, the token
+  is missing, the configuration cannot be parsed, the serving pod is missing or
+  replaced, the Home Assistant container restarted, or the configuration changes
+  before the next observation, **all series for that instance are withheld**.
+  Absence is unknown, not healthy and not a `0`; instance availability is
+  covered by `homeassistant_operator_homeassistant_ready`.
+- A successful observation with no declared top-level domains publishes no
+  integration series.
+
+The matching `IntegrationsReady` condition on `HomeAssistant` carries the
+`DeclaredIntegrationNotRunning` reason and the missing domain names in its
+message; see [Status conditions](conditions.md).
+
 ### Managed resources
 
 | Metric | Type | Labels | Values |
@@ -171,12 +217,14 @@ missing or stale `Ready` is published as `status="unknown"`, never as `true`.
 | `homeassistant_reload_duration_seconds` | 5 | No |
 | `homeassistant_reload_retries_total` | 5 | No |
 | `homeassistant_operator_homeassistant_ready` | Number of instances | Yes, deliberately |
+| `homeassistant_operator_ha_integration_loaded` | Instances × declared top-level domains | Yes, configuration-derived |
 | `homeassistant_operator_managed_resources` | 13 | No |
 | `homeassistant_operator_resource_condition` | Resources × conditions × 3 | Yes, existing contract |
 
 No domain metric uses a resource UID, URL, host, path, error text, message, pod,
 instance or replica as a label. The only identity labels are `kind`,
-`namespace` and `name`, and they appear only on the per-resource gauges.
+`namespace` and `name`; the only configuration-derived label is `integration`
+on `homeassistant_operator_ha_integration_loaded`.
 
 ## Common queries
 
@@ -211,6 +259,11 @@ histogram_quantile(0.95,
 # Home Assistant instances the operator reports as not ready
 min by (namespace, name) (homeassistant_operator_homeassistant_ready) == 0
 
+# Declared YAML integrations absent from the running instance
+min by (namespace, name, integration) (
+  homeassistant_operator_ha_integration_loaded
+) == 0
+
 # Managed resources per kind
 max by (kind) (homeassistant_operator_managed_resources)
 
@@ -222,7 +275,13 @@ min(homeassistant_operator_resource_observer_synced) == 0
 
 - An absent series is unknown, not healthy.
 - `homeassistant_operator_resource_observer_synced == 0` means every
-  cache-derived series (conditions, readiness and counts) is withheld.
+  cache-derived series (conditions, readiness, integration loading and counts)
+  is withheld.
+- `homeassistant_operator_ha_integration_loaded` is withheld per instance when
+  its observation is unavailable, stale against the current configuration, the
+  serving pod was replaced, the Home Assistant container restarted, or the
+  instance is not ready. A missing series does not mean an integration is
+  present in the running instance.
 - A counter or histogram is per process. A restart resets it, and each replica
   reports its own.
 - With more than one replica, aggregate with `sum by`/`max by`/`min by` and never

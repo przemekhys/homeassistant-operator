@@ -1270,6 +1270,7 @@ var _ = Describe("HAClient", func() {
 	Describe("GetConfig", func() {
 		const validConfigResponse = `{
 			"components": ["automation", "script", "scene", "homeassistant", "http"],
+			"state": "running",
 			"version": "2024.2.0",
 			"location_name": "Test Home",
 			"time_zone": "Europe/Berlin",
@@ -1291,6 +1292,7 @@ var _ = Describe("HAClient", func() {
 			config, err := client.GetConfig(ctx, "test-token")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(config).NotTo(BeNil())
+			Expect(config.State).To(Equal("running"))
 			Expect(config.Version).To(Equal("2024.2.0"))
 			Expect(config.LocationName).To(Equal("Test Home"))
 			Expect(config.TimeZone).To(Equal("Europe/Berlin"))
