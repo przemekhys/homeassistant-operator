@@ -143,9 +143,10 @@ call Home Assistant on scrape.
 the full `components` list returned by `GET /api/config` (typically ~200
 entries). Top-level keys are validated as lowercase domain names; includes,
 `packages`, `default_config` expansion and config-entry-only integrations are
-not expanded. On Home Assistant 2026.8+ the `http:` section is delivered through
-the API and omitted from `configuration.yaml`, so `http` is not represented by
-this metric.
+not expanded. On Home Assistant 2026.8+ a literal `http:` mapping delivered
+through the API is omitted from `configuration.yaml`, so `http` is not
+represented by this metric; when the operator uses `http: !include http.yaml`,
+the section remains in the file and the observer may publish an `http` series.
 
 A `0` is a desired-versus-running difference: the generated configuration may
 not yet be applied by Home Assistant (a reload or restart is pending, including
@@ -160,14 +161,16 @@ reconciliation, not a live probe:
 - Values are published only after a successful authenticated `GET /api/config`
   while the instance reports `state="RUNNING"` and the stored observation still
   matches the current `configuration.yaml` content hash, the current
-  `HomeAssistant` generation, the current serving pod UID and, for dedicated
-  accounts, a verified `OperatorCredentialReady` condition.
+  `HomeAssistant` generation, the current serving pod UID, the running
+  `home-assistant` container ID (so a liveness container restart also
+  invalidates the result) and, for dedicated accounts, a verified
+  `OperatorCredentialReady` condition.
 - If the API is unavailable, the instance is starting or not ready, the token
   is missing, the configuration cannot be parsed, the serving pod is missing or
-  replaced, or the configuration changes before the next observation, **all
-  series for that instance are withheld**. Absence is unknown, not healthy and
-  not a `0`; instance availability is covered by
-  `homeassistant_operator_homeassistant_ready`.
+  replaced, the Home Assistant container restarted, or the configuration changes
+  before the next observation, **all series for that instance are withheld**.
+  Absence is unknown, not healthy and not a `0`; instance availability is
+  covered by `homeassistant_operator_homeassistant_ready`.
 - A successful observation with no declared top-level domains publishes no
   integration series.
 
@@ -276,8 +279,9 @@ min(homeassistant_operator_resource_observer_synced) == 0
   is withheld.
 - `homeassistant_operator_ha_integration_loaded` is withheld per instance when
   its observation is unavailable, stale against the current configuration, the
-  serving pod was replaced, or the instance is not ready. A missing series does
-  not mean an integration is present in the running instance.
+  serving pod was replaced, the Home Assistant container restarted, or the
+  instance is not ready. A missing series does not mean an integration is
+  present in the running instance.
 - A counter or histogram is per process. A restart resets it, and each replica
   reports its own.
 - With more than one replica, aggregate with `sum by`/`max by`/`min by` and never

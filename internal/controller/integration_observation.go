@@ -51,6 +51,28 @@ const (
 
 var integrationDomainPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+const homeAssistantContainerName = "home-assistant"
+
+// homeAssistantContainerIdentity returns the unique identity of the running
+// Home Assistant process container. A liveness restart keeps the pod UID but
+// changes the container ID.
+func homeAssistantContainerIdentity(pod *corev1.Pod) (string, bool) {
+	if pod == nil {
+		return "", false
+	}
+	for i := range pod.Status.ContainerStatuses {
+		status := &pod.Status.ContainerStatuses[i]
+		if status.Name != homeAssistantContainerName {
+			continue
+		}
+		if status.State.Running == nil || status.ContainerID == "" {
+			return "", false
+		}
+		return status.ContainerID, true
+	}
+	return "", false
+}
+
 // declaredIntegrationDomains returns the sorted top-level YAML keys that can
 // name Home Assistant integration domains. It reads only the generated
 // configuration.yaml mapping; includes and packages are intentionally not
@@ -173,6 +195,10 @@ func (r *HomeAssistantReconciler) observeDeclaredIntegrations(
 		return setUnavailable(reasonIntegrationObservationUnavailable, "serving Home Assistant pod is unavailable")
 	}
 	podUID := pod.UID
+	containerID, ok := homeAssistantContainerIdentity(pod)
+	if !ok {
+		return setUnavailable(reasonIntegrationObservationUnavailable, "serving Home Assistant container is unavailable")
+	}
 
 	token, err := getAPIToken(ctx, r.Client, ha)
 	if err != nil {
@@ -193,11 +219,16 @@ func (r *HomeAssistantReconciler) observeDeclaredIntegrations(
 		servingPod.DeletionTimestamp != nil {
 		return setUnavailable(reasonIntegrationObservationUnavailable, "serving Home Assistant pod changed during observation")
 	}
+	servingContainerID, ok := homeAssistantContainerIdentity(servingPod)
+	if !ok || servingContainerID != containerID {
+		return setUnavailable(reasonIntegrationObservationUnavailable, "serving Home Assistant container changed during observation")
+	}
 
 	observation := buildIntegrationObservation(
 		calculateConfigHash(configurationYAML), declared, config.Components, ha.Generation,
 	)
 	observation.PodUID = string(podUID)
+	observation.ContainerID = containerID
 	switch {
 	case len(observation.Declared) == 0:
 		return r.updateIntegrationObservation(ctx, ha, observation,

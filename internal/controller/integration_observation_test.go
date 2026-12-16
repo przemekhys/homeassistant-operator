@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -98,6 +99,17 @@ func TestBuildIntegrationObservation(t *testing.T) {
 	}
 }
 
+func integrationPod(namespace, name, uid, containerID string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, UID: types.UID(uid)},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+			Name:        homeAssistantContainerName,
+			ContainerID: containerID,
+			State:       corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}}},
+	}
+}
+
 type integrationObservationFixture struct {
 	ha        *hav1.HomeAssistant
 	kube      client.Client
@@ -133,11 +145,7 @@ func newIntegrationObservationFixture(
 		ObjectMeta: metav1.ObjectMeta{Name: ha.Name + generatedConfigmapSuffix, Namespace: ha.Namespace},
 		Data:       map[string]string{configurationYamlKey: configuration},
 	}
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: ha.Name + "-0", Namespace: ha.Namespace, UID: "test-pod-uid",
-		},
-	}
+	pod := integrationPod(ha.Namespace, ha.Name+"-0", "test-pod-uid", "test-container-id")
 	objects := []client.Object{ha, configMap, pod}
 	if withToken {
 		objects = append(objects, &corev1.Secret{
@@ -304,6 +312,9 @@ func TestObserveDeclaredIntegrations(t *testing.T) {
 			if observation.PodUID != "test-pod-uid" {
 				t.Fatalf("podUID = %q, want test-pod-uid", observation.PodUID)
 			}
+			if observation.ContainerID != "test-container-id" {
+				t.Fatalf("containerID = %q, want test-container-id", observation.ContainerID)
+			}
 			if !slices.Equal(observation.Declared, []string{"homeassistant", "recorder", "supla"}) {
 				t.Fatalf("declared = %v", observation.Declared)
 			}
@@ -388,5 +399,37 @@ func TestObserveDeclaredIntegrationsDiscardsPodReplacementDuringRequest(t *testi
 	if condition == nil || condition.Status != metav1.ConditionUnknown ||
 		condition.Reason != reasonIntegrationObservationUnavailable {
 		t.Fatalf("pod replacement during request must mark observation unavailable: %#v", condition)
+	}
+}
+
+func TestObserveDeclaredIntegrationsDiscardsContainerRestartDuringRequest(t *testing.T) {
+	fixture := newIntegrationObservationFixture(t,
+		"homeassistant:\nsupla:\n", http.StatusOK,
+		`{"state":"RUNNING","components":["homeassistant","supla"]}`, true)
+	fixture.onRequest = func() {
+		pod := &corev1.Pod{}
+		if err := fixture.kube.Get(context.Background(), client.ObjectKey{
+			Namespace: fixture.ha.Namespace, Name: fixture.ha.Name + "-0",
+		}, pod); err != nil {
+			t.Errorf("get pod during request: %v", err)
+			return
+		}
+		pod.Status.ContainerStatuses[0].ContainerID = "replacement-container-id"
+		if err := fixture.kube.Status().Update(context.Background(), pod); err != nil {
+			t.Errorf("restart container during request: %v", err)
+		}
+	}
+
+	if err := fixture.reconciler().observeDeclaredIntegrations(context.Background(), fixture.ha); err != nil {
+		t.Fatal(err)
+	}
+	stored := fixture.stored(t)
+	if stored.Status.IntegrationObservation != nil {
+		t.Fatalf("observation from a restarted container must be discarded: %#v", stored.Status.IntegrationObservation)
+	}
+	condition := meta.FindStatusCondition(stored.Status.Conditions, conditionTypeIntegrationsReady)
+	if condition == nil || condition.Status != metav1.ConditionUnknown ||
+		condition.Reason != reasonIntegrationObservationUnavailable {
+		t.Fatalf("container restart during request must mark observation unavailable: %#v", condition)
 	}
 }

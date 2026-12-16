@@ -905,6 +905,11 @@ type IntegrationObservation struct {
 	// observation. A replacement pod invalidates the stored comparison.
 	PodUID string `json:"podUID,omitempty"`
 
+	// ContainerID is the identity of the running home-assistant container that
+	// produced this observation. A container restart in the same pod invalidates
+	// the stored comparison.
+	ContainerID string `json:"containerID,omitempty"`
+
 	// ObservedGeneration is the HomeAssistant generation observed for this check.
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }

@@ -324,6 +324,10 @@ func validIntegrationObservation(
 		string(pod.UID) != observation.PodUID || pod.DeletionTimestamp != nil {
 		return integrationValue{}, false
 	}
+	containerID, ok := homeAssistantContainerIdentity(pod)
+	if !ok || observation.ContainerID == "" || containerID != observation.ContainerID {
+		return integrationValue{}, false
+	}
 	configMap := &corev1.ConfigMap{}
 	if err := reader.Get(ctx, client.ObjectKey{
 		Namespace: resource.namespace,

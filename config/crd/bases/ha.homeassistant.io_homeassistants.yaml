@@ -5008,6 +5008,12 @@ spec:
                     description: ConfigHash is the SHA-256 hash of the configuration.yaml
                       content compared.
                     type: string
+                  containerID:
+                    description: |-
+                      ContainerID is the identity of the running home-assistant container that
+                      produced this observation. A container restart in the same pod invalidates
+                      the stored comparison.
+                    type: string
                   declared:
                     description: |-
                       Declared contains the sorted top-level integration domains declared in

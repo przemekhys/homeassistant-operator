@@ -106,13 +106,15 @@ and `Degraded`.
 
 `status.integrationObservation` stores the bounded last successful comparison:
 the configuration hash, declared domains, missing domains, observed serving pod
-UID and observed HomeAssistant generation. It is cleared on unavailable or
-uncertain states and during ban-recovery restart/recovery detection. A changed
-`configuration.yaml` hash, replaced serving pod UID or missing pod invalidates
-the stored observation until the next successful check; the metrics observer
-withholds stale results across pod replacement and operator restarts. This is
-the source for the `homeassistant_operator_ha_integration_loaded` gauge; no `0`
-is published merely because Home Assistant or its API is unavailable.
+UID, running `home-assistant` container ID and observed HomeAssistant
+generation. It is cleared on unavailable or uncertain states and during
+ban-recovery restart/recovery detection. A changed `configuration.yaml` hash,
+replaced serving pod UID, changed container ID, missing pod or container
+restart invalidates the stored observation until the next successful check; the
+metrics observer withholds stale results across pod replacement, liveness
+container restarts and operator restarts. This is the source for the
+`homeassistant_operator_ha_integration_loaded` gauge; no `0` is published merely
+because Home Assistant or its API is unavailable.
 
 ### `BanRecoveryFailed`
 
