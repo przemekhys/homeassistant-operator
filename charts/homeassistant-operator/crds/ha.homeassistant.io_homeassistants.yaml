@@ -5028,6 +5028,11 @@ spec:
                       observed for this check.
                     format: int64
                     type: integer
+                  podUID:
+                    description: |-
+                      PodUID is the UID of the Home Assistant pod that produced this
+                      observation. A replacement pod invalidates the stored comparison.
+                    type: string
                 type: object
               lastSelfUnban:
                 description: LastSelfUnban is the timestamp of the most recent ban-recovery

@@ -136,7 +136,7 @@ call Home Assistant on scrape.
 
 | Metric | Type | Labels | Values |
 |--------|------|--------|--------|
-| `homeassistant_operator_ha_integration_loaded` | gauge | `namespace`, `name`, `integration` | `1` loaded, `0` not loaded |
+| `homeassistant_operator_ha_integration_loaded` | gauge | `namespace`, `name`, `integration` | `1` present in running instance, `0` absent |
 
 `integration` is limited to the top-level YAML keys in the generated
 `configuration.yaml` that name Home Assistant integration domains. It is not
@@ -147,26 +147,33 @@ not expanded. On Home Assistant 2026.8+ the `http:` section is delivered through
 the API and omitted from `configuration.yaml`, so `http` is not represented by
 this metric.
 
+A `0` is a desired-versus-running difference: the generated configuration may
+not yet be applied by Home Assistant (a reload or restart is pending, including
+with `autoReload` disabled), or the declared integration's setup may have
+failed. The value alone does not prove that setup was attempted.
+
 The gateway is the last successful observation made during Home Assistant
 reconciliation, not a live probe:
 
-- A declaration domain is `1` when it is present in `GET /api/config`
-  `components` and `0` when it is absent.
+- A declared domain is `1` when it is present in `GET /api/config` `components`
+  and `0` when it is absent from the running instance.
 - Values are published only after a successful authenticated `GET /api/config`
   while the instance reports `state="RUNNING"` and the stored observation still
-  matches the current `configuration.yaml` content hash and the current
-  `HomeAssistant` generation.
+  matches the current `configuration.yaml` content hash, the current
+  `HomeAssistant` generation, the current serving pod UID and, for dedicated
+  accounts, a verified `OperatorCredentialReady` condition.
 - If the API is unavailable, the instance is starting or not ready, the token
-  is missing, the configuration cannot be parsed, or the configuration changes
-  before the next observation, **all series for that instance are withheld**.
-  Absence is unknown, not healthy and not a `0`; instance availability is
-  covered by `homeassistant_operator_homeassistant_ready`.
+  is missing, the configuration cannot be parsed, the serving pod is missing or
+  replaced, or the configuration changes before the next observation, **all
+  series for that instance are withheld**. Absence is unknown, not healthy and
+  not a `0`; instance availability is covered by
+  `homeassistant_operator_homeassistant_ready`.
 - A successful observation with no declared top-level domains publishes no
   integration series.
 
 The matching `IntegrationsReady` condition on `HomeAssistant` carries the
-`IntegrationNotLoaded` reason and the missing domain names in its message; see
-[Status conditions](conditions.md).
+`DeclaredIntegrationNotRunning` reason and the missing domain names in its
+message; see [Status conditions](conditions.md).
 
 ### Managed resources
 
@@ -249,7 +256,7 @@ histogram_quantile(0.95,
 # Home Assistant instances the operator reports as not ready
 min by (namespace, name) (homeassistant_operator_homeassistant_ready) == 0
 
-# Declared YAML integrations reported as not loaded
+# Declared YAML integrations absent from the running instance
 min by (namespace, name, integration) (
   homeassistant_operator_ha_integration_loaded
 ) == 0
@@ -268,9 +275,9 @@ min(homeassistant_operator_resource_observer_synced) == 0
   cache-derived series (conditions, readiness, integration loading and counts)
   is withheld.
 - `homeassistant_operator_ha_integration_loaded` is withheld per instance when
-  its observation is unavailable, stale against the current configuration, or
-  the instance is not ready. A missing series does not mean an integration is
-  loaded.
+  its observation is unavailable, stale against the current configuration, the
+  serving pod was replaced, or the instance is not ready. A missing series does
+  not mean an integration is present in the running instance.
 - A counter or histogram is per process. A restart resets it, and each replica
   reports its own.
 - With more than one replica, aggregate with `sum by`/`max by`/`min by` and never

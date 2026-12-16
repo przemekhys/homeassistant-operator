@@ -90,25 +90,29 @@ Credential failures set `Degraded=True`. See
 
 Reports whether the top-level integration domains declared in the generated
 `configuration.yaml` are present in the running instance's `GET /api/config`
-`components` list. It is separate from `Ready` and `Degraded`: Home Assistant
-can be running while a legacy YAML integration failed setup and will not retry
-until a restart.
+`components` list. This is a **desired-versus-running comparison**, not proof
+that setup was attempted or failed: a newly declared domain can be absent while
+a reload or restart is still pending (including with `autoReload` disabled or a
+rollout in progress), or after its setup failed. It is separate from `Ready`
+and `Degraded`.
 
 | Reason | Meaning |
 |--------|---------|
 | `IntegrationsLoaded` | Every declared top-level domain is present in `components` |
 | `NoIntegrationsDeclared` | `configuration.yaml` has no top-level integration domains |
-| `IntegrationNotLoaded` | One or more declared domains are absent; `message` lists them |
-| `ObservationUnavailable` | Home Assistant is not ready or running, `GET /api/config` failed, or the generated configuration could not be read or parsed |
+| `DeclaredIntegrationNotRunning` | One or more declared domains are absent from the running instance; `message` lists them |
+| `ObservationUnavailable` | Home Assistant is not ready or running, `GET /api/config` failed, the serving pod is unavailable, or the generated configuration could not be read or parsed |
 | `TokenNotAvailable` | The API token Secret is not available; the command is retried |
 
 `status.integrationObservation` stores the bounded last successful comparison:
-the configuration hash, declared domains, missing domains and observed
-HomeAssistant generation. It is cleared on any unavailable or uncertain state,
-and a changed `configuration.yaml` hash invalidates the stored observation until
-the next successful check. This is the source for the
-`homeassistant_operator_ha_integration_loaded` gauge; no `0` is published merely
-because Home Assistant or its API is unavailable.
+the configuration hash, declared domains, missing domains, observed serving pod
+UID and observed HomeAssistant generation. It is cleared on unavailable or
+uncertain states and during ban-recovery restart/recovery detection. A changed
+`configuration.yaml` hash, replaced serving pod UID or missing pod invalidates
+the stored observation until the next successful check; the metrics observer
+withholds stale results across pod replacement and operator restarts. This is
+the source for the `homeassistant_operator_ha_integration_loaded` gauge; no `0`
+is published merely because Home Assistant or its API is unavailable.
 
 ### `BanRecoveryFailed`
 

@@ -901,6 +901,10 @@ type IntegrationObservation struct {
 	// +optional
 	Missing []string `json:"missing,omitempty"`
 
+	// PodUID is the UID of the Home Assistant pod that produced this
+	// observation. A replacement pod invalidates the stored comparison.
+	PodUID string `json:"podUID,omitempty"`
+
 	// ObservedGeneration is the HomeAssistant generation observed for this check.
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }

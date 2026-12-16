@@ -110,6 +110,7 @@ func TestIntegrationLoadedMetricCardinalityUsesDeclaredDomains(t *testing.T) {
 	if !slices.Equal(observation.Missing, []string{"supla"}) {
 		t.Fatalf("unexpected missing domains: %v", observation.Missing)
 	}
+	observation.PodUID = "pod-uid"
 	ha := &hav1.HomeAssistant{
 		ObjectMeta: metav1.ObjectMeta{Name: "home", Namespace: "default", Generation: generation},
 		Status: hav1.HomeAssistantStatus{
@@ -122,7 +123,8 @@ func TestIntegrationLoadedMetricCardinalityUsesDeclaredDomains(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "home-configuration", Namespace: "default"},
 		Data:       map[string]string{configurationYamlKey: configuration},
 	}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap).Build()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "home-0", Namespace: "default", UID: "pod-uid"}}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap, pod).Build()
 	observer := newResourceConditionObserver()
 	observer.setReader(kube)
 	if err := observer.refresh(context.Background()); err != nil {
@@ -181,6 +183,7 @@ func TestIntegrationLoadedMetricWithheldUnlessObservationMatchesCurrentState(t *
 						ConfigHash:         calculateConfigHash(configuration),
 						Declared:           []string{"homeassistant", "supla"},
 						Missing:            []string{"supla"},
+						PodUID:             "pod-uid",
 						ObservedGeneration: generation,
 					},
 				},
@@ -189,8 +192,9 @@ func TestIntegrationLoadedMetricWithheldUnlessObservationMatchesCurrentState(t *
 				ObjectMeta: metav1.ObjectMeta{Name: "home-configuration", Namespace: "default"},
 				Data:       map[string]string{configurationYamlKey: configuration},
 			}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "home-0", Namespace: "default", UID: "pod-uid"}}
 			tt.mutate(t, ha, configMap)
-			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap).Build()
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap, pod).Build()
 			observer := newResourceConditionObserver()
 			observer.setReader(kube)
 			if err := observer.refresh(context.Background()); err != nil {
@@ -219,6 +223,7 @@ func TestIntegrationLoadedMetricWithheldUnlessObservationMatchesCurrentState(t *
 					ConfigHash:         calculateConfigHash(configuration),
 					Declared:           []string{"homeassistant", "supla"},
 					Missing:            []string{"supla"},
+					PodUID:             "pod-uid",
 					ObservedGeneration: generation,
 				},
 			},
@@ -231,6 +236,37 @@ func TestIntegrationLoadedMetricWithheldUnlessObservationMatchesCurrentState(t *
 		}
 		if family := gatherFamily(t, observer, integrationLoadedMetricName); family != nil && len(family.GetMetric()) != 0 {
 			t.Fatalf("expected integration series to be withheld without configuration.yaml, got %#v", family)
+		}
+	})
+
+	t.Run("serving pod was replaced after observation", func(t *testing.T) {
+		ha := &hav1.HomeAssistant{
+			ObjectMeta: metav1.ObjectMeta{Name: "home", Namespace: "default", Generation: generation},
+			Status: hav1.HomeAssistantStatus{
+				Phase: hav1.PhaseRunning, Ready: true,
+				Conditions: []metav1.Condition{readyCondition(generation)},
+				IntegrationObservation: &hav1.IntegrationObservation{
+					ConfigHash:         calculateConfigHash(configuration),
+					Declared:           []string{"homeassistant", "supla"},
+					Missing:            []string{"supla"},
+					PodUID:             "old-pod-uid",
+					ObservedGeneration: generation,
+				},
+			},
+		}
+		configMap := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "home-configuration", Namespace: "default"},
+			Data:       map[string]string{configurationYamlKey: configuration},
+		}
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "home-0", Namespace: "default", UID: "new-pod-uid"}}
+		kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap, pod).Build()
+		observer := newResourceConditionObserver()
+		observer.setReader(kube)
+		if err := observer.refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if family := gatherFamily(t, observer, integrationLoadedMetricName); family != nil && len(family.GetMetric()) != 0 {
+			t.Fatalf("expected integration series to be withheld after pod replacement, got %#v", family)
 		}
 	})
 }
@@ -256,6 +292,7 @@ func TestIntegrationLoadedMetricRequiresVerifiedDedicatedCredential(t *testing.T
 			IntegrationObservation: &hav1.IntegrationObservation{
 				ConfigHash:         calculateConfigHash(configuration),
 				Declared:           []string{"homeassistant", "recorder"},
+				PodUID:             "pod-uid",
 				ObservedGeneration: generation,
 			},
 		},
@@ -264,7 +301,8 @@ func TestIntegrationLoadedMetricRequiresVerifiedDedicatedCredential(t *testing.T
 		ObjectMeta: metav1.ObjectMeta{Name: "home-configuration", Namespace: "default"},
 		Data:       map[string]string{configurationYamlKey: configuration},
 	}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap).Build()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "home-0", Namespace: "default", UID: "pod-uid"}}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap, pod).Build()
 	observer := newResourceConditionObserver()
 	observer.setReader(kube)
 	if err := observer.refresh(context.Background()); err != nil {

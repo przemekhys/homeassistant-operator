@@ -99,11 +99,12 @@ func TestBuildIntegrationObservation(t *testing.T) {
 }
 
 type integrationObservationFixture struct {
-	ha     *hav1.HomeAssistant
-	kube   client.Client
-	server *httptest.Server
-	calls  atomic.Int32
-	path   atomic.Value
+	ha        *hav1.HomeAssistant
+	kube      client.Client
+	server    *httptest.Server
+	calls     atomic.Int32
+	path      atomic.Value
+	onRequest func()
 }
 
 func newIntegrationObservationFixture(
@@ -132,7 +133,12 @@ func newIntegrationObservationFixture(
 		ObjectMeta: metav1.ObjectMeta{Name: ha.Name + generatedConfigmapSuffix, Namespace: ha.Namespace},
 		Data:       map[string]string{configurationYamlKey: configuration},
 	}
-	objects := []client.Object{ha, configMap}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: ha.Name + "-0", Namespace: ha.Namespace, UID: "test-pod-uid",
+		},
+	}
+	objects := []client.Object{ha, configMap, pod}
 	if withToken {
 		objects = append(objects, &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: ha.Name + "-homeassistant-api-token", Namespace: ha.Namespace},
@@ -148,6 +154,9 @@ func newIntegrationObservationFixture(
 	fixture := &integrationObservationFixture{ha: ha, kube: kube}
 	fixture.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fixture.calls.Add(1)
+		if fixture.onRequest != nil {
+			fixture.onRequest()
+		}
 		fixture.path.Store(r.Method + " " + r.URL.Path)
 		if got := r.Header.Get("Authorization"); withToken && got != "Bearer test-token" {
 			t.Errorf("Authorization = %q, want Bearer test-token", got)
@@ -204,7 +213,7 @@ func TestObserveDeclaredIntegrations(t *testing.T) {
 			name: "missing declared integration", ready: true, configuration: configuration, withToken: true,
 			responseStatus: http.StatusOK,
 			responseBody:   `{"state":"RUNNING","components":["homeassistant","recorder","http"]}`,
-			wantStatus:     metav1.ConditionFalse, wantReason: reasonIntegrationNotLoaded,
+			wantStatus:     metav1.ConditionFalse, wantReason: reasonDeclaredIntegrationNotRunning,
 			wantMissing: []string{"supla"}, wantHTTPCalls: 1,
 		},
 		{
@@ -292,6 +301,9 @@ func TestObserveDeclaredIntegrations(t *testing.T) {
 			if observation.ConfigHash != calculateConfigHash(tt.configuration) {
 				t.Fatalf("configHash = %q, want %q", observation.ConfigHash, calculateConfigHash(tt.configuration))
 			}
+			if observation.PodUID != "test-pod-uid" {
+				t.Fatalf("podUID = %q, want test-pod-uid", observation.PodUID)
+			}
 			if !slices.Equal(observation.Declared, []string{"homeassistant", "recorder", "supla"}) {
 				t.Fatalf("declared = %v", observation.Declared)
 			}
@@ -344,5 +356,37 @@ func TestObserveDeclaredIntegrationsSkipsBeforeBootstrapCompletes(t *testing.T) 
 	}
 	if len(fixture.stored(t).Status.Conditions) != 1 {
 		t.Fatal("observation must not add conditions before bootstrap completes")
+	}
+}
+
+func TestObserveDeclaredIntegrationsDiscardsPodReplacementDuringRequest(t *testing.T) {
+	fixture := newIntegrationObservationFixture(t,
+		"homeassistant:\nsupla:\n", http.StatusOK,
+		`{"state":"RUNNING","components":["homeassistant","supla"]}`, true)
+	fixture.onRequest = func() {
+		pod := &corev1.Pod{}
+		if err := fixture.kube.Get(context.Background(), client.ObjectKey{
+			Namespace: fixture.ha.Namespace, Name: fixture.ha.Name + "-0",
+		}, pod); err != nil {
+			t.Errorf("get pod during request: %v", err)
+			return
+		}
+		pod.UID = "replacement-pod-uid"
+		if err := fixture.kube.Update(context.Background(), pod); err != nil {
+			t.Errorf("replace pod during request: %v", err)
+		}
+	}
+
+	if err := fixture.reconciler().observeDeclaredIntegrations(context.Background(), fixture.ha); err != nil {
+		t.Fatal(err)
+	}
+	stored := fixture.stored(t)
+	if stored.Status.IntegrationObservation != nil {
+		t.Fatalf("observation from a replaced pod must be discarded: %#v", stored.Status.IntegrationObservation)
+	}
+	condition := meta.FindStatusCondition(stored.Status.Conditions, conditionTypeIntegrationsReady)
+	if condition == nil || condition.Status != metav1.ConditionUnknown ||
+		condition.Reason != reasonIntegrationObservationUnavailable {
+		t.Fatalf("pod replacement during request must mark observation unavailable: %#v", condition)
 	}
 }

@@ -1695,6 +1695,7 @@ _Appears in:_
 | `configHash` _string_ | ConfigHash is the SHA-256 hash of the configuration.yaml content compared. |  |  |
 | `declared` _string array_ | Declared contains the sorted top-level integration domains declared in<br />configuration.yaml. |  | Optional: \{\} <br /> |
 | `missing` _string array_ | Missing contains the sorted declared domains absent from the running<br />instance's GET /api/config components list. |  | Optional: \{\} <br /> |
+| `podUID` _string_ | PodUID is the UID of the Home Assistant pod that produced this<br />observation. A replacement pod invalidates the stored comparison. |  |  |
 | `observedGeneration` _integer_ | ObservedGeneration is the HomeAssistant generation observed for this check. |  |  |
 
 

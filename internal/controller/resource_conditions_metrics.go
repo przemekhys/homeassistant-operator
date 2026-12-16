@@ -316,6 +316,14 @@ func validIntegrationObservation(
 			return integrationValue{}, false
 		}
 	}
+	pod := &corev1.Pod{}
+	if err := reader.Get(ctx, client.ObjectKey{
+		Namespace: resource.namespace,
+		Name:      resource.name + "-0",
+	}, pod); err != nil || observation.PodUID == "" ||
+		string(pod.UID) != observation.PodUID || pod.DeletionTimestamp != nil {
+		return integrationValue{}, false
+	}
 	configMap := &corev1.ConfigMap{}
 	if err := reader.Get(ctx, client.ObjectKey{
 		Namespace: resource.namespace,

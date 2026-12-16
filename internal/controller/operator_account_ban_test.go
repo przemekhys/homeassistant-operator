@@ -92,6 +92,12 @@ func TestDedicatedAccountBanRecovery(t *testing.T) {
 				recent := metav1.Now()
 				ha.Status.LastSelfUnban = &recent
 			}
+			if tc.status == http.StatusForbidden {
+				ha.Status.IntegrationObservation = &hav1.IntegrationObservation{
+					ConfigHash: "old", Declared: []string{"supla"}, Missing: []string{"supla"},
+					PodUID: "old-pod-uid", ObservedGeneration: 1,
+				}
+			}
 			secret := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "operator",
@@ -198,6 +204,9 @@ func assertDedicatedBanRecoveryResult(
 			condition.Reason != reasonBanRecoveryLimitExceeded || result.RequeueAfter != banRestartWindow {
 			t.Fatal("owner login bypassed the restart limit")
 		}
+		if updated.Status.IntegrationObservation != nil {
+			t.Fatal("ban recovery limit must invalidate the stored integration observation")
+		}
 		return
 	}
 	if name == "provisioning cooldown" {
@@ -208,6 +217,14 @@ func assertDedicatedBanRecoveryResult(
 		return
 	}
 	if status == 403 {
+		if updated.Status.IntegrationObservation != nil {
+			t.Fatal("ban recovery must invalidate the stored integration observation")
+		}
+		condition := meta.FindStatusCondition(updated.Status.Conditions, conditionTypeIntegrationsReady)
+		if condition == nil || condition.Status != metav1.ConditionUnknown ||
+			condition.Reason != reasonIntegrationObservationUnavailable {
+			t.Fatalf("ban recovery must mark IntegrationsReady unknown: %#v", condition)
+		}
 		if !apierrors.IsNotFound(podErr) || result.RequeueAfter != selfUnbanRequeueWait ||
 			updated.Status.SelfUnbanCount != 1 || updated.Status.BanRestartWindowCount != 2 {
 			t.Fatalf(

@@ -335,7 +335,7 @@
           "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] }
         },
         "overrides": [
-          { "matcher": { "id": "byName", "options": "Value" }, "properties": [{ "id": "custom.cellOptions", "value": { "type": "color-background" } }, { "id": "mappings", "value": [{ "type": "value", "options": { "0": { "color": "red", "index": 0, "text": "Not loaded" } } }] }] }
+          { "matcher": { "id": "byName", "options": "Value" }, "properties": [{ "id": "custom.cellOptions", "value": { "type": "color-background" } }, { "id": "mappings", "value": [{ "type": "value", "options": { "0": { "color": "red", "index": 0, "text": "Not running" } } }] }] }
         ]
       },
       "gridPos": { "h": 7, "w": 24, "x": 0, "y": 32 },
@@ -350,7 +350,7 @@
           "refId": "A"
         }
       ],
-      "title": "Integrations not loaded",
+      "title": "Declared integrations not running",
       "transformations": [{ "id": "organize", "options": { "excludeByName": { "Time": true }, "renameByName": { "Value": "State" } } }],
       "type": "table"
     },

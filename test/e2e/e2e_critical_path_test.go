@@ -1892,7 +1892,7 @@ e2e_delayed:
 			g.Expect(err).NotTo(HaveOccurred())
 		}, 4*time.Minute, reconcileInterval).Should(Succeed())
 
-		By("waiting for the failed YAML integration to be observed as not loaded")
+		By("waiting for the declared YAML integration to be observed as not running")
 		Eventually(func(g Gomega) {
 			status := utils.Kubectl("get", "ha", haName, "-n", namespace,
 				"-o", `jsonpath={.status.conditions[?(@.type=="IntegrationsReady")].status}`)
@@ -1901,7 +1901,7 @@ e2e_delayed:
 			message := utils.Kubectl("get", "ha", haName, "-n", namespace,
 				"-o", `jsonpath={.status.conditions[?(@.type=="IntegrationsReady")].message}`)
 			g.Expect(status).To(Equal("False"))
-			g.Expect(reason).To(Equal("IntegrationNotLoaded"))
+			g.Expect(reason).To(Equal("DeclaredIntegrationNotRunning"))
 			g.Expect(message).To(ContainSubstring("e2e_delayed"))
 			missing := utils.Kubectl("get", "ha", haName, "-n", namespace,
 				"-o", `jsonpath={.status.integrationObservation.missing}`)

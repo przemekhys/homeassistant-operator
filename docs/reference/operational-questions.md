@@ -160,11 +160,11 @@ still the current one. Any later change has no recorded start time — see
 | API-1 | available | Shared method. `operation` separates health, bootstrap, credential, backup and ban-recovery calls, so an unexpected polling loop is visible without reading logs. | Bootstrap and backup are methods of this reconciler and share `controller="homeassistant"` with the lifecycle pass; a worker Job is outside this process. |
 | API-2 | available | Shared method. `status_class` separates credential rejection (`4xx`) from an unavailable instance (`5xx`, `network`, `timeout`); `OperatorCredentialReady` names the credential cause. | The response body, URL and error text are not labels; an unmapped failure is visible only as a class. |
 | API-3 | available | Shared method, grouped by `operation`. | A connection that never establishes is classified as `network`/`timeout`, not as a latency sample. |
-| DEG-1 | available | `Degraded=True` for 10 minutes raises the degradation alert. `Degraded` covers credential health; `IntegrationsReady=False` with reason `IntegrationNotLoaded` for 10 minutes raises `HomeAssistantOperatorIntegrationNotLoaded` with the missing domains in the condition message; `Ready=False` with `Reconciling=False` covers other hard failures. | `Degraded` is not a general health flag: a crash-looping pod reports `Ready=False`, not `Degraded=True`. Read `Ready`, `Degraded` and `IntegrationsReady` together. |
+| DEG-1 | available | `Degraded=True` for 10 minutes raises the degradation alert. `Degraded` covers credential health; `IntegrationsReady=False` with reason `DeclaredIntegrationNotRunning` for 10 minutes raises `HomeAssistantOperatorDeclaredIntegrationNotRunning` (a desired-versus-running difference, which may be pending application or a setup failure) with the missing domains in the condition message; `Ready=False` with `Reconciling=False` covers other hard failures. | `Degraded` is not a general health flag: a crash-looping pod reports `Ready=False`, not `Degraded=True`. Read `Ready`, `Degraded` and `IntegrationsReady` together. |
 | READY-1 | partial | Shared method. `status.phase`, `status.bootstrap.*` and `status.backup.*` give supporting timestamps for individual phases. | None of them is a recorded CR-change time; the initial-creation approximation is the only complete measurement. |
 
 **Related signals:** alerts `HomeAssistantResourceNotReady`, `HomeAssistantResourceReadyUnknown`,
-`HomeAssistantResourceDegraded`, `HomeAssistantOperatorIntegrationNotLoaded`,
+`HomeAssistantResourceDegraded`, `HomeAssistantOperatorDeclaredIntegrationNotRunning`,
 `HomeAssistantResourceReconcilingStuck`; metric
 `homeassistant_operator_ha_integration_loaded` for declared YAML integration
 domains; dashboard panels `Ready`, `Not ready`, `Degraded`; events listed in
@@ -408,7 +408,7 @@ separates "nothing is wrong" from "we cannot see anything".
 | `homeassistant_operator_resource_observer_synced == 0` | At least one kind could not be listed; **the whole snapshot is cleared**, so no condition, readiness or integration-loading series appear for any kind |
 | `absent(homeassistant_operator_resource_observer_synced)` | No scrape reached the operator, or metrics are disabled |
 | A single condition series missing | The resource has no such condition (for example, `Degraded` exists only on three kinds) |
-| An `integration` series missing from `homeassistant_operator_ha_integration_loaded` | No successful running-state observation matches the current configuration, or the instance is not ready; the integration is not proven loaded |
+| An `integration` series missing from `homeassistant_operator_ha_integration_loaded` | No successful running-state observation matches the current configuration, serving pod and instance readiness; the integration is not proven present in the running instance |
 | Counters reset to zero | The operator restarted; condition `lastTransitionTime` survives, series history does not |
 
 Consequences:
@@ -547,7 +547,7 @@ histogram_quantile(0.95,
 # Home Assistant instances the operator reports as not ready
 min by (namespace, name) (homeassistant_operator_homeassistant_ready) == 0
 
-# Declared YAML integrations reported as not loaded
+# Declared YAML integrations absent from the running instance
 min by (namespace, name, integration) (
   homeassistant_operator_ha_integration_loaded
 ) == 0
@@ -578,7 +578,7 @@ histogram.
   after 10 minutes; reconciling for 30 minutes is informational; a separate alert fires
   when condition telemetry is missing. Domain alerts cover a high reconcile error ratio,
   sustained Home Assistant API failures (5xx/network/timeout), a Home Assistant instance
-  that is not ready, a declared YAML integration reported as not loaded, and repeated
+  that is not ready, a declared YAML integration absent from the running instance, and repeated
   reload failures. The `for` windows are starting values to tune, not service-level
   objectives.
 - The dashboard in `config/observability/dashboard.json` shows condition state only.
@@ -609,11 +609,13 @@ histogram.
 - `WATCH_NAMESPACES` scopes every condition, readiness and integration-loading series; a
   resource outside the watched namespaces has no series at all.
 - `homeassistant_operator_ha_integration_loaded` derives from
-  `status.integrationObservation`, the current generated `configuration.yaml` hash and a
-  successful `GET /api/config` observation while Home Assistant was `RUNNING`. Its
-  `integration` label only covers top-level YAML domains; includes, packages and
-  config-entry-only integrations are outside its scope, and `http` is omitted from
-  `configuration.yaml` on Home Assistant 2026.8+.
+  `status.integrationObservation`, the current generated `configuration.yaml` hash, the
+  serving pod UID and a successful `GET /api/config` observation while Home Assistant
+  was `RUNNING`. A `0` is a desired-versus-running difference: the configuration may
+  still be pending a reload/restart (including when `autoReload` is disabled), or setup
+  may have failed. Its `integration` label only covers top-level YAML domains; includes,
+  packages and config-entry-only integrations are outside its scope, and `http` is
+  omitted from `configuration.yaml` on Home Assistant 2026.8+.
 - Reload coverage is narrow. Only a configuration reload calls Home Assistant's core
   reload; automations, scenes and scripts are written through the config API and report
   `ReloadReady` for the write. This page does not claim that every component is reloaded

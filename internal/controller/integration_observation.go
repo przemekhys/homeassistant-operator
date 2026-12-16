@@ -43,7 +43,7 @@ const (
 
 	reasonIntegrationsLoaded                = "IntegrationsLoaded"
 	reasonNoIntegrationsDeclared            = "NoIntegrationsDeclared"
-	reasonIntegrationNotLoaded              = "IntegrationNotLoaded"
+	reasonDeclaredIntegrationNotRunning     = "DeclaredIntegrationNotRunning"
 	reasonIntegrationObservationUnavailable = "ObservationUnavailable"
 
 	integrationObservationTimeout = 10 * time.Second
@@ -161,6 +161,18 @@ func (r *HomeAssistantReconciler) observeDeclaredIntegrations(
 		log.V(1).Info("Cannot parse generated configuration for integration observation", "error", err)
 		return setUnavailable(reasonIntegrationObservationUnavailable, "generated configuration.yaml cannot be parsed")
 	}
+	podKey := types.NamespacedName{Name: ha.Name + "-0", Namespace: ha.Namespace}
+	pod := &corev1.Pod{}
+	if err := r.Get(ctx, podKey, pod); err != nil {
+		if !apierrors.IsNotFound(err) {
+			log.V(1).Info("Cannot read serving Home Assistant pod for integration observation", "error", err)
+		}
+		return setUnavailable(reasonIntegrationObservationUnavailable, "serving Home Assistant pod is unavailable")
+	}
+	if pod.UID == "" || pod.DeletionTimestamp != nil {
+		return setUnavailable(reasonIntegrationObservationUnavailable, "serving Home Assistant pod is unavailable")
+	}
+	podUID := pod.UID
 
 	token, err := getAPIToken(ctx, r.Client, ha)
 	if err != nil {
@@ -176,10 +188,16 @@ func (r *HomeAssistantReconciler) observeDeclaredIntegrations(
 	if !strings.EqualFold(config.State, "running") {
 		return setUnavailable(reasonIntegrationObservationUnavailable, "Home Assistant is not running")
 	}
+	servingPod := &corev1.Pod{}
+	if err := r.Get(ctx, podKey, servingPod); err != nil || servingPod.UID != podUID ||
+		servingPod.DeletionTimestamp != nil {
+		return setUnavailable(reasonIntegrationObservationUnavailable, "serving Home Assistant pod changed during observation")
+	}
 
 	observation := buildIntegrationObservation(
 		calculateConfigHash(configurationYAML), declared, config.Components, ha.Generation,
 	)
+	observation.PodUID = string(podUID)
 	switch {
 	case len(observation.Declared) == 0:
 		return r.updateIntegrationObservation(ctx, ha, observation,
@@ -188,12 +206,25 @@ func (r *HomeAssistantReconciler) observeDeclaredIntegrations(
 	case len(observation.Missing) == 0:
 		return r.updateIntegrationObservation(ctx, ha, observation,
 			metav1.ConditionTrue, reasonIntegrationsLoaded,
-			fmt.Sprintf("All declared integrations are loaded (%d)", len(observation.Declared)))
+			fmt.Sprintf("All declared integrations are present in the running instance (%d)", len(observation.Declared)))
 	default:
 		return r.updateIntegrationObservation(ctx, ha, observation,
-			metav1.ConditionFalse, reasonIntegrationNotLoaded,
-			"Missing integrations: "+strings.Join(observation.Missing, ", "))
+			metav1.ConditionFalse, reasonDeclaredIntegrationNotRunning,
+			"Declared integrations not present in the running instance: "+strings.Join(observation.Missing, ", "))
 	}
+}
+
+// invalidateIntegrationObservationStatus clears stored evidence and marks the
+// condition unknown before a pod replacement such as ban recovery.
+func invalidateIntegrationObservationStatus(ha *hav1.HomeAssistant, message string) {
+	ha.Status.IntegrationObservation = nil
+	meta.SetStatusCondition(&ha.Status.Conditions, metav1.Condition{
+		Type:               conditionTypeIntegrationsReady,
+		Status:             metav1.ConditionUnknown,
+		Reason:             reasonIntegrationObservationUnavailable,
+		Message:            message,
+		ObservedGeneration: ha.Generation,
+	})
 }
 
 func (r *HomeAssistantReconciler) updateIntegrationObservation(
