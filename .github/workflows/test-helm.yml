@@ -20,7 +20,7 @@ permissions:
 
 env:
   # renovate: datasource=github-releases depName=cert-manager/cert-manager
-  CERT_MANAGER_VERSION: v1.21.3
+  CERT_MANAGER_VERSION: v1.22.0
 
 jobs:
   lint:
