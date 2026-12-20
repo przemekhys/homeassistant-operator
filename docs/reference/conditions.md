@@ -101,7 +101,7 @@ and `Degraded`.
 | `IntegrationsLoaded` | Every declared top-level domain is present in `components` |
 | `NoIntegrationsDeclared` | `configuration.yaml` has no top-level integration domains |
 | `DeclaredIntegrationNotRunning` | One or more declared domains are absent from the running instance; `message` lists them (bounded in length; the complete list is in `status.integrationObservation.missing`) |
-| `ObservationUnavailable` | Home Assistant is not ready or running, `GET /api/config` failed, the serving pod is unavailable, or the generated configuration could not be read or parsed |
+| `ObservationUnavailable` | Home Assistant is not ready or running, `GET /api/config` failed, the serving pod is unavailable, the generated configuration could not be read or parsed, or it exceeds the 64-domain / 64-byte-domain-name observation bounds |
 | `TokenNotAvailable` | The API token Secret is not available; the command is retried |
 
 `status.integrationObservation` stores the bounded last successful comparison:
@@ -112,12 +112,16 @@ ban-recovery restart/recovery detection. A changed `configuration.yaml` hash,
 replaced serving pod UID, changed container ID, missing pod or container
 restart invalidates the stored observation until the next successful check; the
 metrics observer withholds stale results across pod replacement, liveness
-container restarts and operator restarts, and projects the stored
-`IntegrationsReady` condition as `Unknown` in the generic condition metric
-until the observation is valid again. Pod status changes also trigger a
-HomeAssistant reconcile so the stored condition is refreshed. This is the
-source for the `homeassistant_operator_ha_integration_loaded` gauge; no `0` is
-published merely because Home Assistant or its API is unavailable.
+container restarts and operator restarts. When `Ready` is current-generation and
+an `IntegrationsReady` projection exists, an invalid observation exposes that
+projected condition as `Unknown` in the generic condition metric until the
+observation is valid again; if `Ready` is missing or stale only the synthetic
+`Ready=unknown` projection is emitted. Pod status changes also trigger a
+HomeAssistant reconcile so the stored condition is refreshed. At most 64
+top-level domains and 64 bytes per domain name are retained; configurations
+outside these bounds make the observation unavailable. This is the source for
+the `homeassistant_operator_ha_integration_loaded` gauge; no `0` is published
+merely because Home Assistant or its API is unavailable.
 
 ### `BanRecoveryFailed`
 
@@ -376,7 +380,7 @@ ordinary synchronization is intentionally disabled for imported objects.
 |--------|------|--------|---------|
 | `homeassistant_operator_resource_condition` | gauge | `kind`, `namespace`, `name`, `condition`, `status` | One-hot value of a stored condition. `status` is `true`, `false` or `unknown`; exactly three series exist per reported condition. |
 | `homeassistant_operator_homeassistant_ready` | gauge | `namespace`, `name` | `1` ready, `0` not ready; derived from the current-generation `Ready` condition |
-| `homeassistant_operator_ha_integration_loaded` | gauge | `namespace`, `name`, `integration` | `1` loaded, `0` missing among top-level domains declared in `configuration.yaml`; series withheld when observation is unavailable or stale |
+| `homeassistant_operator_ha_integration_loaded` | gauge | `namespace`, `name`, `integration` | `1` present, `0` absent among top-level domains declared in `configuration.yaml`; series withheld when observation is unavailable or stale |
 | `homeassistant_operator_resource_observer_synced` | gauge | — | `1` only after a complete snapshot of all 13 managed kinds was observed from the cache; otherwise `0`. |
 
 Contract details:

@@ -17,7 +17,9 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap/zapcore"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +37,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
@@ -461,9 +466,13 @@ func TestIntegrationNotRunningMessageIsBounded(t *testing.T) {
 
 func TestObserveDeclaredIntegrationsBoundsConditionMessageButKeepsStructuredResult(t *testing.T) {
 	var config strings.Builder
-	const count = 400
+	const count = maxDeclaredIntegrationDomains
 	for i := 0; i < count; i++ {
-		fmt.Fprintf(&config, "integration_%03d_%s:\n", i, strings.Repeat("x", 24))
+		name := fmt.Sprintf("integration_%03d_%s", i, strings.Repeat("x", 44))
+		if len(name) > maxIntegrationDomainNameBytes {
+			t.Fatalf("test domain %q exceeds %d bytes", name, maxIntegrationDomainNameBytes)
+		}
+		fmt.Fprintf(&config, "%s:\n", name)
 	}
 	fixture := newIntegrationObservationFixture(t, config.String(), http.StatusOK,
 		`{"state":"RUNNING","components":[]}`, true)
@@ -500,5 +509,90 @@ func TestFindHomeAssistantForPod(t *testing.T) {
 	foreign := integrationPod("default", "other-0", "pod-uid", "container-id")
 	if got := r.findHomeAssistantForPod(context.Background(), foreign); len(got) != 0 {
 		t.Fatalf("foreign pod must not map to HomeAssistant: %#v", got)
+	}
+}
+
+func TestDeclaredIntegrationDomainsBudget(t *testing.T) {
+	var tooMany strings.Builder
+	for i := 0; i <= maxDeclaredIntegrationDomains; i++ {
+		fmt.Fprintf(&tooMany, "domain_%03d:\n", i)
+	}
+	if _, err := declaredIntegrationDomains(tooMany.String()); err == nil {
+		t.Fatal("configuration exceeding the declared-domain count budget must be rejected")
+	}
+	tooLong := strings.Repeat("a", maxIntegrationDomainNameBytes+1) + ":\n"
+	if _, err := declaredIntegrationDomains(tooLong); err == nil {
+		t.Fatal("domain name exceeding the length budget must be rejected")
+	}
+}
+
+func TestObserveDeclaredIntegrationsRejectsOversizedDomainSet(t *testing.T) {
+	var config strings.Builder
+	for i := 0; i <= maxDeclaredIntegrationDomains; i++ {
+		fmt.Fprintf(&config, "domain_%03d:\n", i)
+	}
+	fixture := newIntegrationObservationFixture(t, config.String(), http.StatusOK,
+		`{"state":"RUNNING","components":[]}`, true)
+	if err := fixture.reconciler().observeDeclaredIntegrations(context.Background(), fixture.ha); err != nil {
+		t.Fatal(err)
+	}
+	stored := fixture.stored(t)
+	if stored.Status.IntegrationObservation != nil {
+		t.Fatalf("oversized domain set must not be stored: %#v", stored.Status.IntegrationObservation)
+	}
+	condition := meta.FindStatusCondition(stored.Status.Conditions, conditionTypeIntegrationsReady)
+	if condition == nil || condition.Status != metav1.ConditionUnknown ||
+		condition.Reason != reasonIntegrationObservationUnavailable ||
+		strings.Contains(condition.Message, "domain_064") {
+		t.Fatalf("unexpected condition for oversized domain set: %#v", condition)
+	}
+}
+
+func TestObserveDeclaredIntegrationsDoesNotLogConfigErrorBody(t *testing.T) {
+	const sentinel = "workload-controlled-secret-body"
+	fixture := newIntegrationObservationFixture(t, "homeassistant:\nsupla:\n", http.StatusInternalServerError, sentinel, true)
+	var logs bytes.Buffer
+	ctx := logf.IntoContext(context.Background(),
+		zap.New(zap.WriteTo(&logs), zap.Level(zapcore.DebugLevel)))
+	if err := fixture.reconciler().observeDeclaredIntegrations(ctx, fixture.ha); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), sentinel) {
+		t.Fatalf("workload response body leaked into operator log: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "Home Assistant config API unavailable for integration observation") ||
+		!strings.Contains(logs.String(), "errorType") || !strings.Contains(logs.String(), "statusCode") {
+		t.Fatalf("classified log entry missing: %s", logs.String())
+	}
+	stored := fixture.stored(t)
+	condition := meta.FindStatusCondition(stored.Status.Conditions, conditionTypeIntegrationsReady)
+	if condition == nil || strings.Contains(condition.Message, sentinel) {
+		t.Fatalf("condition leaked workload body: %#v", condition)
+	}
+}
+
+func TestIntegrationObservationLogOmitsWorkloadErrorText(t *testing.T) {
+	const sentinel = "workload-controlled-secret-body"
+	err := &haclient.Error{
+		Type: haclient.ErrorTypeHTTP, StatusCode: http.StatusInternalServerError,
+		Message: sentinel, Err: errors.New(sentinel),
+	}
+	fields := integrationObservationLogFields(err)
+	if fields[1] != string(haclient.ErrorTypeHTTP) || fields[3] != http.StatusInternalServerError {
+		t.Fatalf("unexpected classified fields: %v", fields)
+	}
+	var logs bytes.Buffer
+	logIntegrationObservationError(zap.New(zap.WriteTo(&logs), zap.Level(zapcore.DebugLevel)), err)
+	out := logs.String()
+	if !strings.Contains(out, "Home Assistant config API unavailable for integration observation") ||
+		!strings.Contains(out, "errorType") || !strings.Contains(out, "statusCode") {
+		t.Fatalf("classified log entry missing: %s", out)
+	}
+	if strings.Contains(out, sentinel) {
+		t.Fatalf("classified log leaked workload error text: %s", out)
+	}
+	generic := integrationObservationLogFields(errors.New(sentinel))
+	if rendered := fmt.Sprint(generic); strings.Contains(rendered, sentinel) || len(generic) != 2 {
+		t.Fatalf("generic error classification leaked text: %v", generic)
 	}
 }

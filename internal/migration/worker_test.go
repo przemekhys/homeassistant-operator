@@ -34,7 +34,7 @@ type verifyingDispatchSource struct {
 	profileVersion  string
 }
 
-func (s *verifyingDispatchSource) GetConfig(context.Context, string) (*haclient.ConfigResponse, error) {
+func (s *verifyingDispatchSource) GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error) {
 	if s.profileFailures > 0 {
 		s.profileFailures--
 		return nil, &haclient.Error{Type: haclient.ErrorTypeNotReady}
@@ -43,7 +43,7 @@ func (s *verifyingDispatchSource) GetConfig(context.Context, string) (*haclient.
 	if version == "" {
 		version = "2026.11.0"
 	}
-	return &haclient.ConfigResponse{Version: version}, nil
+	return &haclient.ConfigProfile{Version: version}, nil
 }
 
 func TestWorkerProfileRetriesOnlyReadObservation(t *testing.T) {
@@ -73,8 +73,8 @@ type verifyingConcurrentSource struct {
 	projections map[string][]byte
 }
 
-func (s *verifyingConcurrentSource) GetConfig(context.Context, string) (*haclient.ConfigResponse, error) {
-	return &haclient.ConfigResponse{Version: "2026.11.0"}, nil
+func (s *verifyingConcurrentSource) GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error) {
+	return &haclient.ConfigProfile{Version: "2026.11.0"}, nil
 }
 
 func (s *verifyingConcurrentSource) ReadMigrationVerification(_ context.Context, _ string, kind, id string) ([]byte, error) {

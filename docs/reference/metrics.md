@@ -143,10 +143,13 @@ call Home Assistant on scrape.
 the full `components` list returned by `GET /api/config` (typically ~200
 entries). Top-level keys are validated as lowercase domain names; includes,
 `packages`, `default_config` expansion and config-entry-only integrations are
-not expanded. On Home Assistant 2026.8+ a literal `http:` mapping delivered
-through the API is omitted from `configuration.yaml`, so `http` is not
-represented by this metric; when the operator uses `http: !include http.yaml`,
-the section remains in the file and the observer may publish an `http` series.
+not expanded. To keep status bounded, at most 64 top-level domains may be
+declared and each domain name is limited to 64 bytes; a configuration outside
+these bounds makes the observation unavailable instead of publishing a partial
+result. On Home Assistant 2026.8+ a literal `http:` mapping delivered through
+the API is omitted from `configuration.yaml`, so `http` is not represented by
+this metric; when the operator uses `http: !include http.yaml`, the section
+remains in the file and the observer may publish an `http` series.
 
 A `0` is a desired-versus-running difference: the generated configuration may
 not yet be applied by Home Assistant (a reload or restart is pending, including
@@ -172,9 +175,12 @@ reconciliation, not a live probe:
   the next observation, **all series for that instance are withheld**. Absence
   is unknown, not healthy and not a `0`; instance availability is covered by
   `homeassistant_operator_homeassistant_ready`.
-- While the stored observation is invalid, the generic
-  `homeassistant_operator_resource_condition` projection also exposes
-  `IntegrationsReady=unknown`, so condition and per-integration metrics agree.
+- When `Ready` is current-generation and an `IntegrationsReady` projection
+  exists, an invalid stored observation downgrades that projected status to
+  `unknown` in `homeassistant_operator_resource_condition`, so condition and
+  per-integration metrics agree. If `Ready` is missing or stale, the condition
+  projection exposes only synthetic `Ready=unknown` and no `IntegrationsReady`
+  series.
 - A successful observation with no declared top-level domains publishes no
   integration series.
 
@@ -221,7 +227,7 @@ missing or stale `Ready` is published as `status="unknown"`, never as `true`.
 | `homeassistant_reload_duration_seconds` | 5 | No |
 | `homeassistant_reload_retries_total` | 5 | No |
 | `homeassistant_operator_homeassistant_ready` | Number of instances | Yes, deliberately |
-| `homeassistant_operator_ha_integration_loaded` | Instances × declared top-level domains | Yes, configuration-derived |
+| `homeassistant_operator_ha_integration_loaded` | Instances × 64 declared top-level domains (max) | Yes, configuration-derived |
 | `homeassistant_operator_managed_resources` | 13 | No |
 | `homeassistant_operator_resource_condition` | Resources × conditions × 3 | Yes, existing contract |
 

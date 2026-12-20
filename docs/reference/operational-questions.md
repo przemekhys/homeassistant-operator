@@ -614,8 +614,10 @@ histogram.
   `GET /api/config` observation while Home Assistant was `RUNNING`. A `0` is a
   desired-versus-running difference: the configuration may still be pending a
   reload/restart (including when `autoReload` is disabled), or setup may have failed.
-  Its `integration` label only covers top-level YAML domains; includes, packages and
-  config-entry-only integrations are outside its scope. On Home Assistant 2026.8+ a
+  Its `integration` label only covers top-level YAML domains (at most 64 domains, each
+  at most 64 bytes; larger declarations make the observation unavailable); includes,
+  packages and config-entry-only integrations are outside its scope. On Home Assistant
+  2026.8+ a
   literal `http:` mapping delivered through the API is omitted from
   `configuration.yaml`, so `http` is not represented by this metric; when the operator
   uses `http: !include http.yaml`, the section remains in the file and the observer may

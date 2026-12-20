@@ -1237,8 +1237,9 @@ func (c *Client) ReloadScripts(
 }
 
 const (
-	maxConfigResponseBytes  = 1 << 20
-	maxConfigErrorBodyBytes = 4 << 10
+	maxConfigResponseBytes        = 1 << 20
+	maxConfigProfileResponseBytes = 4 << 20
+	maxConfigErrorBodyBytes       = 4 << 10
 )
 
 // GetConfig returns Home Assistant configuration including loaded components.
@@ -1269,10 +1270,10 @@ func (c *Client) GetConfig(ctx context.Context, token string) (*ConfigResponse, 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxConfigErrorBodyBytes))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxConfigErrorBodyBytes))
 		return nil, &Error{
 			Type:       ErrorTypeHTTP,
-			Message:    fmt.Sprintf("failed to get config: %s", string(bodyBytes)),
+			Message:    "failed to get config",
 			StatusCode: resp.StatusCode,
 		}
 	}
@@ -1302,6 +1303,49 @@ func (c *Client) GetConfig(ctx context.Context, token string) (*ConfigResponse, 
 	}
 
 	return &config, nil
+}
+
+// ConfigProfile is the version-only profile of a Home Assistant instance.
+type ConfigProfile struct {
+	Version string `json:"version"`
+}
+
+// GetConfigProfile reads the version field from GET /api/config with a
+// separate finite response budget that admits large configuration payloads
+// while keeping memory bounded, so migration profile checks are not rejected
+// by the tighter integration-observation budget.
+func (c *Client) GetConfigProfile(ctx context.Context, token string) (*ConfigProfile, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/config", nil)
+	if err != nil {
+		return nil, &Error{Type: ErrorTypeHTTP, Message: "failed to create config request", Err: err}
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+	httpReq.Header.Set("User-Agent", userAgent)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, &Error{Type: ErrorTypeNotReady, Message: "failed to get config", Err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxConfigErrorBodyBytes))
+		return nil, &Error{Type: ErrorTypeHTTP, Message: "failed to get config", StatusCode: resp.StatusCode}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxConfigProfileResponseBytes+1))
+	if err != nil {
+		return nil, &Error{Type: ErrorTypeInvalidResponse, Message: "failed to read config response", Err: err}
+	}
+	if len(body) > maxConfigProfileResponseBytes {
+		return nil, &Error{
+			Type:    ErrorTypeInvalidResponse,
+			Message: fmt.Sprintf("config profile response exceeds %d bytes", maxConfigProfileResponseBytes),
+		}
+	}
+	var profile ConfigProfile
+	if err := json.Unmarshal(body, &profile); err != nil {
+		return nil, &Error{Type: ErrorTypeInvalidResponse, Message: "failed to decode config response", Err: err}
+	}
+	return &profile, nil
 }
 
 // postConfig sends a POST request to a HA config endpoint with JSON body.

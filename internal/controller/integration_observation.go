@@ -35,7 +35,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/go-logr/logr"
+
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
+	"github.com/przemekhys/homeassistant-operator/internal/haclient"
 )
 
 const (
@@ -48,6 +51,8 @@ const (
 
 	integrationObservationTimeout       = 10 * time.Second
 	maxIntegrationConditionMessageBytes = 2048
+	maxDeclaredIntegrationDomains       = 64
+	maxIntegrationDomainNameBytes       = 64
 )
 
 var integrationDomainPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -104,7 +109,14 @@ func declaredIntegrationDomains(configurationYAML string) ([]string, error) {
 		if len(fields) == 0 || !integrationDomainPattern.MatchString(fields[0]) {
 			continue
 		}
-		domains[fields[0]] = struct{}{}
+		domain := fields[0]
+		if len(domain) > maxIntegrationDomainNameBytes {
+			return nil, fmt.Errorf("integration domain name exceeds %d bytes", maxIntegrationDomainNameBytes)
+		}
+		domains[domain] = struct{}{}
+		if len(domains) > maxDeclaredIntegrationDomains {
+			return nil, fmt.Errorf("configuration declares more than %d integration domains", maxDeclaredIntegrationDomains)
+		}
 	}
 	if len(domains) == 0 {
 		return nil, nil
@@ -180,6 +192,24 @@ func integrationNotRunningMessage(missing []string) string {
 // domains with GET /api/config components. Any unavailable or uncertain state
 // clears the stored observation so the metrics pipeline withholds all series
 // instead of publishing a misleading zero.
+
+// logIntegrationObservationError writes only classified fields for a failed HA
+// call; workload-controlled response or error text is never forwarded.
+func logIntegrationObservationError(log logr.Logger, err error) {
+	log.V(1).Info("Home Assistant config API unavailable for integration observation",
+		integrationObservationLogFields(err)...)
+}
+
+// integrationObservationLogFields classifies a failed HA call without copying
+// workload-controlled error text into shared operator logs.
+func integrationObservationLogFields(err error) []any {
+	var apiErr *haclient.Error
+	if errors.As(err, &apiErr) {
+		return []any{"errorType", string(apiErr.Type), "statusCode", apiErr.StatusCode}
+	}
+	return []any{"errorType", fmt.Sprintf("%T", err)}
+}
+
 func (r *HomeAssistantReconciler) observeDeclaredIntegrations(
 	ctx context.Context, ha *hav1.HomeAssistant,
 ) error {
@@ -238,7 +268,7 @@ func (r *HomeAssistantReconciler) observeDeclaredIntegrations(
 	haClient := newHAClientForHA(ha, r.NewHAClient).WithTimeout(integrationObservationTimeout)
 	config, err := haClient.GetConfig(ctx, token)
 	if err != nil {
-		log.V(1).Info("Home Assistant config API unavailable for integration observation", "error", err)
+		logIntegrationObservationError(log, err)
 		return setUnavailable(reasonIntegrationObservationUnavailable, "Home Assistant config API is unavailable")
 	}
 	if !strings.EqualFold(config.State, "running") {
