@@ -2534,6 +2534,10 @@ func (r *HomeAssistantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.findHomeAssistantForConfigMap),
 		).
 		Watches(
+			&corev1.Pod{},
+			handler.EnqueueRequestsFromMapFunc(r.findHomeAssistantForPod),
+		).
+		Watches(
 			&hav1.HomeAssistantCommunityRepository{},
 			handler.EnqueueRequestsFromMapFunc(r.findHomeAssistantForCommunityRepository),
 		).
@@ -2633,6 +2637,27 @@ func (r *HomeAssistantReconciler) findHomeAssistantForSecrets(
 			},
 		},
 	}
+}
+
+// findHomeAssistantForPod maps an operator-managed Home Assistant pod update,
+// including liveness container restarts, back to its owning HomeAssistant so
+// integration evidence and conditions are refreshed promptly.
+func (r *HomeAssistantReconciler) findHomeAssistantForPod(
+	_ context.Context,
+	obj client.Object,
+) []reconcile.Request {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok || pod.Labels[labelAppManagedBy] != "homeassistant-operator" ||
+		pod.Labels[labelAppName] != "homeassistant" {
+		return nil
+	}
+	name := pod.Labels[labelAppInstance]
+	if name == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{
+		Name: name, Namespace: pod.Namespace,
+	}}}
 }
 
 // findHomeAssistantForConfigMap finds the HomeAssistant associated with a ConfigMap

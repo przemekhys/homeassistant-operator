@@ -371,3 +371,67 @@ func TestIntegrationLoadedMetricRequiresVerifiedDedicatedCredential(t *testing.T
 		t.Fatalf("verified dedicated credential must publish integration series again, got %#v", family)
 	}
 }
+
+func TestIntegrationConditionProjectionUnknownWhenObservationInvalid(t *testing.T) {
+	scheme := integrationObserverScheme(t)
+	const configuration = "homeassistant:\nsupla:\n"
+	const generation = int64(6)
+	ha := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "home", Namespace: "default", Generation: generation},
+		Status: hav1.HomeAssistantStatus{
+			Phase: hav1.PhaseRunning, Ready: true,
+			Conditions: []metav1.Condition{
+				readyCondition(generation),
+				{
+					Type: conditionTypeIntegrationsReady, Status: metav1.ConditionFalse,
+					Reason:             reasonDeclaredIntegrationNotRunning,
+					Message:            "Declared integrations not present in the running instance: supla",
+					ObservedGeneration: generation,
+				},
+			},
+			IntegrationObservation: &hav1.IntegrationObservation{
+				ConfigHash:         calculateConfigHash(configuration),
+				Declared:           []string{"homeassistant", "supla"},
+				Missing:            []string{"supla"},
+				PodUID:             "pod-uid",
+				ContainerID:        "old-container-id",
+				ObservedGeneration: generation,
+			},
+		},
+	}
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "home-configuration", Namespace: "default"},
+		Data:       map[string]string{configurationYamlKey: configuration},
+	}
+	// The Home Assistant container restarted in place; the stored observation
+	// and its IntegrationsReady condition are no longer current.
+	pod := integrationPod("default", "home-0", "pod-uid", "new-container-id")
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ha, configMap, pod).Build()
+	observer := newResourceConditionObserver()
+	observer.setReader(kube)
+	if err := observer.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if family := gatherFamily(t, observer, integrationLoadedMetricName); family != nil && len(family.GetMetric()) != 0 {
+		t.Fatalf("expected integration gauge to be withheld, got %#v", family)
+	}
+	family := gatherFamily(t, observer, resourceConditionMetricName)
+	if family == nil {
+		t.Fatal("condition metric missing")
+	}
+	statusValues := map[string]float64{}
+	for _, metric := range family.GetMetric() {
+		labels := map[string]string{}
+		for _, label := range metric.GetLabel() {
+			labels[label.GetName()] = label.GetValue()
+		}
+		if labels["kind"] != "HomeAssistant" || labels["name"] != "home" ||
+			labels["namespace"] != "default" || labels["condition"] != conditionTypeIntegrationsReady {
+			continue
+		}
+		statusValues[labels["status"]] = metric.GetGauge().GetValue()
+	}
+	if statusValues["unknown"] != 1 || statusValues["true"] != 0 || statusValues["false"] != 0 {
+		t.Fatalf("stale IntegrationsReady condition must project unknown: %v", statusValues)
+	}
+}

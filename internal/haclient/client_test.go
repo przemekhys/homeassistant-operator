@@ -3,6 +3,7 @@ package haclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1878,3 +1879,47 @@ var _ = Describe("HAClient", func() {
 		})
 	})
 })
+
+func TestGetConfigBoundsResponseBodies(t *testing.T) {
+	t.Run("oversized success response", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"state":"RUNNING","components":["` +
+				strings.Repeat("x", maxConfigResponseBytes+1) + `"]}`))
+		}))
+		defer server.Close()
+
+		config, err := NewClient(server.URL).GetConfig(context.Background(), "token")
+		if err == nil || config != nil {
+			t.Fatalf("oversized config response must be rejected, got config=%v err=%v", config, err)
+		}
+		var haErr *Error
+		if !errors.As(err, &haErr) || haErr.Type != ErrorTypeInvalidResponse ||
+			!strings.Contains(haErr.Message, "exceeds") {
+			t.Fatalf("unexpected oversized response error: %#v", err)
+		}
+	})
+
+	t.Run("oversized error body", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(strings.Repeat("x", maxConfigErrorBodyBytes+100) + "TAIL"))
+		}))
+		defer server.Close()
+
+		config, err := NewClient(server.URL).GetConfig(context.Background(), "token")
+		if err == nil || config != nil {
+			t.Fatalf("error response must fail, got config=%v err=%v", config, err)
+		}
+		var haErr *Error
+		if !errors.As(err, &haErr) {
+			t.Fatalf("unexpected error type: %#v", err)
+		}
+		if len(haErr.Message) > maxConfigErrorBodyBytes+64 {
+			t.Fatalf("error message was not bounded: %d bytes", len(haErr.Message))
+		}
+		if strings.Contains(haErr.Message, "TAIL") {
+			t.Fatal("error body beyond the bound must not be included")
+		}
+	})
+}

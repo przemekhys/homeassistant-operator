@@ -263,7 +263,7 @@ func (o *resourceConditionObserver) refresh(ctx context.Context) error {
 		counts[kind] = len(items)
 		for _, resource := range items {
 			key := resourceKey{kind: kind, namespace: resource.namespace, name: resource.name}
-			resources[key] = conditionValues(resource.conditions, resource.generation)
+			values := conditionValues(resource.conditions, resource.generation)
 			if kind == "HomeAssistant" {
 				ready, known := homeAssistantReadiness(resource)
 				if known {
@@ -274,7 +274,11 @@ func (o *resourceConditionObserver) refresh(ctx context.Context) error {
 						integrations[key] = observation
 					}
 				}
+				if _, valid := integrations[key]; !valid {
+					values = markConditionUnknown(values, conditionTypeIntegrationsReady)
+				}
 			}
+			resources[key] = values
 		}
 		return nil
 	}
@@ -397,6 +401,17 @@ func (o *resourceConditionObserver) conditionsFor(kind, namespace, name string) 
 	conditions, ok := o.snapshot.resources[resourceKey{kind: kind, namespace: namespace, name: name}]
 	synced := o.snapshot.synced
 	return conditions, ok && synced
+}
+
+// markConditionUnknown downgrades a stored condition projection to unknown when
+// its backing evidence is stale; it does not invent a condition that is absent.
+func markConditionUnknown(values []conditionValue, condition string) []conditionValue {
+	for i := range values {
+		if values[i].condition == condition {
+			values[i].status = conditionStatusUnknown
+		}
+	}
+	return values
 }
 
 // conditionValues maps stored conditions to one-hot exposure. A missing Ready or

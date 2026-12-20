@@ -46,7 +46,8 @@ const (
 	reasonDeclaredIntegrationNotRunning     = "DeclaredIntegrationNotRunning"
 	reasonIntegrationObservationUnavailable = "ObservationUnavailable"
 
-	integrationObservationTimeout = 10 * time.Second
+	integrationObservationTimeout       = 10 * time.Second
+	maxIntegrationConditionMessageBytes = 2048
 )
 
 var integrationDomainPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -145,6 +146,35 @@ func buildIntegrationObservation(
 	}
 }
 
+// integrationNotRunningMessage bounds the human-readable condition message
+// independently of the structured observation lists.
+func integrationNotRunningMessage(missing []string) string {
+	const prefix = "Declared integrations not present in the running instance: "
+	const truncated = ", ..."
+	buf := make([]byte, 0, maxIntegrationConditionMessageBytes)
+	buf = append(buf, prefix...)
+	wasTruncated := false
+	for i, domain := range missing {
+		separator := ""
+		if i > 0 {
+			separator = ", "
+		}
+		if len(buf)+len(separator)+len(domain) > maxIntegrationConditionMessageBytes {
+			wasTruncated = true
+			break
+		}
+		buf = append(buf, separator...)
+		buf = append(buf, domain...)
+	}
+	if wasTruncated {
+		if limit := maxIntegrationConditionMessageBytes - len(truncated); len(buf) > limit {
+			buf = buf[:limit]
+		}
+		buf = append(buf, truncated...)
+	}
+	return string(buf)
+}
+
 // observeDeclaredIntegrations reads the generated configuration.yaml and, only
 // when Home Assistant reports the running state, compares its top-level YAML
 // domains with GET /api/config components. Any unavailable or uncertain state
@@ -241,7 +271,7 @@ func (r *HomeAssistantReconciler) observeDeclaredIntegrations(
 	default:
 		return r.updateIntegrationObservation(ctx, ha, observation,
 			metav1.ConditionFalse, reasonDeclaredIntegrationNotRunning,
-			"Declared integrations not present in the running instance: "+strings.Join(observation.Missing, ", "))
+			integrationNotRunningMessage(observation.Missing))
 	}
 }
 

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -431,5 +432,73 @@ func TestObserveDeclaredIntegrationsDiscardsContainerRestartDuringRequest(t *tes
 	if condition == nil || condition.Status != metav1.ConditionUnknown ||
 		condition.Reason != reasonIntegrationObservationUnavailable {
 		t.Fatalf("container restart during request must mark observation unavailable: %#v", condition)
+	}
+}
+
+func TestIntegrationNotRunningMessageIsBounded(t *testing.T) {
+	short := []string{"supla", "recorder"}
+	if got := integrationNotRunningMessage(short); got != "Declared integrations not present in the running instance: supla, recorder" {
+		t.Fatalf("unexpected short message: %q", got)
+	}
+	many := make([]string, 400)
+	for i := range many {
+		many[i] = fmt.Sprintf("integration_%03d_%s", i, strings.Repeat("x", 24))
+	}
+	got := integrationNotRunningMessage(many)
+	if len(got) > maxIntegrationConditionMessageBytes {
+		t.Fatalf("message length = %d, want <= %d", len(got), maxIntegrationConditionMessageBytes)
+	}
+	if !strings.HasPrefix(got, "Declared integrations not present in the running instance: ") ||
+		!strings.HasSuffix(got, ", ...") {
+		t.Fatalf("unexpected bounded message shape: %q", got)
+	}
+	huge := []string{strings.Repeat("a", maxIntegrationConditionMessageBytes*4)}
+	got = integrationNotRunningMessage(huge)
+	if len(got) > maxIntegrationConditionMessageBytes {
+		t.Fatalf("single huge domain message length = %d, want <= %d", len(got), maxIntegrationConditionMessageBytes)
+	}
+}
+
+func TestObserveDeclaredIntegrationsBoundsConditionMessageButKeepsStructuredResult(t *testing.T) {
+	var config strings.Builder
+	const count = 400
+	for i := 0; i < count; i++ {
+		fmt.Fprintf(&config, "integration_%03d_%s:\n", i, strings.Repeat("x", 24))
+	}
+	fixture := newIntegrationObservationFixture(t, config.String(), http.StatusOK,
+		`{"state":"RUNNING","components":[]}`, true)
+	if err := fixture.reconciler().observeDeclaredIntegrations(context.Background(), fixture.ha); err != nil {
+		t.Fatal(err)
+	}
+	stored := fixture.stored(t)
+	condition := meta.FindStatusCondition(stored.Status.Conditions, conditionTypeIntegrationsReady)
+	if condition == nil || condition.Status != metav1.ConditionFalse ||
+		condition.Reason != reasonDeclaredIntegrationNotRunning {
+		t.Fatalf("unexpected IntegrationsReady condition: %#v", condition)
+	}
+	if len(condition.Message) > maxIntegrationConditionMessageBytes {
+		t.Fatalf("condition message length = %d, want <= %d", len(condition.Message), maxIntegrationConditionMessageBytes)
+	}
+	observation := stored.Status.IntegrationObservation
+	if observation == nil || len(observation.Missing) != count {
+		t.Fatalf("structured observation lost entries: %#v", observation)
+	}
+}
+
+func TestFindHomeAssistantForPod(t *testing.T) {
+	r := &HomeAssistantReconciler{}
+	pod := integrationPod("default", "home-0", "pod-uid", "container-id")
+	pod.Labels = map[string]string{
+		labelAppManagedBy: "homeassistant-operator",
+		labelAppName:      "homeassistant",
+		labelAppInstance:  "home",
+	}
+	requests := r.findHomeAssistantForPod(context.Background(), pod)
+	if len(requests) != 1 || requests[0].Name != "home" || requests[0].Namespace != "default" {
+		t.Fatalf("unexpected pod mapping: %#v", requests)
+	}
+	foreign := integrationPod("default", "other-0", "pod-uid", "container-id")
+	if got := r.findHomeAssistantForPod(context.Background(), foreign); len(got) != 0 {
+		t.Fatalf("foreign pod must not map to HomeAssistant: %#v", got)
 	}
 }

@@ -1236,9 +1236,16 @@ func (c *Client) ReloadScripts(
 	)
 }
 
+const (
+	maxConfigResponseBytes  = 1 << 20
+	maxConfigErrorBodyBytes = 4 << 10
+)
+
 // GetConfig returns Home Assistant configuration including loaded components.
 // This is useful for checking if specific integrations are loaded.
-// Requires authenticated API call with long-lived token.
+// Requires authenticated API call with long-lived token. Response bodies are
+// bounded on both success and error paths so a misbehaving endpoint cannot
+// exhaust operator memory.
 func (c *Client) GetConfig(ctx context.Context, token string) (*ConfigResponse, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/api/config", nil)
 	if err != nil {
@@ -1262,7 +1269,7 @@ func (c *Client) GetConfig(ctx context.Context, token string) (*ConfigResponse, 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxConfigErrorBodyBytes))
 		return nil, &Error{
 			Type:       ErrorTypeHTTP,
 			Message:    fmt.Sprintf("failed to get config: %s", string(bodyBytes)),
@@ -1270,8 +1277,23 @@ func (c *Client) GetConfig(ctx context.Context, token string) (*ConfigResponse, 
 		}
 	}
 
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxConfigResponseBytes+1))
+	if err != nil {
+		return nil, &Error{
+			Type:    ErrorTypeInvalidResponse,
+			Message: "failed to read config response",
+			Err:     err,
+		}
+	}
+	if len(body) > maxConfigResponseBytes {
+		return nil, &Error{
+			Type:    ErrorTypeInvalidResponse,
+			Message: fmt.Sprintf("config response exceeds %d bytes", maxConfigResponseBytes),
+		}
+	}
+
 	var config ConfigResponse
-	if err := json.NewDecoder(resp.Body).Decode(&config); err != nil {
+	if err := json.Unmarshal(body, &config); err != nil {
 		return nil, &Error{
 			Type:    ErrorTypeInvalidResponse,
 			Message: "failed to decode config response",

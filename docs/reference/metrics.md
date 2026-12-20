@@ -165,12 +165,16 @@ reconciliation, not a live probe:
   `home-assistant` container ID (so a liveness container restart also
   invalidates the result) and, for dedicated accounts, a verified
   `OperatorCredentialReady` condition.
-- If the API is unavailable, the instance is starting or not ready, the token
-  is missing, the configuration cannot be parsed, the serving pod is missing or
-  replaced, the Home Assistant container restarted, or the configuration changes
-  before the next observation, **all series for that instance are withheld**.
-  Absence is unknown, not healthy and not a `0`; instance availability is
-  covered by `homeassistant_operator_homeassistant_ready`.
+- If the API is unavailable, its `/api/config` response exceeds the bounded
+  response limit, the instance is starting or not ready, the token is missing,
+  the configuration cannot be parsed, the serving pod is missing or replaced,
+  the Home Assistant container restarted, or the configuration changes before
+  the next observation, **all series for that instance are withheld**. Absence
+  is unknown, not healthy and not a `0`; instance availability is covered by
+  `homeassistant_operator_homeassistant_ready`.
+- While the stored observation is invalid, the generic
+  `homeassistant_operator_resource_condition` projection also exposes
+  `IntegrationsReady=unknown`, so condition and per-integration metrics agree.
 - A successful observation with no declared top-level domains publishes no
   integration series.
 

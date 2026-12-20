@@ -423,3 +423,67 @@ func TestHandleSelfBanInvalidatesObservationWhenPodRemovalFails(t *testing.T) {
 		t.Fatalf("IntegrationsReady must be unknown after ban detection: %#v", condition)
 	}
 }
+
+func TestHandleSelfBanFailedInvalidationUpdateKeepsLaterPatchBase(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	_ = hav1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	ha := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "home", Namespace: "home", Generation: 2},
+		Status: hav1.HomeAssistantStatus{
+			Conditions: []metav1.Condition{{
+				Type: conditionTypeIntegrationsReady, Status: metav1.ConditionTrue,
+				Reason: reasonIntegrationsLoaded, Message: "present",
+				ObservedGeneration: 2,
+			}},
+			IntegrationObservation: &hav1.IntegrationObservation{
+				ConfigHash: "old", Declared: []string{"supla"},
+				PodUID: "old-pod-uid", ContainerID: "old-container-id", ObservedGeneration: 2,
+			},
+		},
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "home-0", Namespace: "home"}}
+	base := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(ha).
+		WithObjects(ha, pod).
+		Build()
+	failFirstUpdate := true
+	kube := interceptor.NewClient(base, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string,
+			obj client.Object, opts ...client.SubResourceUpdateOption,
+		) error {
+			if failFirstUpdate {
+				failFirstUpdate = false
+				return fmt.Errorf("status update denied")
+			}
+			return c.Status().Update(ctx, obj, opts...)
+		},
+	})
+	r := &HomeAssistantReconciler{Client: kube, Scheme: scheme, Recorder: events.NewFakeRecorder(16)}
+	result, err := r.handleSelfBan(ctx, ha, &haclient.Error{
+		Type: haclient.ErrorTypeBanned, StatusCode: http.StatusForbidden, Message: "banned",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter != selfUnbanRequeueWait {
+		t.Fatalf("requeue = %s, want %s", result.RequeueAfter, selfUnbanRequeueWait)
+	}
+	updated := &hav1.HomeAssistant{}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(ha), updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.IntegrationObservation != nil {
+		t.Fatalf("later status patch lost observation invalidation: %#v", updated.Status.IntegrationObservation)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionTypeIntegrationsReady)
+	if condition == nil || condition.Status != metav1.ConditionUnknown ||
+		condition.Reason != reasonIntegrationObservationUnavailable {
+		t.Fatalf("later status patch lost condition invalidation: %#v", condition)
+	}
+	if updated.Status.SelfUnbanCount != 1 {
+		t.Fatalf("restart counter was not recorded after successful pod removal: %+v", updated.Status)
+	}
+}

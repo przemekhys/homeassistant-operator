@@ -100,7 +100,7 @@ and `Degraded`.
 |--------|---------|
 | `IntegrationsLoaded` | Every declared top-level domain is present in `components` |
 | `NoIntegrationsDeclared` | `configuration.yaml` has no top-level integration domains |
-| `DeclaredIntegrationNotRunning` | One or more declared domains are absent from the running instance; `message` lists them |
+| `DeclaredIntegrationNotRunning` | One or more declared domains are absent from the running instance; `message` lists them (bounded in length; the complete list is in `status.integrationObservation.missing`) |
 | `ObservationUnavailable` | Home Assistant is not ready or running, `GET /api/config` failed, the serving pod is unavailable, or the generated configuration could not be read or parsed |
 | `TokenNotAvailable` | The API token Secret is not available; the command is retried |
 
@@ -112,9 +112,12 @@ ban-recovery restart/recovery detection. A changed `configuration.yaml` hash,
 replaced serving pod UID, changed container ID, missing pod or container
 restart invalidates the stored observation until the next successful check; the
 metrics observer withholds stale results across pod replacement, liveness
-container restarts and operator restarts. This is the source for the
-`homeassistant_operator_ha_integration_loaded` gauge; no `0` is published merely
-because Home Assistant or its API is unavailable.
+container restarts and operator restarts, and projects the stored
+`IntegrationsReady` condition as `Unknown` in the generic condition metric
+until the observation is valid again. Pod status changes also trigger a
+HomeAssistant reconcile so the stored condition is refreshed. This is the
+source for the `homeassistant_operator_ha_integration_loaded` gauge; no `0` is
+published merely because Home Assistant or its API is unavailable.
 
 ### `BanRecoveryFailed`
 
