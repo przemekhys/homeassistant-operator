@@ -23,6 +23,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -91,6 +92,12 @@ func TestDedicatedAccountBanRecovery(t *testing.T) {
 			case "provisioning cooldown":
 				recent := metav1.Now()
 				ha.Status.LastSelfUnban = &recent
+			}
+			if tc.status == http.StatusForbidden {
+				ha.Status.IntegrationObservation = &hav1.IntegrationObservation{
+					ConfigHash: "old", Declared: []string{"supla"}, Missing: []string{"supla"},
+					PodUID: "old-pod-uid", ContainerID: "old-container-id", ObservedGeneration: 1,
+				}
 			}
 			secret := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
@@ -198,6 +205,9 @@ func assertDedicatedBanRecoveryResult(
 			condition.Reason != reasonBanRecoveryLimitExceeded || result.RequeueAfter != banRestartWindow {
 			t.Fatal("owner login bypassed the restart limit")
 		}
+		if updated.Status.IntegrationObservation != nil {
+			t.Fatal("ban recovery limit must invalidate the stored integration observation")
+		}
 		return
 	}
 	if name == "provisioning cooldown" {
@@ -205,9 +215,20 @@ func assertDedicatedBanRecoveryResult(
 			result.RequeueAfter <= 0 || result.RequeueAfter > selfUnbanCooldown {
 			t.Fatal("owner login bypassed the restart cooldown")
 		}
+		if updated.Status.IntegrationObservation != nil {
+			t.Fatal("ban recovery cooldown must invalidate the stored integration observation")
+		}
 		return
 	}
 	if status == 403 {
+		if updated.Status.IntegrationObservation != nil {
+			t.Fatal("ban recovery must invalidate the stored integration observation")
+		}
+		condition := meta.FindStatusCondition(updated.Status.Conditions, conditionTypeIntegrationsReady)
+		if condition == nil || condition.Status != metav1.ConditionUnknown ||
+			condition.Reason != reasonIntegrationObservationUnavailable {
+			t.Fatalf("ban recovery must mark IntegrationsReady unknown: %#v", condition)
+		}
 		if !apierrors.IsNotFound(podErr) || result.RequeueAfter != selfUnbanRequeueWait ||
 			updated.Status.SelfUnbanCount != 1 || updated.Status.BanRestartWindowCount != 2 {
 			t.Fatalf(
@@ -342,5 +363,127 @@ func TestOperatorProvisioningLogsRedactExternalErrors(t *testing.T) {
 		if strings.Contains(output.String(), "sentinel-credential") {
 			t.Fatal("external error exposed a credential in logs")
 		}
+	}
+}
+
+func TestHandleSelfBanInvalidatesObservationWhenPodRemovalFails(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	_ = hav1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	ha := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "home", Namespace: "home", Generation: 2},
+		Status: hav1.HomeAssistantStatus{
+			IntegrationObservation: &hav1.IntegrationObservation{
+				ConfigHash: "old", Declared: []string{"supla"}, Missing: []string{"supla"},
+				PodUID: "old-pod-uid", ContainerID: "old-container-id", ObservedGeneration: 2,
+			},
+		},
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "home-0", Namespace: "home"}}
+	base := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(ha).
+		WithObjects(ha, pod).
+		Build()
+	kube := interceptor.NewClient(base, interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.Pod); ok {
+				return fmt.Errorf("pod delete denied")
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+	})
+	r := &HomeAssistantReconciler{Client: kube, Scheme: scheme, Recorder: events.NewFakeRecorder(16)}
+	result, err := r.handleSelfBan(ctx, ha, &haclient.Error{
+		Type: haclient.ErrorTypeBanned, StatusCode: http.StatusForbidden, Message: "banned",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := &hav1.HomeAssistant{}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(ha), updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.IntegrationObservation != nil {
+		t.Fatal("ban detection must invalidate observation even when pod removal fails")
+	}
+	if updated.Status.SelfUnbanCount != 0 || updated.Status.BanRestartWindowCount != 0 {
+		t.Fatalf("failed pod removal must not update restart counters: %+v", updated.Status)
+	}
+	if result.RequeueAfter != selfUnbanCooldown {
+		t.Fatalf("requeue = %s, want %s", result.RequeueAfter, selfUnbanCooldown)
+	}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(pod), &corev1.Pod{}); err != nil {
+		t.Fatalf("pod should still exist after failed delete: %v", err)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionTypeIntegrationsReady)
+	if condition == nil || condition.Status != metav1.ConditionUnknown ||
+		condition.Reason != reasonIntegrationObservationUnavailable {
+		t.Fatalf("IntegrationsReady must be unknown after ban detection: %#v", condition)
+	}
+}
+
+func TestHandleSelfBanFailedInvalidationUpdateKeepsLaterPatchBase(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	_ = hav1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme)
+	ha := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "home", Namespace: "home", Generation: 2},
+		Status: hav1.HomeAssistantStatus{
+			Conditions: []metav1.Condition{{
+				Type: conditionTypeIntegrationsReady, Status: metav1.ConditionTrue,
+				Reason: reasonIntegrationsLoaded, Message: "present",
+				ObservedGeneration: 2,
+			}},
+			IntegrationObservation: &hav1.IntegrationObservation{
+				ConfigHash: "old", Declared: []string{"supla"},
+				PodUID: "old-pod-uid", ContainerID: "old-container-id", ObservedGeneration: 2,
+			},
+		},
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "home-0", Namespace: "home"}}
+	base := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(ha).
+		WithObjects(ha, pod).
+		Build()
+	failFirstUpdate := true
+	kube := interceptor.NewClient(base, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string,
+			obj client.Object, opts ...client.SubResourceUpdateOption,
+		) error {
+			if failFirstUpdate {
+				failFirstUpdate = false
+				return fmt.Errorf("status update denied")
+			}
+			return c.Status().Update(ctx, obj, opts...)
+		},
+	})
+	r := &HomeAssistantReconciler{Client: kube, Scheme: scheme, Recorder: events.NewFakeRecorder(16)}
+	result, err := r.handleSelfBan(ctx, ha, &haclient.Error{
+		Type: haclient.ErrorTypeBanned, StatusCode: http.StatusForbidden, Message: "banned",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter != selfUnbanRequeueWait {
+		t.Fatalf("requeue = %s, want %s", result.RequeueAfter, selfUnbanRequeueWait)
+	}
+	updated := &hav1.HomeAssistant{}
+	if err := base.Get(ctx, client.ObjectKeyFromObject(ha), updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.IntegrationObservation != nil {
+		t.Fatalf("later status patch lost observation invalidation: %#v", updated.Status.IntegrationObservation)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionTypeIntegrationsReady)
+	if condition == nil || condition.Status != metav1.ConditionUnknown ||
+		condition.Reason != reasonIntegrationObservationUnavailable {
+		t.Fatalf("later status patch lost condition invalidation: %#v", condition)
+	}
+	if updated.Status.SelfUnbanCount != 1 {
+		t.Fatalf("restart counter was not recorded after successful pod removal: %+v", updated.Status)
 	}
 }

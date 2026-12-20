@@ -316,6 +316,13 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if tlsResult.RequeueAfter > 0 {
+		// Do not call Home Assistant from this early return: bootstrap health
+		// handling, including ban recovery, has not run yet. Clear any prior
+		// evidence so stale integration series are withheld while TLS waits.
+		if err := r.updateIntegrationObservation(ctx, ha, nil, metav1.ConditionUnknown,
+			reasonIntegrationObservationUnavailable, "Integration observation is paused while TLS is pending"); err != nil {
+			log.Error(err, "Failed to invalidate integration observation")
+		}
 		return tlsResult, nil
 	}
 
@@ -375,6 +382,12 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	statusResult, err := r.updateStatusFromStatefulSet(ctx, ha)
 	if err != nil {
 		return statusResult, err
+	}
+	// Observe declared YAML integrations after readiness and credential status
+	// are known. A temporary API failure only updates the auxiliary condition;
+	// it never turns the lifecycle reconcile into an error.
+	if err := r.observeDeclaredIntegrations(ctx, ha); err != nil {
+		log.Error(err, "Failed to update integration observation")
 	}
 	result = earliestRequeue(statusResult, backupResult)
 	if result.RequeueAfter > 0 {
@@ -2521,6 +2534,10 @@ func (r *HomeAssistantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.findHomeAssistantForConfigMap),
 		).
 		Watches(
+			&corev1.Pod{},
+			handler.EnqueueRequestsFromMapFunc(r.findHomeAssistantForPod),
+		).
+		Watches(
 			&hav1.HomeAssistantCommunityRepository{},
 			handler.EnqueueRequestsFromMapFunc(r.findHomeAssistantForCommunityRepository),
 		).
@@ -2620,6 +2637,27 @@ func (r *HomeAssistantReconciler) findHomeAssistantForSecrets(
 			},
 		},
 	}
+}
+
+// findHomeAssistantForPod maps an operator-managed Home Assistant pod update,
+// including liveness container restarts, back to its owning HomeAssistant so
+// integration evidence and conditions are refreshed promptly.
+func (r *HomeAssistantReconciler) findHomeAssistantForPod(
+	_ context.Context,
+	obj client.Object,
+) []reconcile.Request {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok || pod.Labels[labelAppManagedBy] != "homeassistant-operator" ||
+		pod.Labels[labelAppName] != "homeassistant" {
+		return nil
+	}
+	name := pod.Labels[labelAppInstance]
+	if name == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{
+		Name: name, Namespace: pod.Namespace,
+	}}}
 }
 
 // findHomeAssistantForConfigMap finds the HomeAssistant associated with a ConfigMap

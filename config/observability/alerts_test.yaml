@@ -382,6 +382,83 @@ tests:
         alertname: HomeAssistantOperatorHomeAssistantNotReady
         exp_alerts: []
 
+  - name: declared integration not running fires after ten minutes and not before
+    interval: 1m
+    input_series:
+      - series: 'homeassistant_operator_ha_integration_loaded{namespace="home",name="ha",integration="supla"}'
+        values: '0x30'
+      - series: 'homeassistant_operator_ha_integration_loaded{namespace="home",name="ha",integration="recorder"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HomeAssistantOperatorDeclaredIntegrationNotRunning
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: HomeAssistantOperatorDeclaredIntegrationNotRunning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              category: declared-integration-not-running
+              namespace: home
+              name: ha
+              integration: supla
+            exp_annotations:
+              summary: "HomeAssistant home/ha declared integration supla is not running"
+              description: "A top-level integration declared in configuration.yaml has been absent from Home Assistant's GET /api/config components for 10 minutes after a successful read while Home Assistant was running. This is a desired-versus-running difference, not proof that setup was attempted or failed: the configuration may still be pending a reload or restart (for example when autoReload is disabled or a rollout is in progress), or integration setup may have failed. Check HomeAssistantConfiguration status, rollout progress and Home Assistant logs before restarting. The series is withheld while the observation is unavailable or stale; inspect IntegrationsReady=Unknown for observation failures. A not-ready instance is covered by homeassistant_ready, but that metric alone does not cover config API observation failures while the pod remains ready."
+
+  - name: declared integration not running clears on recovery and ignores missing series
+    interval: 1m
+    input_series:
+      - series: 'homeassistant_operator_ha_integration_loaded{namespace="home",name="ha",integration="supla"}'
+        values: '0x15 1x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: HomeAssistantOperatorDeclaredIntegrationNotRunning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              category: declared-integration-not-running
+              namespace: home
+              name: ha
+              integration: supla
+            exp_annotations:
+              summary: "HomeAssistant home/ha declared integration supla is not running"
+              description: "A top-level integration declared in configuration.yaml has been absent from Home Assistant's GET /api/config components for 10 minutes after a successful read while Home Assistant was running. This is a desired-versus-running difference, not proof that setup was attempted or failed: the configuration may still be pending a reload or restart (for example when autoReload is disabled or a rollout is in progress), or integration setup may have failed. Check HomeAssistantConfiguration status, rollout progress and Home Assistant logs before restarting. The series is withheld while the observation is unavailable or stale; inspect IntegrationsReady=Unknown for observation failures. A not-ready instance is covered by homeassistant_ready, but that metric alone does not cover config API observation failures while the pod remains ready."
+      - eval_time: 40m
+        alertname: HomeAssistantOperatorDeclaredIntegrationNotRunning
+        exp_alerts: []
+
+  - name: declared integration not running uses min by so one replica reporting zero is not hidden
+    interval: 1m
+    input_series:
+      - series: 'homeassistant_operator_ha_integration_loaded{namespace="home",name="ha",integration="supla",replica="a"}'
+        values: '0x30'
+      - series: 'homeassistant_operator_ha_integration_loaded{namespace="home",name="ha",integration="supla",replica="b"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HomeAssistantOperatorDeclaredIntegrationNotRunning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              category: declared-integration-not-running
+              namespace: home
+              name: ha
+              integration: supla
+            exp_annotations:
+              summary: "HomeAssistant home/ha declared integration supla is not running"
+              description: "A top-level integration declared in configuration.yaml has been absent from Home Assistant's GET /api/config components for 10 minutes after a successful read while Home Assistant was running. This is a desired-versus-running difference, not proof that setup was attempted or failed: the configuration may still be pending a reload or restart (for example when autoReload is disabled or a rollout is in progress), or integration setup may have failed. Check HomeAssistantConfiguration status, rollout progress and Home Assistant logs before restarting. The series is withheld while the observation is unavailable or stale; inspect IntegrationsReady=Unknown for observation failures. A not-ready instance is covered by homeassistant_ready, but that metric alone does not cover config API observation failures while the pod remains ready."
+
+  - name: missing declared integration series does not fire
+    interval: 1m
+    input_series:
+      - series: 'homeassistant_operator_homeassistant_ready{namespace="home",name="ha"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: HomeAssistantOperatorDeclaredIntegrationNotRunning
+        exp_alerts: []
+
   - name: reload failures fire and successes do not
     interval: 1m
     input_series:

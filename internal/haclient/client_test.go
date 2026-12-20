@@ -3,6 +3,7 @@ package haclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1270,6 +1271,7 @@ var _ = Describe("HAClient", func() {
 	Describe("GetConfig", func() {
 		const validConfigResponse = `{
 			"components": ["automation", "script", "scene", "homeassistant", "http"],
+			"state": "running",
 			"version": "2024.2.0",
 			"location_name": "Test Home",
 			"time_zone": "Europe/Berlin",
@@ -1291,6 +1293,7 @@ var _ = Describe("HAClient", func() {
 			config, err := client.GetConfig(ctx, "test-token")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(config).NotTo(BeNil())
+			Expect(config.State).To(Equal("running"))
 			Expect(config.Version).To(Equal("2024.2.0"))
 			Expect(config.LocationName).To(Equal("Test Home"))
 			Expect(config.TimeZone).To(Equal("Europe/Berlin"))
@@ -1876,3 +1879,87 @@ var _ = Describe("HAClient", func() {
 		})
 	})
 })
+
+func TestGetConfigBoundsResponseBodies(t *testing.T) {
+	t.Run("oversized success response", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"state":"RUNNING","components":["` +
+				strings.Repeat("x", maxConfigResponseBytes+1) + `"]}`))
+		}))
+		defer server.Close()
+
+		config, err := NewClient(server.URL).GetConfig(context.Background(), "token")
+		if err == nil || config != nil {
+			t.Fatalf("oversized config response must be rejected, got config=%v err=%v", config, err)
+		}
+		var haErr *Error
+		if !errors.As(err, &haErr) || haErr.Type != ErrorTypeInvalidResponse ||
+			!strings.Contains(haErr.Message, "exceeds") {
+			t.Fatalf("unexpected oversized response error: %#v", err)
+		}
+	})
+
+	t.Run("oversized error body", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(strings.Repeat("x", maxConfigErrorBodyBytes+100) + "TAIL"))
+		}))
+		defer server.Close()
+
+		config, err := NewClient(server.URL).GetConfig(context.Background(), "token")
+		if err == nil || config != nil {
+			t.Fatalf("error response must fail, got config=%v err=%v", config, err)
+		}
+		var haErr *Error
+		if !errors.As(err, &haErr) {
+			t.Fatalf("unexpected error type: %#v", err)
+		}
+		if len(haErr.Message) > maxConfigErrorBodyBytes+64 {
+			t.Fatalf("error message was not bounded: %d bytes", len(haErr.Message))
+		}
+		if strings.Contains(haErr.Message, "TAIL") {
+			t.Fatal("error body beyond the bound must not be included")
+		}
+	})
+}
+
+func TestGetConfigProfileAcceptsLargeComponents(t *testing.T) {
+	body := `{"state":"RUNNING","version":"2026.11.0","components":["` +
+		strings.Repeat("x", maxConfigResponseBytes*2) + `"]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/config" || r.Header.Get("Authorization") != "Bearer token" {
+			t.Errorf("unexpected request: %s auth=%q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	client := NewClient(server.URL)
+	profile, err := client.GetConfigProfile(context.Background(), "token")
+	if err != nil || profile == nil || profile.Version != "2026.11.0" {
+		t.Fatalf("profile = %#v, err = %v", profile, err)
+	}
+	if full, err := client.GetConfig(context.Background(), "token"); err == nil || full != nil {
+		t.Fatalf("bounded GetConfig should still reject oversized component response: %#v, %v", full, err)
+	}
+}
+
+func TestGetConfigProfileRejectsOversizedResponse(t *testing.T) {
+	body := `{"state":"RUNNING","version":"2026.11.0","components":["` +
+		strings.Repeat("x", maxConfigProfileResponseBytes) + `"]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	profile, err := NewClient(server.URL).GetConfigProfile(context.Background(), "token")
+	if err == nil || profile != nil {
+		t.Fatalf("oversized profile response must be rejected, got %#v, %v", profile, err)
+	}
+	var haErr *Error
+	if !errors.As(err, &haErr) || haErr.Type != ErrorTypeInvalidResponse ||
+		!strings.Contains(haErr.Message, "exceeds") {
+		t.Fatalf("unexpected error: %#v", err)
+	}
+}

@@ -186,6 +186,33 @@ groups:
               10 minutes. This is a projection of the Ready condition, not a live probe.
               Check the HomeAssistant status.conditions and pod state.
 
+        - alert: HomeAssistantOperatorDeclaredIntegrationNotRunning
+          expr: |
+            min by (namespace, name, integration) (
+              homeassistant_operator_ha_integration_loaded
+            ) == 0
+          for: 10m
+          labels:
+            severity: warning
+            category: declared-integration-not-running
+          annotations:
+            summary: "HomeAssistant {{ $labels.namespace }}/{{ $labels.name }} declared integration {{ $labels.integration }} is not running"
+            description: >-
+              A top-level integration declared in configuration.yaml has been
+              absent from Home Assistant's GET /api/config components for
+              10 minutes after a successful read while Home Assistant was
+              running. This is a desired-versus-running difference, not proof
+              that setup was attempted or failed: the configuration may still
+              be pending a reload or restart (for example when autoReload is
+              disabled or a rollout is in progress), or integration setup may
+              have failed. Check HomeAssistantConfiguration status, rollout
+              progress and Home Assistant logs before restarting. The series is
+              withheld while the observation is unavailable or stale; inspect
+              IntegrationsReady=Unknown for observation failures. A not-ready
+              instance is covered by homeassistant_ready, but that metric
+              alone does not cover config API observation failures while the
+              pod remains ready.
+
         - alert: HomeAssistantOperatorReloadFailing
           expr: |
             sum by (component) (

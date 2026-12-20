@@ -52,11 +52,11 @@ func ReadWorkerRequest(ctx context.Context, reader client.Reader, namespace, nam
 type BackupWorkerSource interface {
 	BackupDispatcher
 	ReadMigrationVerification(context.Context, string, string, string) ([]byte, error)
-	GetConfig(context.Context, string) (*haclient.ConfigResponse, error)
+	GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error)
 }
 
 type backupProfileReader interface {
-	GetConfig(context.Context, string) (*haclient.ConfigResponse, error)
+	GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error)
 }
 
 func RunBackupWorker(ctx context.Context, kube client.Client, scheme *runtime.Scheme, namespace, name, requestID string, source BackupWorkerSource) error {
@@ -110,7 +110,7 @@ func observeWorkerProfile(ctx context.Context, source backupProfileReader, token
 	defer cancel()
 	var last error
 	for {
-		config, err := source.GetConfig(ctx, token)
+		config, err := source.GetConfigProfile(ctx, token)
 		if err == nil {
 			if config == nil || config.Version != "2026.11.0" {
 				return fmt.Errorf("UnsupportedArchiveProfile")
