@@ -37,6 +37,15 @@ jobs:
       - name: Generate manifests
         run: make manifests generate
 
+      # Release gate: install.yaml is generated from config/ at this tag while the
+      # Helm chart packages the committed charts/** — fail the release unless both
+      # match the API types (first check) and each other (second check).
+      - name: Verify release artifact parity (config CRDs vs Helm chart)
+        run: |
+          git diff --exit-code -- config/ charts/
+          make yq
+          make helm-verify-sync
+
   build-and-push:
     needs: validate
     runs-on: ubuntu-latest
