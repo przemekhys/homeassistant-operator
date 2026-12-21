@@ -194,3 +194,29 @@ tests:
       - equal:
           path: spec.template.spec.topologySpreadConstraints[0].maxSkew
           value: 1
+
+  - it: allows matching affinity with an unknown namespace selector label
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              namespaceSelector:
+                matchLabels:
+                  environment: dependencies
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: homeassistant-operator
+    asserts:
+      - contains:
+          path: spec.template.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          content:
+            topologyKey: kubernetes.io/hostname
+            namespaceSelector:
+              matchLabels:
+                environment: dependencies
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: homeassistant-operator

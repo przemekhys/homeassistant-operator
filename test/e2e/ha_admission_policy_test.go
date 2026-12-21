@@ -104,8 +104,8 @@ func TestHAAdmissionPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var lastErr error
-	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(context.Context) (bool, error) {
-		lastErr = expectInvalidRejected(ctx, t, dyn, target.namespace)
+	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(pollCtx context.Context) (bool, error) {
+		lastErr = expectInvalidRejected(pollCtx, t, dyn, target.namespace)
 		return isWebhookCallFailure(lastErr, "vhomeassistant-v1.kb.io"), nil
 	})
 	if err != nil {
@@ -127,8 +127,8 @@ func TestHAAdmissionPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	lastErr = nil
-	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(context.Context) (bool, error) {
-		lastErr = expectInvalidRejected(ctx, t, dyn, target.namespace)
+	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(pollCtx context.Context) (bool, error) {
+		lastErr = expectInvalidRejected(pollCtx, t, dyn, target.namespace)
 		return lastErr == nil, nil
 	})
 	if err != nil {
@@ -153,8 +153,8 @@ func TestHAAdmissionPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	lastErr = nil
-	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(context.Context) (bool, error) {
-		lastErr = expectMigrationRejected(ctx, client, target.namespace)
+	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(pollCtx context.Context) (bool, error) {
+		lastErr = expectMigrationRejected(pollCtx, client, target.namespace)
 		return isWebhookCallFailure(lastErr, "vmigrationexecution.ha.homeassistant.io"), nil
 	})
 	if err != nil {

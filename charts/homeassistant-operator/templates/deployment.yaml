@@ -1,4 +1,17 @@
-{{- if .Values.highAvailability.enabled }}
+{{- $ha := .Values.highAvailability | default dict }}
+{{- if .Values.webhook.enabled }}
+{{- $webhookPort := int .Values.webhook.port }}
+{{- if eq $webhookPort 8081 }}
+{{- fail "webhook.port conflicts with the fixed health probe port 8081" }}
+{{- end }}
+{{- $metrics := .Values.metrics | default dict }}
+{{- if $metrics.enabled }}
+{{- if eq $webhookPort (int $metrics.port) }}
+{{- fail "webhook.port conflicts with metrics.port" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $ha.enabled }}
 {{- if ne (int .Values.replicaCount) 3 }}
 {{- fail (printf "highAvailability.enabled requires replicaCount=3, got %v" .Values.replicaCount) }}
 {{- end }}
@@ -61,11 +74,14 @@
 {{- $nsLabels := index $nsSelector "matchLabels" | default dict }}
 {{- $nsExpressions := index $nsSelector "matchExpressions" | default list }}
 {{- $nsCandidate := true }}
+{{- $nsDefinite := true }}
 {{- range $key, $value := $nsLabels }}
 {{- if eq $key "kubernetes.io/metadata.name" }}
 {{- if ne $value $releaseNamespace }}
 {{- $nsCandidate = false }}
 {{- end }}
+{{- else }}
+{{- $nsDefinite = false }}
 {{- end }}
 {{- end }}
 {{- range $expr := $nsExpressions }}
@@ -85,9 +101,11 @@
 {{- else if ne $op "Exists" }}
 {{- $nsCandidate = false }}
 {{- end }}
+{{- else }}
+{{- $nsDefinite = false }}
 {{- end }}
 {{- end }}
-{{- if $nsCandidate }}
+{{- if and $nsCandidate $nsDefinite }}
 {{- $scopeIncludesRelease = true }}
 {{- end }}
 {{- end }}
@@ -106,7 +124,7 @@ metadata:
     control-plane: controller-manager
 spec:
   replicas: {{ .Values.replicaCount }}
-  {{- if .Values.highAvailability.enabled }}
+  {{- if $ha.enabled }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -285,7 +303,7 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if .Values.highAvailability.enabled }}
+      {{- if $ha.enabled }}
       {{- $affinity := deepCopy (.Values.affinity | default dict) }}
       {{- $podAnti := index $affinity "podAntiAffinity" | default dict }}
       {{- $required := index $podAnti "requiredDuringSchedulingIgnoredDuringExecution" | default list }}

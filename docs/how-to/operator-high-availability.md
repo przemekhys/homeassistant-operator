@@ -44,6 +44,9 @@ image:
   repository: ghcr.io/przemekhys/homeassistant-operator
   tag: "1.1.0"
 replicaCount: 3
+# Copy your existing watchNamespaces list here; never leave it empty on an upgrade.
+watchNamespaces:
+  - homeassistant
 highAvailability:
   enabled: true
 webhook:
@@ -65,8 +68,26 @@ helm upgrade --install homeassistant-operator \
   --values ha-values.yaml --wait --timeout 5m
 ```
 
-If you are working from a local source checkout, replace the OCI reference with
-the checkout's `charts/homeassistant-operator` directory.
+Carry the existing `watchNamespaces` list into `ha-values.yaml` before running
+this command. Omitting it or passing an empty list selects the deprecated
+cluster-wide `ClusterRoleBinding`, expanding a namespace-scoped operator into a
+cluster-wide Secret reader and writer during the rollout without failing
+readiness. Before applying, render the release and confirm namespace-scoped
+bindings:
+
+```sh
+helm template homeassistant-operator \
+  oci://ghcr.io/przemekhys/charts/homeassistant-operator \
+  --version "$VERSION" \
+  --namespace homeassistant-operator-system \
+  --values ha-values.yaml > /tmp/ha-rendered.yaml
+grep -E '^kind: (RoleBinding|ClusterRoleBinding)' /tmp/ha-rendered.yaml
+```
+
+Expect one `RoleBinding` per watched namespace and no
+`homeassistant-operator-manager-rolebinding` `ClusterRoleBinding`. If you are
+working from a local source checkout, replace the OCI reference in both
+commands with the checkout's `charts/homeassistant-operator` directory.
 
 If you use `webhook.failurePolicy: Ignore`, a successful write does not prove
 that admission validated it: while no webhook replica is reachable Kubernetes

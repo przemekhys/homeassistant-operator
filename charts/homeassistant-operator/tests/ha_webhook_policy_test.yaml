@@ -61,3 +61,21 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].ports[0].containerPort
           value: 9444
+
+  - it: rejects a webhook port colliding with the health probe port
+    template: templates/deployment.yaml
+    set:
+      webhook.port: 8081
+    asserts:
+      - failedTemplate:
+          errorMessage: "webhook.port conflicts with the fixed health probe port 8081"
+
+  - it: rejects a webhook port colliding with the enabled metrics port
+    template: templates/deployment.yaml
+    set:
+      metrics.enabled: true
+      metrics.port: 8443
+      webhook.port: 8443
+    asserts:
+      - failedTemplate:
+          errorMessage: "webhook.port conflicts with metrics.port"

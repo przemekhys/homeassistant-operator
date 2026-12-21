@@ -47,3 +47,11 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "highAvailability.enabled requires replicaCount=3, got 4"
+
+  - it: treats an absent highAvailability map as disabled
+    set:
+      highAvailability: null
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 1
