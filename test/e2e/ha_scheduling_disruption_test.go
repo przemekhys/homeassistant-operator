@@ -22,6 +22,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -52,8 +53,11 @@ func TestHASchedulingDisruption(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
 	defer cancel()
-	if _, err := client.CoreV1().Namespaces().Get(ctx, target.namespace, metav1.GetOptions{}); err == nil {
-		t.Fatal("disruption-test namespace must not already exist")
+	if _, err := client.CoreV1().Namespaces().Get(ctx, target.namespace, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		if err == nil {
+			t.Fatal("disruption-test namespace must not already exist")
+		}
+		t.Fatalf("check disruption-test namespace absence: %v", err)
 	}
 	values := fmt.Sprintf(`image:
   repository: %s
@@ -76,6 +80,22 @@ affinity:
 	if err := os.WriteFile(valuesFile, []byte(values), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		uninstallCtx, uninstallCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer uninstallCancel()
+		uninstall := exec.CommandContext(uninstallCtx, "helm", "uninstall", release,
+			"--namespace", target.namespace, "--kubeconfig", target.kubeconfig, "--kube-context", target.context, "--wait")
+		if out, err := uninstall.CombinedOutput(); err != nil && !strings.Contains(string(out), "not found") {
+			t.Errorf("cleanup helm uninstall: %v: %s", err, out)
+		}
+		deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer deleteCancel()
+		deleteNS := exec.CommandContext(deleteCtx, "kubectl", "--kubeconfig", target.kubeconfig,
+			"--context", target.context, "delete", "namespace", target.namespace, "--ignore-not-found", "--wait=false")
+		if out, err := deleteNS.CombinedOutput(); err != nil {
+			t.Errorf("cleanup namespace: %v: %s", err, out)
+		}
+	}()
 	install := exec.CommandContext(ctx, "helm", "install", release, os.Getenv("HA_CHART_DIR"),
 		"--namespace", target.namespace, "--create-namespace", "--skip-crds",
 		"--kubeconfig", target.kubeconfig, "--kube-context", target.context,
@@ -83,32 +103,21 @@ affinity:
 	if out, err := install.CombinedOutput(); err != nil {
 		t.Fatalf("HA helm install failed: %v: %s", err, out)
 	}
-	defer func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cleanupCancel()
-		uninstall := exec.CommandContext(cleanupCtx, "helm", "uninstall", release,
-			"--namespace", target.namespace, "--kubeconfig", target.kubeconfig, "--kube-context", target.context, "--wait")
-		if out, err := uninstall.CombinedOutput(); err != nil {
-			t.Errorf("cleanup helm uninstall: %v: %s", err, out)
-		}
-		deleteNS := exec.CommandContext(cleanupCtx, "kubectl", "--kubeconfig", target.kubeconfig,
-			"--context", target.context, "delete", "namespace", target.namespace, "--ignore-not-found", "--wait=false")
-		if out, err := deleteNS.CombinedOutput(); err != nil {
-			t.Errorf("cleanup namespace: %v: %s", err, out)
-		}
-	}()
 
 	selector := "app.kubernetes.io/instance=" + release + ",control-plane=controller-manager"
 	readyPods := func(want int) ([]corev1.Pod, error) {
 		var ready []corev1.Pod
-		err := wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(context.Context) (bool, error) {
-			pods, err := haPods(ctx, client, target.namespace, selector)
+		err := wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(pollCtx context.Context) (bool, error) {
+			pods, err := haPods(pollCtx, client, target.namespace, selector)
 			if err != nil {
 				return false, nil
 			}
 			ready = ready[:0]
 			nodes := map[string]bool{}
 			for _, pod := range pods.Items {
+				if pod.DeletionTimestamp != nil {
+					continue
+				}
 				isReady := false
 				for _, condition := range pod.Status.Conditions {
 					if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
@@ -151,10 +160,13 @@ affinity:
 	if !strings.HasPrefix(node, "k3d-"+cluster+"-agent-") {
 		t.Fatal("expected operator pods on k3d agent nodes")
 	}
-	uncordon := func() {
+	uncordonNode := func(nodeName string) {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
 		patch := []byte(`{"spec":{"unschedulable":false}}`)
-		_, _ = client.CoreV1().Nodes().Patch(context.Background(), node, types.MergePatchType, patch, metav1.PatchOptions{})
+		_, _ = client.CoreV1().Nodes().Patch(cleanupCtx, nodeName, types.MergePatchType, patch, metav1.PatchOptions{})
 	}
+	uncordon := func() { uncordonNode(node) }
 	defer uncordon()
 	if _, err := client.CoreV1().Nodes().Patch(ctx, node, types.MergePatchType, []byte(`{"spec":{"unschedulable":true}}`), metav1.PatchOptions{}); err != nil {
 		t.Fatalf("cordon test node: %v", err)
@@ -162,8 +174,8 @@ affinity:
 	if err := client.CoreV1().Pods(target.namespace).Delete(ctx, initial[0].Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("delete pod on cordoned node: %v", err)
 	}
-	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 2*time.Minute, true, func(context.Context) (bool, error) {
-		pods, err := haPods(ctx, client, target.namespace, selector)
+	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 2*time.Minute, true, func(pollCtx context.Context) (bool, error) {
+		pods, err := haPods(pollCtx, client, target.namespace, selector)
 		if err != nil {
 			return false, nil
 		}
@@ -191,10 +203,20 @@ affinity:
 	}
 	t.Log("third replica Pending on cordoned node and recovered after uncordon")
 
-	// Eviction is subject to PDB; direct pod deletion is not used here.
+	// Eviction is subject to PDB; keep the replacement Pending by cordoning
+	// the evicted pod's node so a second eviction must be rejected by the PDB.
 	ready, err := readyPods(3)
 	if err != nil {
 		t.Fatal(err)
+	}
+	evictPod := ready[0]
+	evictNode := evictPod.Spec.NodeName
+	if !strings.HasPrefix(evictNode, "k3d-"+cluster+"-agent-") {
+		t.Fatal("expected eviction target on a k3d agent node")
+	}
+	defer uncordonNode(evictNode)
+	if _, err := client.CoreV1().Nodes().Patch(ctx, evictNode, types.MergePatchType, []byte(`{"spec":{"unschedulable":true}}`), metav1.PatchOptions{}); err != nil {
+		t.Fatalf("cordon eviction node: %v", err)
 	}
 	grace := int64(30)
 	evict := func(podName string) error {
@@ -203,11 +225,11 @@ affinity:
 			DeleteOptions: &metav1.DeleteOptions{GracePeriodSeconds: &grace},
 		})
 	}
-	if err := evict(ready[0].Name); err != nil {
+	if err := evict(evictPod.Name); err != nil {
 		t.Fatalf("first eviction should be allowed with three ready replicas: %v", err)
 	}
-	err = wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(context.Context) (bool, error) {
-		current, err := client.PolicyV1().PodDisruptionBudgets(target.namespace).Get(ctx, release+"-homeassistant-operator", metav1.GetOptions{})
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(pollCtx context.Context) (bool, error) {
+		current, err := client.PolicyV1().PodDisruptionBudgets(target.namespace).Get(pollCtx, release+"-homeassistant-operator", metav1.GetOptions{})
 		if err != nil {
 			return false, nil
 		}
@@ -216,16 +238,35 @@ affinity:
 	if err != nil {
 		t.Fatalf("PDB did not record the allowed disruption: %v", err)
 	}
+	pendingReplacement := false
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(pollCtx context.Context) (bool, error) {
+		pods, err := haPods(pollCtx, client, target.namespace, selector)
+		if err != nil {
+			return false, nil
+		}
+		for _, pod := range pods.Items {
+			if pod.UID != evictPod.UID && pod.Status.Phase == corev1.PodPending {
+				pendingReplacement = true
+			}
+		}
+		return pendingReplacement, nil
+	})
+	if err != nil {
+		t.Fatalf("replacement did not remain Pending on the cordoned node: %v", err)
+	}
 	remaining := ready[1:]
 	if err := evict(remaining[0].Name); err == nil {
 		t.Fatal("second eviction was allowed despite PDB minAvailable=2")
+	} else if !apierrors.IsTooManyRequests(err) || !strings.Contains(err.Error(), "disruption budget") {
+		t.Fatalf("expected PDB TooManyRequests rejection, got: %v", err)
 	}
-	t.Log("second eviction rejected while PDB had zero disruptions allowed")
+	t.Log("second eviction rejected with PDB TooManyRequests while replacement stayed Pending")
+	uncordonNode(evictNode)
 	if _, err := readyPods(3); err != nil {
-		t.Fatalf("three replicas did not recover after eviction: %v", err)
+		t.Fatalf("three replicas did not recover after uncordon following eviction: %v", err)
 	}
-	err = wait.PollUntilContextTimeout(ctx, time.Second, 3*time.Minute, true, func(context.Context) (bool, error) {
-		current, err := client.PolicyV1().PodDisruptionBudgets(target.namespace).Get(ctx, release+"-homeassistant-operator", metav1.GetOptions{})
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 3*time.Minute, true, func(pollCtx context.Context) (bool, error) {
+		current, err := client.PolicyV1().PodDisruptionBudgets(target.namespace).Get(pollCtx, release+"-homeassistant-operator", metav1.GetOptions{})
 		if err != nil {
 			return false, nil
 		}

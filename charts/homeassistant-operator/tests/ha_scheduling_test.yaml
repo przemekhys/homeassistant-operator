@@ -81,6 +81,84 @@ tests:
           path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
           count: 1
 
+  - it: rejects an explicit empty selector because it matches every pod
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector: {}
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability.enabled conflicts with a required podAffinity term on kubernetes.io/hostname; each replica must run on a different node"
+
+  - it: rejects NotIn expression that matches operator pods by missing key
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - key: maintenance
+                    operator: NotIn
+                    values: [disabled]
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability.enabled conflicts with a required podAffinity term on kubernetes.io/hostname; each replica must run on a different node"
+
+  - it: allows matching affinity scoped by namespaceSelector to another namespace
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: dependencies
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: homeassistant-operator
+    asserts:
+      - contains:
+          path: spec.template.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          content:
+            topologyKey: kubernetes.io/hostname
+            namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: dependencies
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: homeassistant-operator
+
+  - it: allows matching affinity scoped explicitly to another namespace
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              namespaces: [dependencies]
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: homeassistant-operator
+    asserts:
+      - contains:
+          path: spec.template.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          content:
+            topologyKey: kubernetes.io/hostname
+            namespaces: [dependencies]
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: homeassistant-operator
+
   - it: rejects conflicting required pod affinity on the hostname
     set:
       highAvailability.enabled: true

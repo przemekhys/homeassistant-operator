@@ -30,6 +30,7 @@ import (
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -94,8 +95,11 @@ func TestHAWebhookCertificateColdStart(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if _, err := client.CoreV1().Namespaces().Get(ctx, target.namespace, metav1.GetOptions{}); err == nil {
-		t.Fatal("cold-start namespace must not already exist")
+	if _, err := client.CoreV1().Namespaces().Get(ctx, target.namespace, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		if err == nil {
+			t.Fatal("cold-start namespace must not already exist")
+		}
+		t.Fatalf("check cold-start namespace absence: %v", err)
 	}
 	values := fmt.Sprintf(`image:
   repository: %s
@@ -127,6 +131,22 @@ affinity:
 	if err := os.WriteFile(valuesFile, []byte(values), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		uninstallCtx, uninstallCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer uninstallCancel()
+		uninstall := exec.CommandContext(uninstallCtx, "helm", "uninstall", os.Getenv("HA_RELEASE_A"),
+			"--namespace", target.namespace, "--kubeconfig", target.kubeconfig, "--kube-context", target.context, "--wait")
+		if out, err := uninstall.CombinedOutput(); err != nil && !strings.Contains(string(out), "not found") {
+			t.Errorf("cleanup helm uninstall: %v: %s", err, out)
+		}
+		deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer deleteCancel()
+		deleteNS := exec.CommandContext(deleteCtx, "kubectl", "--kubeconfig", target.kubeconfig,
+			"--context", target.context, "delete", "namespace", target.namespace, "--ignore-not-found", "--wait=false")
+		if out, err := deleteNS.CombinedOutput(); err != nil {
+			t.Errorf("cleanup namespace: %v: %s", err, out)
+		}
+	}()
 	install := exec.CommandContext(ctx, "helm", "install", os.Getenv("HA_RELEASE_A"), os.Getenv("HA_CHART_DIR"),
 		"--namespace", target.namespace, "--create-namespace", "--skip-crds",
 		"--kubeconfig", target.kubeconfig, "--kube-context", target.context,
@@ -134,20 +154,6 @@ affinity:
 	if out, err := install.CombinedOutput(); err != nil {
 		t.Fatalf("fresh helm install failed: %v: %s", err, out)
 	}
-	defer func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cleanupCancel()
-		uninstall := exec.CommandContext(cleanupCtx, "helm", "uninstall", os.Getenv("HA_RELEASE_A"),
-			"--namespace", target.namespace, "--kubeconfig", target.kubeconfig, "--kube-context", target.context, "--wait")
-		if out, err := uninstall.CombinedOutput(); err != nil {
-			t.Errorf("cleanup helm uninstall: %v: %s", err, out)
-		}
-		deleteNS := exec.CommandContext(cleanupCtx, "kubectl", "--kubeconfig", target.kubeconfig,
-			"--context", target.context, "delete", "namespace", target.namespace, "--ignore-not-found", "--wait=false")
-		if out, err := deleteNS.CombinedOutput(); err != nil {
-			t.Errorf("cleanup namespace: %v: %s", err, out)
-		}
-	}()
 	runHACertificateScenario(t, target, os.Getenv("HA_RELEASE_A"), provider)
 }
 
@@ -175,6 +181,9 @@ func runHACertificateScenario(t *testing.T, target haTestTarget, release, provid
 			nodes := map[string]bool{}
 			ready = ready[:0]
 			for _, pod := range pods.Items {
+				if pod.DeletionTimestamp != nil {
+					continue
+				}
 				isReady := false
 				for _, condition := range pod.Status.Conditions {
 					if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
@@ -302,11 +311,25 @@ func runHACertificateScenario(t *testing.T, target haTestTarget, release, provid
 	if follower == nil {
 		t.Fatal("no follower pod found for restart scenario")
 	}
+	followerUID := follower.UID
 	if err := client.CoreV1().Pods(target.namespace).Delete(ctx, follower.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("restart follower pod: %v", err)
 	}
-	if _, err := waitReadyPods(); err != nil {
+	readyAfterRestart, err := waitReadyPods()
+	if err != nil {
 		t.Fatalf("three replicas did not recover after follower restart: %v", err)
+	}
+	replaced := false
+	for _, pod := range readyAfterRestart {
+		if pod.UID == followerUID {
+			t.Fatalf("terminating follower pod %s was counted as a ready replacement", follower.Name)
+		}
+		if pod.UID != leader.UID {
+			replaced = true
+		}
+	}
+	if !replaced {
+		t.Fatal("restarted follower replacement was not observed among ready replicas")
 	}
 	if _, _, err := waitProjected(); err != nil {
 		t.Fatalf("certificate projection failed after follower restart: %v", err)

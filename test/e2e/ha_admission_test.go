@@ -124,7 +124,7 @@ func verifyHAAdmission(t *testing.T, target haTestTarget, release string) {
 		for _, condition := range pod.Status.Conditions {
 			ready = ready || (string(condition.Type) == "Ready" && condition.Status == "True")
 		}
-		if !ready {
+		if !ready || pod.DeletionTimestamp != nil {
 			continue
 		}
 		webhookPort, err := haWebhookPort(&pod)

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -57,8 +58,11 @@ func TestHAUpgrade(t *testing.T) {
 	singleNS := target.namespace + "-single"
 	haNS := target.namespace + "-ha"
 	for _, ns := range []string{singleNS, haNS} {
-		if _, err := client.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{}); err == nil {
-			t.Fatalf("upgrade-test namespace %q must not already exist", ns)
+		if _, err := client.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			if err == nil {
+				t.Fatalf("upgrade-test namespace %q must not already exist", ns)
+			}
+			t.Fatalf("check upgrade-test namespace %q absence: %v", ns, err)
 		}
 	}
 	chartDir := os.Getenv("HA_CHART_DIR")
@@ -100,12 +104,16 @@ webhook:
 		}
 	}
 	cleanup := func(ns, release string) {
-		uninstall := exec.CommandContext(context.Background(), "helm", "uninstall", release,
+		uninstallCtx, uninstallCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer uninstallCancel()
+		uninstall := exec.CommandContext(uninstallCtx, "helm", "uninstall", release,
 			"--namespace", ns, "--kubeconfig", target.kubeconfig, "--kube-context", target.context, "--wait")
-		if out, err := uninstall.CombinedOutput(); err != nil {
+		if out, err := uninstall.CombinedOutput(); err != nil && !strings.Contains(string(out), "not found") {
 			t.Errorf("cleanup helm uninstall %s: %v: %s", release, err, out)
 		}
-		del := exec.CommandContext(context.Background(), "kubectl", "--kubeconfig", target.kubeconfig,
+		deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer deleteCancel()
+		del := exec.CommandContext(deleteCtx, "kubectl", "--kubeconfig", target.kubeconfig,
 			"--context", target.context, "delete", "namespace", ns, "--ignore-not-found", "--wait=false")
 		if out, err := del.CombinedOutput(); err != nil {
 			t.Errorf("cleanup namespace %s: %v: %s", ns, err, out)
@@ -128,8 +136,8 @@ webhook:
 			want = 3
 		}
 		values := installValues(ha)
-		runHelm("install", release, chartDir, "--namespace", ns, "--create-namespace", "--skip-crds", "--values", values, "--wait", "--timeout", "4m")
 		defer cleanup(ns, release)
+		runHelm("install", release, chartDir, "--namespace", ns, "--create-namespace", "--skip-crds", "--values", values, "--wait", "--timeout", "4m")
 		probe := &unstructured.Unstructured{Object: map[string]interface{}{
 			"apiVersion": "ha.homeassistant.io/v1", "kind": "HomeAssistantConfiguration",
 			"metadata": map[string]interface{}{"name": "upgrade-probe", "namespace": ns},
@@ -146,14 +154,14 @@ webhook:
 		runHelm("upgrade", release, chartDir, "--namespace", ns, "--skip-crds", "--values", values,
 			"--set-string", fmt.Sprintf("podAnnotations.upgrade-check=%d", time.Now().UnixNano()), "--wait", "--timeout", "5m")
 		selector := "app.kubernetes.io/instance=" + release + ",control-plane=controller-manager"
-		err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 2*time.Minute, true, func(context.Context) (bool, error) {
-			pods, err := haPods(ctx, client, ns, selector)
+		err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 2*time.Minute, true, func(pollCtx context.Context) (bool, error) {
+			pods, err := haPods(pollCtx, client, ns, selector)
 			if err != nil || len(pods.Items) != want {
 				return false, nil
 			}
 			nodes := map[string]bool{}
 			for _, pod := range pods.Items {
-				if pod.Spec.NodeName == "" || nodes[pod.Spec.NodeName] {
+				if pod.DeletionTimestamp != nil || pod.Spec.NodeName == "" || nodes[pod.Spec.NodeName] {
 					return false, nil
 				}
 				nodes[pod.Spec.NodeName] = true

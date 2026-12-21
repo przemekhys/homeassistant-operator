@@ -78,18 +78,18 @@ func TestHALeaderFailover(t *testing.T) {
 		}
 		nodes[pod.Spec.NodeName] = true
 	}
-	holder := func() (*corev1.Pod, error) {
-		lease, err := haLease(ctx, client, target.namespace, lock)
+	holder := func(pollCtx context.Context) (*corev1.Pod, error) {
+		lease, err := haLease(pollCtx, client, target.namespace, lock)
 		if err != nil {
 			return nil, err
 		}
-		observed, err := haPods(ctx, client, target.namespace, selector)
+		observed, err := haPods(pollCtx, client, target.namespace, selector)
 		if err != nil {
 			return nil, err
 		}
 		return haLeaseHolder(lease, observed.Items, target.namespace)
 	}
-	initial, err := holder()
+	initial, err := holder(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,8 +101,8 @@ func TestHALeaderFailover(t *testing.T) {
 		t.Fatal(err)
 	}
 	var next *corev1.Pod
-	err = wait.PollUntilContextTimeout(ctx, time.Second, 2*time.Minute, true, func(context.Context) (bool, error) {
-		pod, err := holder()
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 2*time.Minute, true, func(pollCtx context.Context) (bool, error) {
+		pod, err := holder(pollCtx)
 		if err == nil && pod.UID != initial.UID {
 			next = pod
 			return true, nil
@@ -131,7 +131,11 @@ func TestHALeaderFailover(t *testing.T) {
 	if _, err := configs.Create(ctx, configProbe, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create test configuration: %v", err)
 	}
-	defer func() { _ = configs.Delete(context.Background(), configName, metav1.DeleteOptions{}) }()
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = configs.Delete(cleanupCtx, configName, metav1.DeleteOptions{})
+	}()
 	probe := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "ha.homeassistant.io/v1", "kind": "HomeAssistant",
 		"metadata": map[string]interface{}{"name": name, "namespace": target.namespace},
@@ -140,10 +144,14 @@ func TestHALeaderFailover(t *testing.T) {
 	if _, err := resource.Create(ctx, probe, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create uniquely named test resource: %v", err)
 	}
-	defer func() { _ = resource.Delete(context.Background(), name, metav1.DeleteOptions{}) }()
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = resource.Delete(cleanupCtx, name, metav1.DeleteOptions{})
+	}()
 	checkPort := func(pollCtx context.Context, port int32) error {
-		return wait.PollUntilContextTimeout(pollCtx, 2*time.Second, 5*time.Minute, true, func(context.Context) (bool, error) {
-			svc, err := client.CoreV1().Services(target.namespace).Get(ctx, name, metav1.GetOptions{})
+		return wait.PollUntilContextTimeout(pollCtx, 2*time.Second, 5*time.Minute, true, func(innerCtx context.Context) (bool, error) {
+			svc, err := client.CoreV1().Services(target.namespace).Get(innerCtx, name, metav1.GetOptions{})
 			if err != nil {
 				return false, nil
 			}
@@ -162,21 +170,23 @@ func TestHALeaderFailover(t *testing.T) {
 	if !strings.HasPrefix(node, "k3d-"+cluster+"-agent-") {
 		t.Fatal("refusing to stop a non-agent node")
 	}
-	if out, err := exec.CommandContext(ctx, "docker", "stop", node).CombinedOutput(); err != nil {
-		t.Fatalf("stop test agent: %v: %s", err, out)
-	}
 	stopped := true
 	defer func() {
 		if stopped {
-			out, err := exec.Command("docker", "start", node).CombinedOutput()
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			out, err := exec.CommandContext(cleanupCtx, "docker", "start", node).CombinedOutput()
 			if err != nil {
 				t.Errorf("restore test agent: %v: %s", err, out)
 			}
 		}
 	}()
+	if out, err := exec.CommandContext(ctx, "docker", "stop", node).CombinedOutput(); err != nil {
+		t.Fatalf("stop test agent: %v: %s", err, out)
+	}
 	start := time.Time{}
-	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(context.Context) (bool, error) {
-		current, err := haNode(ctx, client, node)
+	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(pollCtx context.Context) (bool, error) {
+		current, err := haNode(pollCtx, client, node)
 		if err != nil {
 			return false, nil
 		}
@@ -190,8 +200,8 @@ func TestHALeaderFailover(t *testing.T) {
 		t.Fatalf("node loss was not detected: %v", err)
 	}
 	var recovered *corev1.Pod
-	err = wait.PollUntilContextTimeout(ctx, time.Second, 2*time.Minute, true, func(context.Context) (bool, error) {
-		pod, err := holder()
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 2*time.Minute, true, func(pollCtx context.Context) (bool, error) {
+		pod, err := holder(pollCtx)
 		if err == nil && pod.Spec.NodeName != node {
 			recovered = pod
 			return true, nil
@@ -205,8 +215,8 @@ func TestHALeaderFailover(t *testing.T) {
 	reconciledBy := time.Now().Add(5 * time.Minute)
 	if os.Getenv("HA_ADMISSION_TEST") == "true" {
 		service := release + "-homeassistant-operator-webhook-service"
-		err = wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(context.Context) (bool, error) {
-			slices, err := haEndpoints(ctx, client, target.namespace, "kubernetes.io/service-name="+service)
+		err = wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(pollCtx context.Context) (bool, error) {
+			slices, err := haEndpoints(pollCtx, client, target.namespace, "kubernetes.io/service-name="+service)
 			if err != nil {
 				return false, nil
 			}
@@ -244,12 +254,15 @@ func TestHALeaderFailover(t *testing.T) {
 		t.Fatalf("new leader did not reconcile Service port: %v", err)
 	}
 	t.Logf("Service port reconciled %.1fs after leader observation", time.Since(reconciledBy.Add(-5*time.Minute)).Seconds())
-	if out, err := exec.CommandContext(ctx, "docker", "start", node).CombinedOutput(); err != nil {
+	restoreCtx, restoreCancel := context.WithTimeout(context.Background(), time.Minute)
+	if out, err := exec.CommandContext(restoreCtx, "docker", "start", node).CombinedOutput(); err != nil {
+		restoreCancel()
 		t.Fatalf("restore agent: %v: %s", err, out)
 	}
+	restoreCancel()
 	stopped = false
-	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(context.Context) (bool, error) {
-		n, err := haNode(ctx, client, node)
+	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(pollCtx context.Context) (bool, error) {
+		n, err := haNode(pollCtx, client, node)
 		if err != nil {
 			return false, nil
 		}
@@ -263,8 +276,8 @@ func TestHALeaderFailover(t *testing.T) {
 	if err != nil {
 		t.Fatal(fmt.Errorf("agent did not recover: %w", err))
 	}
-	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(context.Context) (bool, error) {
-		current, err := haPods(ctx, client, target.namespace, selector)
+	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(pollCtx context.Context) (bool, error) {
+		current, err := haPods(pollCtx, client, target.namespace, selector)
 		if err != nil || len(current.Items) != 3 {
 			return false, nil
 		}
@@ -282,7 +295,7 @@ func TestHALeaderFailover(t *testing.T) {
 				return false, nil
 			}
 		}
-		_, err = holder()
+		_, err = holder(pollCtx)
 		return err == nil, nil
 	})
 	if err != nil {
