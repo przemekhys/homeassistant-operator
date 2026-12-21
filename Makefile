@@ -121,9 +121,9 @@ test: manifests generate fmt vet setup-envtest ## Run unit tests.
 K3D_CLUSTER_E2E ?= homeassistant-operator-test-e2e
 K3D_MEMORY_E2E ?= 12g
 # renovate: datasource=docker depName=rancher/k3s
-K3S_VERSION ?= v1.37.3-k3s1
+K3S_VERSION ?= v1.37.4-k3s1
 # renovate: datasource=docker depName=ghcr.io/home-assistant/home-assistant
-HA_VERSION ?= 2026.12.2
+HA_VERSION ?= 2026.12.3
 
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a k3d cluster for e2e tests (always creates fresh cluster)
@@ -446,11 +446,11 @@ HELM_DOCS ?= $(LOCALBIN)/helm-docs
 KUBECONFORM ?= $(LOCALBIN)/kubeconform
 YQ ?= $(LOCALBIN)/yq
 # renovate: datasource=github-releases depName=norwoodj/helm-docs
-HELM_DOCS_VERSION ?= v1.15.1
+HELM_DOCS_VERSION ?= v1.16.1
 # renovate: datasource=github-releases depName=yannh/kubeconform
 KUBECONFORM_VERSION ?= v0.8.0
 # renovate: datasource=github-releases depName=mikefarah/yq
-YQ_VERSION ?= v4.54.3
+YQ_VERSION ?= v4.55.1
 # renovate: datasource=github-releases depName=helm-unittest/helm-unittest
 HELM_UNITTEST_VERSION ?= v1.3.0
 
