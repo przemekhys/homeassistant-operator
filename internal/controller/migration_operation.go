@@ -126,11 +126,18 @@ func publishMigrationPreflight(
 		reason == "OnboardingIsolationPreparationUnavailable" || reason == "ExecutionObserverUnavailable" {
 		result, ready = "Unknown", false
 	}
+	check := hav1alpha1.MigrationPreflightCheck{ID: "execution-readiness", Stage: "all", Result: result, Reason: reason}
+	if result != "Pass" {
+		if check.Reason == "" {
+			check.Reason = "ExecutionEvidenceUnavailable"
+		}
+		check.Remediation = "inspect the migration status and restore the required execution evidence"
+	} else if check.Reason == "" {
+		check.Reason = "ExecutionReady"
+	}
 	current := &hav1alpha1.MigrationPreflightStatus{
-		Ready: ready,
-		Checks: []hav1alpha1.MigrationPreflightCheck{{
-			ID: "execution-readiness", Result: result, Reason: reason,
-		}},
+		Ready:  ready,
+		Checks: []hav1alpha1.MigrationPreflightCheck{check},
 	}
 	if migration.Status.Execution == nil {
 		migration.Status.Execution = &hav1alpha1.MigrationExecutionStatus{}
@@ -146,10 +153,10 @@ func publishMigrationReadOnlyPreflight(ctx context.Context, migration *hav1alpha
 	if migration == nil || reader == nil {
 		return false
 	}
-	checks := migrationpkg.ObservePreflight(ctx, reader, migration)
+	checks := migrationpkg.ExplainPreflightChecks(migrationpkg.ObservePreflight(ctx, reader, migration))
 	ready := len(checks) > 0
 	for _, check := range checks {
-		if check.Result != "Pass" {
+		if check.Result != "Pass" && migrationpkg.PreflightCheckRequired(migration, "backup", check) {
 			ready = false
 			break
 		}
@@ -187,6 +194,7 @@ func publishMigrationIsolationPreflight(
 			Remediation: "run a current isolation probe bound to this migration",
 		}
 	}
+	check.Stage = "all"
 	if migration.Status.Execution == nil {
 		migration.Status.Execution = &hav1alpha1.MigrationExecutionStatus{}
 	}
@@ -230,7 +238,7 @@ func publishMigrationSafetyPreflight(ctx context.Context, migration *hav1alpha1.
 	if err == nil && (migration.UID == "" || evidence.Isolation.ProbeBoundUID != string(migration.UID)) {
 		code, err = "IsolationEvidenceUnavailable", fmt.Errorf("isolation proof is bound to another migration")
 	}
-	check := hav1alpha1.MigrationPreflightCheck{ID: "execution-safety", Result: "Pass"}
+	check := hav1alpha1.MigrationPreflightCheck{ID: "execution-safety", Stage: "all", Result: "Pass", Reason: "ExecutionSafetyVerified"}
 	if err != nil {
 		check.Result, check.Reason = "Unknown", code
 		check.Remediation = "restore direct-read migration execution safety evidence"
@@ -269,7 +277,91 @@ func (r *HomeAssistantMigrationReconciler) publishCompleteExecutionPreflight(ctx
 	publishMigrationPreflight(migration, phase, reason)
 	publishMigrationIsolationPreflight(ctx, migration, r.isolationReadinessObserver)
 	publishMigrationSafetyPreflight(ctx, migration, r.executionSafetyObserver)
+	if reason == "ExecutionAttemptNotStarted" {
+		var backup *hav1alpha1.MigrationExecutionRequest
+		for i := range migration.Spec.ExecutionRequests {
+			request := &migration.Spec.ExecutionRequests[i]
+			if request.Stage == "backup" && request.BackupCommandAcknowledged {
+				backup = request
+				break
+			}
+		}
+		for _, request := range migration.Spec.ExecutionRequests {
+			if request.Stage != "backup" || !request.BackupCommandAcknowledged {
+				continue
+			}
+			attempted := false
+			for _, attempt := range migration.Spec.ExecutionAttempts {
+				if attempt.Stage == "backup" {
+					attempted = true
+				}
+			}
+			if attempted {
+				continue
+			}
+			preflight := migration.Status.Execution.Preflight
+			preflight.Checks = append(preflight.Checks, hav1alpha1.MigrationPreflightCheck{
+				ID: "backup-command", Stage: "backup", Result: "Unknown", Reason: "CommandAvailabilityUnconfirmed",
+				Remediation: "acknowledge that command availability cannot be confirmed before a single dispatch",
+			})
+			if !backupCommandAcknowledged(migration) {
+				preflight.Ready = false
+			}
+			if migration.Spec.Archive == nil {
+				preflight.Checks = append(preflight.Checks, hav1alpha1.MigrationPreflightCheck{
+					ID: "archive-profile", Stage: "restore", Result: "Unknown", Reason: "ArchivePending",
+					Remediation: "complete backup and validate its archive before restore",
+				})
+			}
+		}
+		if backup != nil {
+			for _, request := range migration.Spec.ExecutionRequests {
+				if request.Stage != "upload" && request.Stage != "restore" {
+					continue
+				}
+				attempted := false
+				for _, attempt := range migration.Spec.ExecutionAttempts {
+					if attempt.Stage == request.Stage {
+						attempted = true
+					}
+				}
+				if attempted {
+					continue
+				}
+				check := r.observeExecutionArchive(ctx, migration, *backup, request)
+				preflight := migration.Status.Execution.Preflight
+				preflight.Checks = append(preflight.Checks, check)
+				preflight.Ready = preflight.Ready && check.Result == "Pass"
+				break
+			}
+		}
+	}
 	return !reflect.DeepEqual(previous, migration.Status.Execution.Preflight)
+}
+
+func (r *HomeAssistantMigrationReconciler) observeExecutionArchive(
+	ctx context.Context, op *hav1alpha1.HomeAssistantMigration,
+	backup, next hav1alpha1.MigrationExecutionRequest,
+) hav1alpha1.MigrationPreflightCheck {
+	check := hav1alpha1.MigrationPreflightCheck{
+		ID: "archive-profile", Stage: "restore", Result: "Unknown", Reason: "ArchiveVerificationNotObserved",
+		Remediation: "verify the archive and its bound evidence before continuing",
+	}
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	if reader == nil || next.ArchiveRef == nil {
+		return check
+	}
+	descriptor, evidence, err := migrationpkg.ReadValidatedBackupEvidence(ctx, reader, op, backup)
+	if err != nil || descriptor == nil || evidence == nil ||
+		next.ArchiveRef.Name != evidence.Name || next.ArchiveRef.UID != string(evidence.UID) ||
+		next.ArchiveDigest != descriptor.Digest || next.ArchivePVCUID != descriptor.PVCUID {
+		return check
+	}
+	check.Result, check.Reason, check.Remediation = "Pass", "ArchiveEvidenceVerified", ""
+	return check
 }
 
 // +kubebuilder:rbac:groups=ha.homeassistant.io,resources=homeassistantmigrations,verbs=get;list;watch;update;patch

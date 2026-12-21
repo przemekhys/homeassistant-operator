@@ -234,20 +234,23 @@ func TestHomelabExecutionConstructorRequiresConcreteDependencies(t *testing.T) {
 
 func TestProductionWorkerRechecksSourceStopBeforeStarting(t *testing.T) {
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{hav1alpha1.AddToScheme, corev1.AddToScheme, appsv1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{hav1.AddToScheme, hav1alpha1.AddToScheme, corev1.AddToScheme, appsv1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
 	}
 	op := &hav1alpha1.HomeAssistantMigration{
 		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", UID: "operation"},
+		Spec:       hav1alpha1.HomeAssistantMigrationSpec{Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"}},
 		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
 			Preflight: &hav1alpha1.MigrationPreflightStatus{Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{
 				{ID: "execution-readiness", Result: "Pass"},
 			}},
 		}},
 	}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+	target := &hav1.HomeAssistant{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "home", UID: "target-uid"},
+		Spec: hav1.HomeAssistantSpec{Version: "2026.11.0"}}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op, target).Build()
 	for _, stage := range []string{"upload", "restore"} {
 		err := startProductionMigrationWorker(context.Background(), kube, kube, scheme, op,
 			hav1alpha1.MigrationExecutionRequest{Stage: stage}, "image", "worker", "archive")

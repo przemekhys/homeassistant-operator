@@ -45,7 +45,7 @@ func requestTestObjects(t *testing.T) (client.Client, *hav1alpha1.HomeAssistantM
 		ArchiveStorage:       &hav1alpha1.MigrationArchiveStorage{PVCName: "archive", DescriptorName: "descriptor"},
 		SourceTokenSecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "token"}, Key: "token"},
 		RecoveryKeySecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "key"}, Key: "key"},
-		Approvals:            []hav1alpha1.MigrationApproval{{ID: "backup", Approved: true, Digest: "report", ScopeDigest: "scope", TargetUID: "target-uid"}, {ID: "backup-settings-stable", Approved: true, Digest: "report", ScopeDigest: "scope", TargetUID: "target-uid"}},
+		Approvals:            []hav1alpha1.MigrationApproval{{ID: "backup", Approved: true, Digest: "report", ScopeDigest: "scope", TargetUID: "target-uid", BackupCommandAcknowledged: true}, {ID: "backup-settings-stable", Approved: true, Digest: "report", ScopeDigest: "scope", TargetUID: "target-uid"}},
 	}}
 	op.Spec.ExecutionProtocol = "v1"
 	op.Spec.BackupScopeDigest = "sha256:" + strings.Repeat("a", 64)
@@ -91,6 +91,24 @@ func TestAcceptBackupRequestRequiresSettingsStabilityApproval(t *testing.T) {
 	op.Spec.Approvals[1].Approved = false
 	if _, err := acceptBackupRequest(context.Background(), kube, kube, op); err == nil {
 		t.Fatal("accepted backup without confirmation of stable settings")
+	}
+}
+
+func TestAcceptBackupRequestRequiresAcknowledgement(t *testing.T) {
+	kube, op := requestTestObjects(t)
+	op.Spec.Approvals[0].BackupCommandAcknowledged = false
+	if err := kube.Update(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := acceptBackupRequest(context.Background(), kube, kube, op); err == nil {
+		t.Fatal("accepted backup without acknowledgement")
+	}
+	stored := &hav1alpha1.HomeAssistantMigration{}
+	if err := kube.Get(context.Background(), client.ObjectKeyFromObject(op), stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Spec.ExecutionRequests) != 0 {
+		t.Fatal("request persisted without acknowledgement")
 	}
 }
 

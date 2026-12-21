@@ -75,6 +75,60 @@ func TestGetBackupConfigRejectsMissingStructure(t *testing.T) {
 	}
 }
 
+func TestListBackupAgentsRejectsIncompleteResponse(t *testing.T) {
+	for name, payload := range map[string]any{
+		"null": nil, "missing agents": map[string]any{}, "null agents": map[string]any{"agents": nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := newBackupWebSocketServer(t, func(_ map[string]any, conn *websocket.Conn) {
+				_ = conn.WriteJSON(map[string]any{"id": 1, "type": "result", "success": true, "result": payload})
+			})
+			defer server.Close()
+			if _, err := NewClient(server.URL).ListBackupAgents(context.Background(), "private-token"); err == nil {
+				t.Fatal("incomplete agent response accepted")
+			}
+		})
+	}
+}
+
+func TestListBackupAgentsAcceptsExplicitEmptyList(t *testing.T) {
+	server := newBackupWebSocketServer(t, func(_ map[string]any, conn *websocket.Conn) {
+		_ = conn.WriteJSON(map[string]any{"id": 1, "type": "result", "success": true, "result": map[string]any{"agents": []any{}}})
+	})
+	defer server.Close()
+	agents, err := NewClient(server.URL).ListBackupAgents(context.Background(), "token")
+	if err != nil || agents == nil || len(agents) != 0 {
+		t.Fatalf("explicit empty agent list: %v, %v", agents, err)
+	}
+}
+
+func TestBackupReadOnlyObservationsUseExpectedCommands(t *testing.T) {
+	server := newBackupWebSocketServer(t, func(command map[string]any, conn *websocket.Conn) {
+		var result any
+		switch command["type"] {
+		case "backup/config/info":
+			result = map[string]any{
+				"schedule":      map[string]any{"recurrence": "never"},
+				"create_backup": map[string]any{"include_database": true, "agent_ids": []string{"backup.local"}},
+			}
+		case "backup/agents/info":
+			result = map[string]any{"agents": []any{map[string]any{"agent_id": "backup.local"}}}
+		default:
+			t.Errorf("unexpected or mutating command: %v", command["type"])
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"id": 1, "type": "result", "success": true, "result": result})
+	})
+	defer server.Close()
+	c := NewClient(server.URL)
+	if _, err := c.GetBackupConfig(context.Background(), "private-token"); err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	if _, err := c.ListBackupAgents(context.Background(), "private-token"); err != nil {
+		t.Fatalf("read agents: %v", err)
+	}
+}
+
 func TestDownloadBackupUsesStreamingTimeoutWithoutChangingClient(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("start"))

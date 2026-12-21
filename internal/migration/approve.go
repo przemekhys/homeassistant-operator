@@ -30,7 +30,11 @@ func CreateApprovalPreview(ctx context.Context, reader client.Reader, namespace,
 // It never reuses client-supplied preview data, so a changed operation must be
 // reviewed again. A bounded retry tolerates a concurrent status write, but it
 // re-reads and rejects any change to the approval's bound evidence.
-func ApproveStage(ctx context.Context, kube client.Client, namespace, name, stage string) (migrationprotocol.ApprovalPreview, error) {
+func ApproveStage(ctx context.Context, kube client.Client, namespace, name, stage string, acknowledgement ...bool) (migrationprotocol.ApprovalPreview, error) {
+	ack := len(acknowledgement) == 1 && acknowledgement[0]
+	if stage == "backup" && !ack {
+		return migrationprotocol.ApprovalPreview{}, fmt.Errorf("backup command acknowledgement is required")
+	}
 	var baseline *approvalBinding
 	for attempt := 0; attempt < approvalRetryAttempts; attempt++ {
 		op := &hav1alpha1.HomeAssistantMigration{}
@@ -48,10 +52,12 @@ func ApproveStage(ctx context.Context, kube client.Client, namespace, name, stag
 				"migration evidence changed while recording the approval; review the current state and confirm again",
 			)
 		}
-		if approvalRecorded(op, preview, digest) {
+		if approvalRecorded(op, preview, digest, ack) {
 			return preview, nil
 		}
-		op.Spec.Approvals = append(op.Spec.Approvals, approvalFor(preview, digest))
+		if err := recordApproval(op, preview, digest, ack); err != nil {
+			return migrationprotocol.ApprovalPreview{}, err
+		}
 		if err := kube.Update(ctx, op); err == nil {
 			return preview, nil
 		} else if !apierrors.IsConflict(err) {
@@ -66,7 +72,11 @@ func ApproveStage(ctx context.Context, kube client.Client, namespace, name, stag
 // ApplyApprovalPreview records a saved review. The saved preview must match the
 // authoritative operation at the start. A concurrent status write may change
 // only the resourceVersion; the durable review identity still has to match.
-func ApplyApprovalPreview(ctx context.Context, kube client.Client, namespace, name string, preview migrationprotocol.ApprovalPreview) error {
+func ApplyApprovalPreview(ctx context.Context, kube client.Client, namespace, name string, preview migrationprotocol.ApprovalPreview, acknowledgement ...bool) error {
+	ack := len(acknowledgement) == 1 && acknowledgement[0]
+	if preview.ApprovalID == "backup" && !ack {
+		return fmt.Errorf("backup command acknowledgement is required")
+	}
 	var baseline *approvalBinding
 	for attempt := 0; attempt < approvalRetryAttempts; attempt++ {
 		op := &hav1alpha1.HomeAssistantMigration{}
@@ -74,7 +84,7 @@ func ApplyApprovalPreview(ctx context.Context, kube client.Client, namespace, na
 			return err
 		}
 		digest := approvalDigest(op, preview)
-		if approvalRecorded(op, preview, digest) {
+		if approvalRecorded(op, preview, digest, ack) {
 			return nil
 		}
 		current, digest, err := readApprovalBinding(op, preview.ApprovalID)
@@ -92,7 +102,9 @@ func ApplyApprovalPreview(ctx context.Context, kube client.Client, namespace, na
 		} else if !baseline.matches(current, digest) {
 			return fmt.Errorf("migration evidence changed while recording the approval; review the current state and confirm again")
 		}
-		op.Spec.Approvals = append(op.Spec.Approvals, approvalFor(current, digest))
+		if err := recordApproval(op, current, digest, ack); err != nil {
+			return err
+		}
 		if err := kube.Update(ctx, op); err == nil {
 			return nil
 		} else if !apierrors.IsConflict(err) {
@@ -117,6 +129,7 @@ func (b approvalBinding) matches(preview migrationprotocol.ApprovalPreview, dige
 		b.preview.ScopeDigest == preview.ScopeDigest &&
 		b.preview.VerificationDigest == preview.VerificationDigest &&
 		b.preview.ResultDigest == preview.ResultDigest &&
+		b.preview.BackupCommandNotice == preview.BackupCommandNotice &&
 		b.digest == digest
 }
 
@@ -128,24 +141,46 @@ func readApprovalBinding(op *hav1alpha1.HomeAssistantMigration, stage string) (m
 	return preview, approvalDigest(op, preview), nil
 }
 
-func approvalRecorded(op *hav1alpha1.HomeAssistantMigration, preview migrationprotocol.ApprovalPreview, digest string) bool {
+func approvalRecorded(op *hav1alpha1.HomeAssistantMigration, preview migrationprotocol.ApprovalPreview, digest string, ack bool) bool {
 	for _, approval := range op.Spec.Approvals {
 		if approval.ID == preview.ApprovalID && approval.Approved &&
 			approval.Digest == digest && approval.TargetUID == preview.TargetUID &&
 			approval.SourceUID == preview.SourceUID && approval.ArchiveDigest == preview.ArchiveDigest &&
-			approval.ScopeDigest == preview.ScopeDigest && approval.VerificationDigest == preview.VerificationDigest {
+			approval.ScopeDigest == preview.ScopeDigest && approval.VerificationDigest == preview.VerificationDigest &&
+			(!ack || preview.ApprovalID != "backup" || approval.BackupCommandAcknowledged) {
 			return true
 		}
 	}
 	return false
 }
 
-func approvalFor(preview migrationprotocol.ApprovalPreview, digest string) hav1alpha1.MigrationApproval {
+func approvalFor(preview migrationprotocol.ApprovalPreview, digest string, ack bool) hav1alpha1.MigrationApproval {
 	return hav1alpha1.MigrationApproval{
 		ID: preview.ApprovalID, Digest: digest, TargetUID: preview.TargetUID,
 		SourceUID: preview.SourceUID, ArchiveDigest: preview.ArchiveDigest, ScopeDigest: preview.ScopeDigest,
 		VerificationDigest: preview.VerificationDigest, Approved: true,
+		BackupCommandAcknowledged: preview.ApprovalID == "backup" && ack,
 	}
+}
+
+func recordApproval(op *hav1alpha1.HomeAssistantMigration, preview migrationprotocol.ApprovalPreview, digest string, ack bool) error {
+	for i := range op.Spec.Approvals {
+		existing := &op.Spec.Approvals[i]
+		if existing.ID != preview.ApprovalID {
+			continue
+		}
+		if preview.ApprovalID == "backup" && ack && existing.Approved &&
+			existing.Digest == digest && existing.TargetUID == preview.TargetUID &&
+			existing.SourceUID == preview.SourceUID && existing.ArchiveDigest == preview.ArchiveDigest &&
+			existing.ScopeDigest == preview.ScopeDigest && existing.VerificationDigest == preview.VerificationDigest &&
+			!existing.BackupCommandAcknowledged {
+			existing.BackupCommandAcknowledged = true
+			return nil
+		}
+		return fmt.Errorf("existing approval differs; review the migration before confirming")
+	}
+	op.Spec.Approvals = append(op.Spec.Approvals, approvalFor(preview, digest, ack))
+	return nil
 }
 
 func approvalDigest(op *hav1alpha1.HomeAssistantMigration, preview migrationprotocol.ApprovalPreview) string {

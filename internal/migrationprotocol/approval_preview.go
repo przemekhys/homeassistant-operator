@@ -11,17 +11,18 @@ import (
 // ApprovalPreview is a non-secret, local review document bound to one
 // authoritative operation version.
 type ApprovalPreview struct {
-	SchemaVersion      string `json:"schemaVersion"`
-	OperationUID       string `json:"operationUID"`
-	ResourceVersion    string `json:"resourceVersion"`
-	ApprovalID         string `json:"approvalID"`
-	TargetUID          string `json:"targetUID"`
-	SourceUID          string `json:"sourceUID,omitempty"`
-	ArchiveDigest      string `json:"archiveDigest,omitempty"`
-	ScopeDigest        string `json:"scopeDigest,omitempty"`
-	VerificationDigest string `json:"verificationDigest,omitempty"`
-	ResultDigest       string `json:"resultDigest,omitempty"`
-	ReviewID           string `json:"reviewID"`
+	SchemaVersion       string `json:"schemaVersion"`
+	OperationUID        string `json:"operationUID"`
+	ResourceVersion     string `json:"resourceVersion"`
+	ApprovalID          string `json:"approvalID"`
+	TargetUID           string `json:"targetUID"`
+	SourceUID           string `json:"sourceUID,omitempty"`
+	ArchiveDigest       string `json:"archiveDigest,omitempty"`
+	ScopeDigest         string `json:"scopeDigest,omitempty"`
+	VerificationDigest  string `json:"verificationDigest,omitempty"`
+	ResultDigest        string `json:"resultDigest,omitempty"`
+	BackupCommandNotice string `json:"backupCommandNotice,omitempty"`
+	ReviewID            string `json:"reviewID"`
 }
 
 func NewApprovalPreview(op *hav1alpha1.HomeAssistantMigration, approvalID string) (ApprovalPreview, error) {
@@ -46,6 +47,9 @@ func NewApprovalPreview(op *hav1alpha1.HomeAssistantMigration, approvalID string
 	switch approvalID {
 	case "backup-settings-stable", "backup":
 		p.ScopeDigest = op.Spec.BackupScopeDigest
+		if approvalID == "backup" {
+			p.BackupCommandNotice = "Backup command availability is unconfirmed; only one dispatch will be attempted."
+		}
 	case "restore":
 		p.ScopeDigest = op.Spec.RestoreScopeDigest
 	case "resume", "manual-cutover":
