@@ -33,3 +33,32 @@ func TestCompatibilityPolicyIsExplicitAndFailsClosed(t *testing.T) {
 		t.Fatalf("remediation is not actionable: %s", remediation)
 	}
 }
+
+func TestCompareStableHAVersions(t *testing.T) {
+	tests := []struct {
+		source, target string
+		wantErr        bool
+	}{
+		{"2026.11.0", "2026.11.0", false},
+		{"2026.12.2", "2027.1.0", false},
+		{"2027.1.1", "2027.1.0", true},
+		{"2027.10.0", "2027.2.0", true},
+		{"", "2027.1.0", true},
+		{"2026.11.0", "", true},
+		{"latest", "2027.1.0", true},
+		{"2026.11.0", "2027.1.0-rc.1", true},
+		{"2026.11.0", "2027.1.custom", true},
+		{"2026.11", "2027.1.0", true},
+		{"2026.13.0", "2027.1.0", true},
+		{"2026.0.0", "2027.1.0", true},
+		{"2026.01.0", "2027.1.0", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.source+"-to-"+tt.target, func(t *testing.T) {
+			err := CheckVersionDirection(tt.source, tt.target)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("CheckVersionDirection(%q, %q) = %v; want error %v", tt.source, tt.target, err, tt.wantErr)
+			}
+		})
+	}
+}
