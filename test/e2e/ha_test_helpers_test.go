@@ -119,3 +119,15 @@ func TestHADeploymentReadiness(t *testing.T) {
 		t.Fatal("stale deployment status must not be accepted")
 	}
 }
+
+func TestHAWebhookPortResolvesNamedPort(t *testing.T) {
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+		Name: "manager", Ports: []corev1.ContainerPort{{Name: "webhook-server", ContainerPort: 9444}},
+	}}}}
+	if port, err := haWebhookPort(pod); err != nil || port != 9444 {
+		t.Fatalf("named webhook port resolution = %d, %v", port, err)
+	}
+	if _, err := haWebhookPort(&corev1.Pod{}); err == nil {
+		t.Fatal("missing named webhook port must fail")
+	}
+}

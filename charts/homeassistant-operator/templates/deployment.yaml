@@ -2,9 +2,47 @@
 {{- if ne (int .Values.replicaCount) 3 }}
 {{- fail (printf "highAvailability.enabled requires replicaCount=3, got %v" .Values.replicaCount) }}
 {{- end }}
+{{- $haLabels := dict "app.kubernetes.io/name" (include "homeassistant-operator.name" .) "app.kubernetes.io/instance" .Release.Name "control-plane" "controller-manager" }}
 {{- $podAffinity := index (.Values.affinity | default dict) "podAffinity" | default dict }}
 {{- range $term := index $podAffinity "requiredDuringSchedulingIgnoredDuringExecution" | default list }}
-{{- if eq (index $term "topologyKey" | default "") "kubernetes.io/hostname" }}
+{{- $selector := index $term "labelSelector" | default dict }}
+{{- $matchLabels := index $selector "matchLabels" | default dict }}
+{{- $matchExpressions := index $selector "matchExpressions" | default list }}
+{{- $selectsOperator := false }}
+{{- if or (gt (len $matchLabels) 0) (gt (len $matchExpressions) 0) }}
+{{- $candidate := true }}
+{{- range $key, $value := $matchLabels }}
+{{- if or (not (hasKey $haLabels $key)) (ne (index $haLabels $key) $value) }}
+{{- $candidate = false }}
+{{- end }}
+{{- end }}
+{{- range $expr := $matchExpressions }}
+{{- $key := index $expr "key" | default "" }}
+{{- $op := index $expr "operator" | default "" }}
+{{- $values := index $expr "values" | default list }}
+{{- if eq $op "In" }}
+{{- if or (not (hasKey $haLabels $key)) (not (has (index $haLabels $key) $values)) }}
+{{- $candidate = false }}
+{{- end }}
+{{- else if eq $op "NotIn" }}
+{{- if or (not (hasKey $haLabels $key)) (has (index $haLabels $key) $values) }}
+{{- $candidate = false }}
+{{- end }}
+{{- else if eq $op "Exists" }}
+{{- if not (hasKey $haLabels $key) }}
+{{- $candidate = false }}
+{{- end }}
+{{- else if eq $op "DoesNotExist" }}
+{{- if hasKey $haLabels $key }}
+{{- $candidate = false }}
+{{- end }}
+{{- else }}
+{{- $candidate = false }}
+{{- end }}
+{{- end }}
+{{- $selectsOperator = $candidate }}
+{{- end }}
+{{- if and (eq (index $term "topologyKey" | default "") "kubernetes.io/hostname") $selectsOperator }}
 {{- fail "highAvailability.enabled conflicts with a required podAffinity term on kubernetes.io/hostname; each replica must run on a different node" }}
 {{- end }}
 {{- end }}
@@ -73,7 +111,9 @@ spec:
             {{- end }}
             {{- if .Values.webhook.enabled }}
             - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
+            {{- if ne (int .Values.webhook.port) 9443 }}
             - --webhook-port={{ .Values.webhook.port }}
+            {{- end }}
             {{- end }}
           env:
             - name: POD_IP

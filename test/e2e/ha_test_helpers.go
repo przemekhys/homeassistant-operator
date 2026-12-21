@@ -181,3 +181,22 @@ func haDeploymentReady(deployment *appsv1.Deployment) error {
 	}
 	return nil
 }
+
+// haWebhookPort resolves the named webhook-server container port so tests
+// follow custom webhook.port values instead of assuming the default 9443.
+func haWebhookPort(pod *corev1.Pod) (int32, error) {
+	if pod == nil {
+		return 0, errors.New("pod observation is missing")
+	}
+	for _, container := range pod.Spec.Containers {
+		for _, port := range container.Ports {
+			if port.Name == "webhook-server" {
+				if port.ContainerPort <= 0 {
+					return 0, errors.New("webhook-server container port is invalid")
+				}
+				return port.ContainerPort, nil
+			}
+		}
+	}
+	return 0, errors.New("named webhook-server port not found on pod")
+}

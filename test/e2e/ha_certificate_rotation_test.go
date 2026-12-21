@@ -258,7 +258,7 @@ func runHACertificateScenario(t *testing.T, target haTestTarget, release, provid
 			}
 			serverName := serviceName + "." + target.namespace + ".svc"
 			for _, pod := range ready {
-				fp, err := servedWebhookFingerprint(ctx, target, pod.Name, 9443, serverName, roots)
+				fp, err := servedWebhookFingerprint(ctx, target, pod, serverName, roots)
 				if err != nil || fp != leaf {
 					return false, nil
 				}
@@ -357,7 +357,11 @@ func runHACertificateScenario(t *testing.T, target haTestTarget, release, provid
 	t.Logf("rotation and leader loss stabilized (new leaf %s, ca %s)", short(leafAfter), short(caAfter))
 }
 
-func servedWebhookFingerprint(ctx context.Context, target haTestTarget, podName string, remotePort int, serverName string, roots *x509.CertPool) (string, error) {
+func servedWebhookFingerprint(ctx context.Context, target haTestTarget, pod corev1.Pod, serverName string, roots *x509.CertPool) (string, error) {
+	remotePort, err := haWebhookPort(&pod)
+	if err != nil {
+		return "", err
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", err
@@ -365,7 +369,7 @@ func servedWebhookFingerprint(ctx context.Context, target haTestTarget, podName 
 	port := listener.Addr().(*net.TCPAddr).Port
 	_ = listener.Close()
 	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", target.kubeconfig, "--context", target.context,
-		"-n", target.namespace, "port-forward", "pod/"+podName, fmt.Sprintf("%d:%d", port, remotePort))
+		"-n", target.namespace, "port-forward", "pod/"+pod.Name, fmt.Sprintf("%d:%d", port, remotePort))
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}

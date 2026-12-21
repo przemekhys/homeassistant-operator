@@ -153,7 +153,10 @@ webhook:
     # (the default) the operator generates and rotates a self-signed certificate and
     # injects the CA itself, so cert-manager is not a dependency.
     enabled: false
-  # -- Port the webhook server listens on inside the operator pod.
+  # -- Port the webhook server listens on inside the operator pod. Changing
+  # this from the default 9443 requires an operator image supporting
+  # `--webhook-port`; with an ingress NetworkPolicy enabled, temporarily allow
+  # both old and new ports during a rollout until old endpoints retire.
   port: 9443
   # -- failurePolicy for the ValidatingWebhookConfiguration. `Ignore` (the default)
   # keeps validation best-effort, so resource creation is never blocked while the

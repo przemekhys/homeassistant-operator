@@ -12,6 +12,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -88,9 +90,7 @@ func TestHAAdmissionPolicy(t *testing.T) {
 	if general.FailurePolicy == nil || string(*general.FailurePolicy) != "Fail" {
 		t.Fatal("general hook must start with Fail in this strict scenario")
 	}
-	if err := expectInvalidRejected(ctx, t, dyn, target.namespace); err == nil {
-		t.Fatal("invalid HomeAssistant was accepted while webhook was available")
-	}
+	requireWebhookDenied(t, expectInvalidRejected(ctx, t, dyn, target.namespace), "vhomeassistant-v1.kb.io", "priorityClassName")
 	t.Log("available webhook with Fail rejected invalid HomeAssistant")
 
 	changed, err := client.AdmissionregistrationV1().ValidatingWebhookConfigurations().Get(ctx, vwcName, metav1.GetOptions{})
@@ -103,10 +103,15 @@ func TestHAAdmissionPolicy(t *testing.T) {
 	if _, err := client.AdmissionregistrationV1().ValidatingWebhookConfigurations().Update(ctx, changed, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := expectInvalidRejected(ctx, t, dyn, target.namespace); err == nil {
-		t.Fatal("invalid HomeAssistant was accepted while Fail webhook was unavailable")
+	var lastErr error
+	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(context.Context) (bool, error) {
+		lastErr = expectInvalidRejected(ctx, t, dyn, target.namespace)
+		return isWebhookCallFailure(lastErr, "vhomeassistant-v1.kb.io"), nil
+	})
+	if err != nil {
+		t.Fatalf("expected call failure from webhook vhomeassistant-v1.kb.io, last error: %v", lastErr)
 	}
-	t.Log("unavailable webhook with Fail rejected invalid HomeAssistant")
+	t.Log("unavailable webhook with Fail rejected invalid HomeAssistant through call failure")
 
 	changed, err = client.AdmissionregistrationV1().ValidatingWebhookConfigurations().Get(ctx, vwcName, metav1.GetOptions{})
 	if err != nil {
@@ -121,15 +126,21 @@ func TestHAAdmissionPolicy(t *testing.T) {
 	if _, err := client.AdmissionregistrationV1().ValidatingWebhookConfigurations().Update(ctx, changed, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := expectInvalidRejected(ctx, t, dyn, target.namespace); err == nil {
-		t.Log("unavailable webhook with Ignore accepted invalid HomeAssistant (not proof of validation)")
-	} else {
-		t.Fatalf("unavailable webhook with Ignore unexpectedly rejected: %v", err)
+	lastErr = nil
+	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(context.Context) (bool, error) {
+		lastErr = expectInvalidRejected(ctx, t, dyn, target.namespace)
+		return lastErr == nil, nil
+	})
+	if err != nil {
+		t.Fatalf("unavailable webhook with Ignore did not accept invalid HomeAssistant: last error: %v", lastErr)
 	}
+	t.Log("unavailable webhook with Ignore accepted invalid HomeAssistant (not proof of validation)")
 	// Restore the strict base before testing the migration path.
 	if err := restoreWebhookConfig(ctx, client, vwcName, original); err != nil {
 		t.Fatal(err)
 	}
+	requireWebhookDenied(t, expectMigrationRejected(ctx, client, target.namespace), "vmigrationexecution.ha.homeassistant.io", "managed only by the operator")
+	t.Log("available migration execution webhook denied reserved ConfigMap write")
 
 	changed, err = client.AdmissionregistrationV1().ValidatingWebhookConfigurations().Get(ctx, vwcName, metav1.GetOptions{})
 	if err != nil {
@@ -141,10 +152,15 @@ func TestHAAdmissionPolicy(t *testing.T) {
 	if _, err := client.AdmissionregistrationV1().ValidatingWebhookConfigurations().Update(ctx, changed, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := expectMigrationRejected(ctx, client, target.namespace); err == nil {
-		t.Fatal("migration execution hook allowed its request while unavailable despite Fail")
+	lastErr = nil
+	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(context.Context) (bool, error) {
+		lastErr = expectMigrationRejected(ctx, client, target.namespace)
+		return isWebhookCallFailure(lastErr, "vmigrationexecution.ha.homeassistant.io"), nil
+	})
+	if err != nil {
+		t.Fatalf("expected call failure from webhook vmigrationexecution.ha.homeassistant.io, last error: %v", lastErr)
 	}
-	t.Log("unavailable migration execution webhook rejected labeled ConfigMap")
+	t.Log("unavailable migration execution webhook rejected labeled ConfigMap through call failure")
 }
 
 func restoreWebhookConfig(ctx context.Context, client kubernetes.Interface, name string, original *admissionregistrationv1.ValidatingWebhookConfiguration) error {
@@ -175,6 +191,36 @@ func setHookPort(vwc *admissionregistrationv1.ValidatingWebhookConfiguration, na
 	value := port
 	hook.ClientConfig.Service.Port = &value
 	return true
+}
+
+func isWebhookDenial(err error, hookName, reason string) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	if !strings.Contains(message, fmt.Sprintf("admission webhook %q denied the request", hookName)) {
+		return false
+	}
+	if strings.Contains(message, "failed calling webhook") {
+		return false
+	}
+	return reason == "" || strings.Contains(message, reason)
+}
+
+func isWebhookCallFailure(err error, hookName string) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	return strings.Contains(message, fmt.Sprintf("failed calling webhook %q", hookName)) &&
+		!strings.Contains(message, "denied the request")
+}
+
+func requireWebhookDenied(t *testing.T, err error, hookName, reason string) {
+	t.Helper()
+	if !isWebhookDenial(err, hookName, reason) {
+		t.Fatalf("expected denial reason %q from webhook %q, got: %v", reason, hookName, err)
+	}
 }
 
 func expectInvalidRejected(ctx context.Context, t *testing.T, dyn dynamic.Interface, namespace string) error {

@@ -57,11 +57,16 @@ Install or upgrade with the normal Helm procedure, including the explicit CRD
 update step documented in [upgrade the operator](upgrade-operator.md):
 
 ```sh
+VERSION=1.1.0
 helm upgrade --install homeassistant-operator \
-  charts/homeassistant-operator \
+  oci://ghcr.io/przemekhys/charts/homeassistant-operator \
+  --version "$VERSION" \
   --namespace homeassistant-operator-system --create-namespace \
   --values ha-values.yaml --wait --timeout 5m
 ```
+
+If you are working from a local source checkout, replace the OCI reference with
+the checkout's `charts/homeassistant-operator` directory.
 
 If you use `webhook.failurePolicy: Ignore`, a successful write does not prove
 that admission validated it: while no webhook replica is reachable Kubernetes
@@ -115,10 +120,26 @@ validation, not as success.
   `replicaCount: 3` and `highAvailability.enabled: true` values during the
   upgrade. The rollout removes one old pod at a time (`maxUnavailable: 1`,
   `maxSurge: 0`) and preserves existing Home Assistant custom resources.
+  Customizing `webhook.port` away from the default `9443` requires an operator
+  image that supports `--webhook-port`; the chart omits that flag for the
+  default port, but an older image override cannot parse the flag. Upgrade the
+  image together with the chart, and roll both back together if an upgrade
+  fails. If `metricsNetworkPolicy.enabled=true` governs API-server traffic,
+  temporarily allow both the old and new webhook ports in the NetworkPolicy
+  (or disable that policy during the rollout) until no Ready old endpoint
+  remains on the old port; apply the final single-port policy only after the
+  rollout completes.
 - **Multiple releases**: two independent operator releases in the same
   namespace contend for the same Lease and are not supported as independent
-  installations. Use separate namespaces and verify this limitation before
-  sharing a namespace.
+  installations. Separate namespaces isolate the Leases but do **not** provide
+  independent migration-webhook isolation: cluster-scoped migration-isolation
+  and migration-execution webhooks match the same reserved
+  `migration-proxy-*` Secret/ConfigMap requests across namespaces, and each
+  release's handler recognizes only its own release's operator ServiceAccount.
+  A write allowed by release A's handler can therefore be denied by release B's
+  healthy handler. Namespace separation alone is not sufficient for independent
+  webhook-enabled installations; run one webhook-enabled operator release per
+  cluster unless admission is explicitly scoped to the responsible release.
 
 ## Certificates and trusted admission
 
@@ -162,10 +183,11 @@ k3s 1.37, Helm 4.3, operator image built from this branch):
 
 Not claimed: high availability of Home Assistant itself, survival of multiple
 simultaneous node failures, control-plane or network partitions, fencing
-against split-brain beyond Kubernetes Lease semantics, Kustomize cert-manager
-HA, and combining the chart's NetworkPolicy template with HA on k3s (the
-policy blocked API-server-to-webhook traffic in testing). Always verify the
-actual cluster topology and admission behavior before relying on the profile.
+against split-brain beyond Kubernetes Lease semantics, multiple independent
+webhook-enabled operator releases in one cluster, Kustomize cert-manager HA,
+and combining the chart's NetworkPolicy template with HA on k3s (the policy
+blocked API-server-to-webhook traffic in testing). Always verify the actual
+cluster topology and admission behavior before relying on the profile.
 
 For metrics, every replica publishes its own cache-derived snapshot
 independently of leader election. Aggregate with `max by` for problems and

@@ -40,6 +40,16 @@ tests:
       - equal:
           path: webhooks[5].failurePolicy
           value: Fail
+  - it: keeps default listener compatible with older images by omitting the custom port flag
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --webhook-port=9443
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 9443
+
   - it: configures the listener when a custom webhook port is selected
     template: templates/deployment.yaml
     set:

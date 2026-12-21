@@ -53,7 +53,11 @@ scope and limits.
 
 Independent operator releases in the same namespace are not supported: they
 contend for the same `a26346d9.homeassistant.io` Lease, so only one release can
-reconcile.
+reconcile. Separate namespaces isolate Leases but not admission authority:
+cluster-scoped migration webhooks match reserved `migration-proxy-*` requests
+across namespaces and each release's handler recognizes only its own operator
+ServiceAccount, so one release can deny writes allowed by another. Run one
+webhook-enabled release per cluster unless admission is explicitly scoped.
 
 ## Values
 
@@ -115,4 +119,4 @@ reconcile.
 | webhook.certManager.enabled | bool | `false` | Have cert-manager issue the webhook's serving certificate instead of the operator self-managing it. Requires cert-manager to be installed. When false (the default) the operator generates and rotates a self-signed certificate and injects the CA itself, so cert-manager is not a dependency. |
 | webhook.enabled | bool | `true` | Run the validating admission webhook, which checks resource coherence at admission time. Enabled by default; setting this to false runs the operator with `ENABLE_WEBHOOKS=false` and renders no webhook resources. |
 | webhook.failurePolicy | string | `"Ignore"` | failurePolicy for the ValidatingWebhookConfiguration. `Ignore` (the default) keeps validation best-effort, so resource creation is never blocked while the webhook is unavailable — during an operator rollout, for instance. Use `Fail` to reject invalid resources strictly. |
-| webhook.port | int | `9443` | Port the webhook server listens on inside the operator pod. |
+| webhook.port | int | `9443` | Port the webhook server listens on inside the operator pod. Changing this from the default 9443 requires an operator image supporting `--webhook-port`; with an ingress NetworkPolicy enabled, temporarily allow both old and new ports during a rollout until old endpoints retire. |

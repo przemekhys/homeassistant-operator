@@ -127,6 +127,10 @@ func verifyHAAdmission(t *testing.T, target haTestTarget, release string) {
 		if !ready {
 			continue
 		}
+		webhookPort, err := haWebhookPort(&pod)
+		if err != nil {
+			t.Fatalf("resolve webhook port for pod %s: %v", pod.Name, err)
+		}
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -134,7 +138,7 @@ func verifyHAAdmission(t *testing.T, target haTestTarget, release string) {
 		port := listener.Addr().(*net.TCPAddr).Port
 		_ = listener.Close()
 		cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", target.kubeconfig, "--context", target.context,
-			"-n", target.namespace, "port-forward", "pod/"+pod.Name, fmt.Sprintf("%d:9443", port))
+			"-n", target.namespace, "port-forward", "pod/"+pod.Name, fmt.Sprintf("%d:%d", port, webhookPort))
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}

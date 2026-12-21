@@ -45,6 +45,10 @@ scope and limits.
 
 Independent operator releases in the same namespace are not supported: they
 contend for the same `a26346d9.homeassistant.io` Lease, so only one release can
-reconcile.
+reconcile. Separate namespaces isolate Leases but not admission authority:
+cluster-scoped migration webhooks match reserved `migration-proxy-*` requests
+across namespaces and each release's handler recognizes only its own operator
+ServiceAccount, so one release can deny writes allowed by another. Run one
+webhook-enabled release per cluster unless admission is explicitly scoped.
 
 {{ template "chart.valuesSection" . }}
