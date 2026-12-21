@@ -11,10 +11,14 @@ import (
 	"strings"
 	"testing"
 
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/migration"
 	"github.com/spf13/cobra"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestVersionContractIsJSONAndSecretFree(t *testing.T) {
@@ -32,6 +36,9 @@ func TestVersionContractIsJSONAndSecretFree(t *testing.T) {
 	}
 	if got["schemaVersion"] != "migration-cli-version/v1" || got["protocol"] != "v1" {
 		t.Fatalf("unexpected version contract: %#v", got)
+	}
+	if got["archiveFormat"] != "metadata-v2/securetar-v3/gzip-tar" {
+		t.Fatalf("missing supported archive format: %#v", got)
 	}
 	if strings.Contains(strings.ToLower(stdout.String()), "token") {
 		t.Fatalf("version output leaked secret-like field: %s", stdout.String())
@@ -205,6 +212,163 @@ func TestPreflightCommandContract(t *testing.T) {
 	if got := cmd.Flags().Lookup("output").DefValue; got != "json" {
 		t.Fatalf("preflight output default = %q", got)
 	}
+}
+
+func TestPreflightJSONSeparatesStaleControllerAndFreshChecks(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", Generation: 2},
+		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
+			ObservedGeneration: 1,
+			Preflight: &hav1alpha1.MigrationPreflightStatus{Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{
+				{ID: "controller-only", Result: "Pass"},
+			}},
+		}},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+	result, err := migration.ReadPreflight(context.Background(), kube, "home", "migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projection struct {
+		SchemaVersion    string                               `json:"schemaVersion"`
+		Ready            bool                                 `json:"ready"`
+		Reasons          []string                             `json:"reasons"`
+		ControllerChecks []hav1alpha1.MigrationPreflightCheck `json:"controllerChecks"`
+		FreshChecks      []hav1alpha1.MigrationPreflightCheck `json:"freshChecks"`
+	}
+	if err := json.Unmarshal(raw, &projection); err != nil {
+		t.Fatal(err)
+	}
+	if projection.SchemaVersion != "migration-preflight/v1" || projection.Ready ||
+		len(projection.ControllerChecks) != 1 || projection.ControllerChecks[0].ID != "controller-only" ||
+		len(projection.FreshChecks) == 0 || !strings.Contains(strings.Join(projection.Reasons, ","), "stale") {
+		t.Fatalf("unexpected preflight projection: %s", raw)
+	}
+	for _, check := range projection.FreshChecks {
+		if check.ID == "controller-only" {
+			t.Fatal("controller status was presented as a fresh observation")
+		}
+	}
+}
+
+func TestPreflightNonPassingChecksIncludeNextStep(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", Generation: 1},
+		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
+			ObservedGeneration: 1,
+			Preflight: &hav1alpha1.MigrationPreflightStatus{Checks: []hav1alpha1.MigrationPreflightCheck{
+				{ID: "controller-check", Result: "Unknown", Reason: "EvidenceUnavailable"},
+			}},
+		}},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+	result, err := migration.ReadPreflight(context.Background(), kube, "home", "migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, list := range [][]hav1alpha1.MigrationPreflightCheck{result.Checks, result.ControllerChecks, result.FreshChecks} {
+		for _, check := range list {
+			if check.Result != "Pass" && (check.ID == "" || check.Reason == "" || check.Remediation == "") {
+				t.Errorf("non-passing check lacks explanation or next step: %#v", check)
+			}
+		}
+	}
+}
+
+func TestPreflightTargetCheckIdentifiesStageAndTarget(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := hav1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", UID: "operation", Generation: 1},
+		Spec:       hav1alpha1.HomeAssistantMigrationSpec{Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"}},
+		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
+			ObservedGeneration: 1,
+			Preflight: &hav1alpha1.MigrationPreflightStatus{Ready: false, Checks: []hav1alpha1.MigrationPreflightCheck{
+				{ID: "target", Result: "Unknown", Reason: "TargetUnavailable"},
+			}},
+		}},
+	}
+	target := &hav1.HomeAssistant{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "home", UID: "target-uid"}}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op, target).Build()
+	result, err := migration.ReadPreflight(context.Background(), kube, "home", "migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(result.FreshChecks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projection []map[string]any
+	if err := json.Unmarshal(raw, &projection); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range projection {
+		if check["id"] == "target" {
+			stage, ok := check["stage"].(string)
+			if !ok || stage == "" || check["subjectUID"] != "target-uid" {
+				t.Fatalf("target observation lacks stage or target identity: %s", raw)
+			}
+			return
+		}
+	}
+	t.Fatalf("target observation missing: %s", raw)
+}
+
+func TestPreflightReportsPendingArchiveBeforeBackup(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", Generation: 1},
+		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
+			ObservedGeneration: 1,
+			Preflight: &hav1alpha1.MigrationPreflightStatus{Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{
+				{ID: "execution-readiness", Result: "Pass"},
+			}},
+		}},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+	result, err := migration.ReadPreflight(context.Background(), kube, "home", "migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projection struct {
+		FreshChecks []hav1alpha1.MigrationPreflightCheck `json:"freshChecks"`
+	}
+	if err := json.Unmarshal(raw, &projection); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range projection.FreshChecks {
+		if check.ID == "archive-profile" {
+			if check.Result != "Unknown" || check.Reason != "ArchivePending" || check.Remediation == "" {
+				t.Fatalf("archive reported incorrectly: %#v", check)
+			}
+			return
+		}
+	}
+	t.Fatalf("pending archive omitted from preflight: %s", raw)
 }
 
 func TestImportRequiresConfirmationBeforeReadingReport(t *testing.T) {

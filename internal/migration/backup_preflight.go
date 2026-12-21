@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
 )
 
@@ -73,6 +74,40 @@ func canonicalBackupSelection(raw json.RawMessage) ([]string, error) {
 type backupPreflightReader interface {
 	GetBackupConfig(context.Context, string) (*haclient.BackupConfig, error)
 	ListBackupAgents(context.Context, string) ([]haclient.BackupAgent, error)
+}
+
+type sourcePreflightReader interface {
+	backupPreflightReader
+	GetConfig(context.Context, string) (*haclient.ConfigResponse, error)
+}
+
+// observeSourceBackup only confirms the readable protected scope; it never
+// infers that the separate backup creation command is registered.
+func observeSourceBackup(ctx context.Context, reader sourcePreflightReader, token, approvedDigest string) ha.MigrationPreflightCheck {
+	check := ha.MigrationPreflightCheck{
+		ID: "source-backup", Stage: "backup", Result: "Unknown", Reason: "SourceBackupObservationUnavailable",
+		Remediation: "verify source access and protected backup settings, then rerun preflight",
+	}
+	if reader == nil || strings.TrimSpace(token) == "" || strings.TrimSpace(approvedDigest) == "" {
+		return check
+	}
+	config, err := reader.GetConfig(ctx, token)
+	if err != nil || config == nil || CheckVersionDirection(config.Version, config.Version) != nil {
+		check.Reason = "SourceVersionUncomparableOrUnavailable"
+		return check
+	}
+	observation := observeBackupPreflight(ctx, reader, token)
+	digest, err := BackupScopeDigest(observation)
+	if err != nil {
+		return check
+	}
+	if digest != approvedDigest {
+		check.Result, check.Reason = "Fail", "SourceBackupScopeChanged"
+		check.Remediation = "review the changed source backup settings and obtain a new approval"
+		return check
+	}
+	check.Result, check.Reason, check.Remediation = "Pass", "ProtectedBackupScopeObserved", ""
+	return check
 }
 
 type recoveryKeyCheckingReader struct {
@@ -158,7 +193,7 @@ func observeBackupPreflight(ctx context.Context, reader backupPreflightReader, t
 	result := &BackupPreflight{Status: "Blocked", Limitations: []string{
 		"external databases and additional volumes require separate migration",
 		"archive recovery key must be retained independently",
-	}}
+	}, CommandAvailability: "Unknown"}
 	config, err := reader.GetBackupConfig(ctx, token)
 	if err != nil || config == nil {
 		result.Reason = "backup configuration unavailable"

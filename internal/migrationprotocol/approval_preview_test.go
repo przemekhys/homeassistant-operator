@@ -1,6 +1,8 @@
 package migrationprotocol
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -8,6 +10,29 @@ import (
 
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 )
+
+func TestBackupApprovalPreviewDisclosesUnconfirmedCommand(t *testing.T) {
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{UID: types.UID("operation"), ResourceVersion: "1"},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			Target: hav1alpha1.MigrationTarget{UID: "target"}, BackupScopeDigest: "sha256:backup",
+			Verification: []hav1alpha1.MigrationVerificationItem{{
+				Kind: "TodoItems", ID: "todo", ExpectedDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			}},
+		},
+	}
+	preview, err := NewApprovalPreview(op, "backup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.ToLower(string(raw)), "unconfirmed") {
+		t.Fatalf("backup approval preview does not disclose unconfirmed command availability: %s", raw)
+	}
+}
 
 func TestApprovalPreviewContractRequiresSupportedStageAndBoundReview(t *testing.T) {
 	for _, stage := range []string{"backup-settings-stable", "backup", "source-stop", "restore", "resume", "manual-cutover"} {

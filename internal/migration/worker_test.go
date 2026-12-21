@@ -34,6 +34,18 @@ type verifyingDispatchSource struct {
 	profileVersion  string
 }
 
+type nilProfileSource struct{}
+
+func (nilProfileSource) GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error) {
+	return nil, nil
+}
+
+func TestWorkerProfileRejectsNilConfig(t *testing.T) {
+	if err := observeWorkerProfile(context.Background(), nilProfileSource{}, "private-token"); err == nil {
+		t.Fatal("missing source configuration accepted")
+	}
+}
+
 func (s *verifyingDispatchSource) GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error) {
 	if s.profileFailures > 0 {
 		s.profileFailures--

@@ -2376,6 +2376,7 @@ _Appears in:_
 | `scopeDigest` _string_ |  |  | MaxLength: 128 <br /> |
 | `sourceUID` _string_ |  |  | MaxLength: 128 <br /> |
 | `approved` _boolean_ |  |  |  |
+| `backupCommandAcknowledged` _boolean_ | BackupCommandAcknowledged records explicit consent to an unconfirmed<br />backup creation command. It does not confirm command availability. |  |  |
 
 
 #### MigrationArchive
@@ -2476,6 +2477,7 @@ _Appears in:_
 | `target` _[MigrationTarget](#migrationtarget)_ |  |  |  |
 | `scopeDigest` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
 | `verificationDigest` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
+| `backupCommandAcknowledged` _boolean_ | BackupCommandAcknowledged binds a new backup request to the explicit<br />acknowledgement. Legacy accepted requests may omit this field. |  |  |
 | `archiveStorage` _[MigrationArchiveStorage](#migrationarchivestorage)_ |  |  |  |
 | `sourceToken` _[MigrationSecretIdentity](#migrationsecretidentity)_ |  |  |  |
 | `recoveryKey` _[MigrationSecretIdentity](#migrationsecretidentity)_ |  |  |  |
@@ -2560,6 +2562,8 @@ _Appears in:_
 | `result` _string_ |  |  |  |
 | `reason` _string_ |  |  |  |
 | `remediation` _string_ |  |  |  |
+| `stage` _string_ | Stage identifies when this check is relevant; older observations may omit it. |  | Enum: [all preparation backup upload restore] <br /> |
+| `subjectUID` _string_ | SubjectUID is set only when the observed subject identity was verified. |  | MaxLength: 128 <br /> |
 
 
 #### MigrationPreflightStatus
