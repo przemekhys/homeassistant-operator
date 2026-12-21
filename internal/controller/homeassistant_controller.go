@@ -1065,7 +1065,7 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 				ProbeHandler: corev1.ProbeHandler{
 					HTTPGet: &corev1.HTTPGetAction{
 						Path:   "/",
-						Port:   intstr.FromInt(defaultPort),
+						Port:   intstr.FromInt32(defaultPort),
 						Scheme: probeScheme,
 					},
 				},
@@ -1079,7 +1079,7 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 				ProbeHandler: corev1.ProbeHandler{
 					HTTPGet: &corev1.HTTPGetAction{
 						Path:   "/",
-						Port:   intstr.FromInt(defaultPort),
+						Port:   intstr.FromInt32(defaultPort),
 						Scheme: probeScheme,
 					},
 				},
@@ -1413,15 +1413,15 @@ func (r *HomeAssistantReconciler) buildService(ha *hav1.HomeAssistant) *corev1.S
 				{
 					Name:       "http",
 					Port:       port,
-					TargetPort: intstr.FromInt(defaultPort),
+					TargetPort: intstr.FromInt32(defaultPort),
 					Protocol:   corev1.ProtocolTCP,
 				},
 			},
 		},
 	}
 	if migrationRestorePreparationEnabled(ha) {
-		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "migration-onboarding", Port: 8124, TargetPort: intstr.FromInt(8124), Protocol: corev1.ProtocolTCP})
-		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "migration-verification", Port: 8125, TargetPort: intstr.FromInt(8125), Protocol: corev1.ProtocolTCP})
+		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "migration-onboarding", Port: 8124, TargetPort: intstr.FromInt32(8124), Protocol: corev1.ProtocolTCP})
+		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "migration-verification", Port: 8125, TargetPort: intstr.FromInt32(8125), Protocol: corev1.ProtocolTCP})
 	}
 
 	// Set NodePort if specified
@@ -1507,7 +1507,7 @@ func (r *HomeAssistantReconciler) buildNetworkPolicy(ha *hav1.HomeAssistant) *ne
 	if ha.Spec.Service != nil && ha.Spec.Service.Port != 0 {
 		port = ha.Spec.Service.Port
 	}
-	tcpPort := intstr.FromInt(int(port))
+	tcpPort := intstr.FromInt32(port)
 	protocol := corev1.ProtocolTCP
 
 	// Same namespace as the Home Assistant pod (e.g. other tooling, add-ons).
@@ -1544,7 +1544,7 @@ func (r *HomeAssistantReconciler) buildNetworkPolicy(ha *hav1.HomeAssistant) *ne
 		},
 	}
 	if len(operatorPeers) > 0 {
-		checksumPort := intstr.FromInt(int(configChecksumPort))
+		checksumPort := intstr.FromInt32(configChecksumPort)
 		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
 			From: operatorPeers,
 			Ports: []networkingv1.NetworkPolicyPort{
