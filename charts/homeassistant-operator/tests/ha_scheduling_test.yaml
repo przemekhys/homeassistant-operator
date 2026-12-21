@@ -1,0 +1,94 @@
+suite: high availability scheduling constraints
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: adds required per-release hostname anti-affinity in HA mode
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+    asserts:
+      - contains:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          content:
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: homeassistant-operator
+                app.kubernetes.io/instance: RELEASE-NAME
+                control-plane: controller-manager
+            topologyKey: kubernetes.io/hostname
+      - equal:
+          path: spec.strategy.type
+          value: RollingUpdate
+      - equal:
+          path: spec.strategy.rollingUpdate.maxSurge
+          value: 0
+      - equal:
+          path: spec.strategy.rollingUpdate.maxUnavailable
+          value: 1
+
+  - it: preserves compatible user node affinity and preferred anti-affinity
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values: [zone-a]
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: topology.kubernetes.io/zone
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: homeassistant-operator
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].key
+          value: topology.kubernetes.io/zone
+      - equal:
+          path: spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].weight
+          value: 100
+      - lengthEqual:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          count: 1
+
+  - it: rejects conflicting required pod affinity on the hostname
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: homeassistant-operator
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability.enabled conflicts with a required podAffinity term on kubernetes.io/hostname; each replica must run on a different node"
+
+  - it: preserves nodeSelector and topology spread constraints in HA mode
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: homeassistant-operator
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector["kubernetes.io/arch"]
+          value: amd64
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints[0].maxSkew
+          value: 1

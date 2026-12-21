@@ -1,0 +1,49 @@
+suite: high availability profile values and validation
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: keeps the default single-replica installation with HA disabled
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 1
+
+  - it: preserves existing non-HA replica counts outside the profile
+    set:
+      replicaCount: 2
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 2
+
+  - it: renders the explicit profile with exactly three replicas
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+
+  - it: rejects two replicas when HA is enabled
+    set:
+      highAvailability.enabled: true
+      replicaCount: 2
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability.enabled requires replicaCount=3, got 2"
+
+  - it: rejects the default single replica when HA is enabled
+    set:
+      highAvailability.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability.enabled requires replicaCount=3, got 1"
+
+  - it: rejects more than three replicas when HA is enabled
+    set:
+      highAvailability.enabled: true
+      replicaCount: 4
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability.enabled requires replicaCount=3, got 4"

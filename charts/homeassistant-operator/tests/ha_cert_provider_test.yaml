@@ -1,0 +1,86 @@
+suite: webhook certificate provider selection
+templates:
+  - templates/deployment.yaml
+  - templates/webhook.yaml
+tests:
+  - it: defaults to self-managed webhook certificates without requiring cert-manager
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WEBHOOK_SELF_MANAGE_CERT
+            value: "true"
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: webhook-certs
+            secret:
+              secretName: RELEASE-NAME-homeassistant-operator-webhook-server-cert
+              optional: true
+
+  - it: self-managed mode does not render cert-manager resources or CA injection annotation
+    template: templates/webhook.yaml
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: Service
+        documentIndex: 0
+      - isKind:
+          of: ValidatingWebhookConfiguration
+        documentIndex: 1
+      - notExists:
+          path: metadata.annotations["cert-manager.io/inject-ca-from"]
+        documentIndex: 1
+
+  - it: explicit cert-manager mode selects its certificate provider and mounts a required Secret
+    template: templates/deployment.yaml
+    set:
+      webhook.certManager.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WEBHOOK_SELF_MANAGE_CERT
+            value: "false"
+      - equal:
+          path: spec.template.spec.volumes[0].secret
+          value:
+            secretName: RELEASE-NAME-homeassistant-operator-webhook-server-cert
+
+  - it: explicit cert-manager mode renders its Issuer and Certificate and does not fall back
+    template: templates/webhook.yaml
+    set:
+      webhook.certManager.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 4
+      - isKind:
+          of: Service
+        documentIndex: 0
+      - isKind:
+          of: Issuer
+        documentIndex: 1
+      - isKind:
+          of: Certificate
+        documentIndex: 2
+      - isKind:
+          of: ValidatingWebhookConfiguration
+        documentIndex: 3
+      - equal:
+          path: metadata.annotations["cert-manager.io/inject-ca-from"]
+          value: NAMESPACE/RELEASE-NAME-homeassistant-operator-webhook-serving-cert
+        documentIndex: 3
+      - equal:
+          path: spec.secretName
+          value: RELEASE-NAME-homeassistant-operator-webhook-server-cert
+        documentIndex: 2
+
+  - it: webhook disabled renders neither provider resources nor certificate mount
+    template: templates/webhook.yaml
+    set:
+      webhook.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

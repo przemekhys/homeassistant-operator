@@ -1,0 +1,53 @@
+suite: webhook policy and listener
+templates:
+  - templates/webhook.yaml
+  - templates/deployment.yaml
+tests:
+  - it: keeps migration policies fail closed with general Ignore
+    template: templates/webhook.yaml
+    documentSelector:
+      path: kind
+      value: ValidatingWebhookConfiguration
+    set:
+      webhook.failurePolicy: Ignore
+    asserts:
+      - equal:
+          path: webhooks[0].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[3].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[4].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[5].failurePolicy
+          value: Ignore
+  - it: enables strict general validation without changing migration policies
+    template: templates/webhook.yaml
+    documentSelector:
+      path: kind
+      value: ValidatingWebhookConfiguration
+    set:
+      webhook.failurePolicy: Fail
+    asserts:
+      - equal:
+          path: webhooks[0].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[4].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[5].failurePolicy
+          value: Fail
+  - it: configures the listener when a custom webhook port is selected
+    template: templates/deployment.yaml
+    set:
+      webhook.port: 9444
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --webhook-port=9444
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 9444

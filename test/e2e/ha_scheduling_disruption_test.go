@@ -1,0 +1,237 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+*/
+
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+)
+
+// TestHASchedulingDisruption installs the HA profile on an explicit disposable
+// k3d cluster and exercises Pending recovery plus eviction under the PDB.
+func TestHASchedulingDisruption(t *testing.T) {
+	if os.Getenv("HA_DISRUPTION_TEST") != "true" {
+		t.Skip("set HA_DISRUPTION_TEST=true for the isolated scheduling/disruption test")
+	}
+	target := haTestTarget{
+		kubeconfig: os.Getenv("HA_KUBECONFIG"), context: os.Getenv("HA_CONTEXT"),
+		namespace: os.Getenv("HA_NAMESPACE"), disruptive: os.Getenv("HA_DISRUPTIVE") == "true",
+	}
+	if err := target.requireDisruption(); err != nil {
+		t.Fatal(err)
+	}
+	cluster := os.Getenv("HA_K3D_CLUSTER")
+	release := os.Getenv("HA_RELEASE_A")
+	if cluster == "" || target.context != "k3d-"+cluster || release == "" || !strings.HasPrefix(target.namespace, "ha-") ||
+		os.Getenv("HA_CHART_DIR") == "" || os.Getenv("HA_IMAGE_REPO") == "" || os.Getenv("HA_IMAGE_TAG") == "" {
+		t.Fatal("explicit disposable k3d cluster, release, chart and image are required")
+	}
+	client, err := target.client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
+	defer cancel()
+	if _, err := client.CoreV1().Namespaces().Get(ctx, target.namespace, metav1.GetOptions{}); err == nil {
+		t.Fatal("disruption-test namespace must not already exist")
+	}
+	values := fmt.Sprintf(`image:
+  repository: %s
+  tag: %s
+  pullPolicy: IfNotPresent
+replicaCount: 3
+highAvailability:
+  enabled: true
+webhook:
+  enabled: false
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: node-role.kubernetes.io/control-plane
+              operator: DoesNotExist
+`, os.Getenv("HA_IMAGE_REPO"), os.Getenv("HA_IMAGE_TAG"))
+	valuesFile := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(valuesFile, []byte(values), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	install := exec.CommandContext(ctx, "helm", "install", release, os.Getenv("HA_CHART_DIR"),
+		"--namespace", target.namespace, "--create-namespace", "--skip-crds",
+		"--kubeconfig", target.kubeconfig, "--kube-context", target.context,
+		"--values", valuesFile, "--wait", "--timeout", "4m")
+	if out, err := install.CombinedOutput(); err != nil {
+		t.Fatalf("HA helm install failed: %v: %s", err, out)
+	}
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cleanupCancel()
+		uninstall := exec.CommandContext(cleanupCtx, "helm", "uninstall", release,
+			"--namespace", target.namespace, "--kubeconfig", target.kubeconfig, "--kube-context", target.context, "--wait")
+		if out, err := uninstall.CombinedOutput(); err != nil {
+			t.Errorf("cleanup helm uninstall: %v: %s", err, out)
+		}
+		deleteNS := exec.CommandContext(cleanupCtx, "kubectl", "--kubeconfig", target.kubeconfig,
+			"--context", target.context, "delete", "namespace", target.namespace, "--ignore-not-found", "--wait=false")
+		if out, err := deleteNS.CombinedOutput(); err != nil {
+			t.Errorf("cleanup namespace: %v: %s", err, out)
+		}
+	}()
+
+	selector := "app.kubernetes.io/instance=" + release + ",control-plane=controller-manager"
+	readyPods := func(want int) ([]corev1.Pod, error) {
+		var ready []corev1.Pod
+		err := wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(context.Context) (bool, error) {
+			pods, err := haPods(ctx, client, target.namespace, selector)
+			if err != nil {
+				return false, nil
+			}
+			ready = ready[:0]
+			nodes := map[string]bool{}
+			for _, pod := range pods.Items {
+				isReady := false
+				for _, condition := range pod.Status.Conditions {
+					if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+						isReady = true
+					}
+				}
+				if !isReady {
+					continue
+				}
+				if pod.Spec.NodeName == "" || nodes[pod.Spec.NodeName] {
+					return false, nil
+				}
+				nodes[pod.Spec.NodeName] = true
+				ready = append(ready, pod)
+			}
+			return len(ready) == want, nil
+		})
+		return ready, err
+	}
+	initial, err := readyPods(3)
+	if err != nil {
+		t.Fatalf("three ready replicas on distinct nodes not observed: %v", err)
+	}
+	pdb, err := client.PolicyV1().PodDisruptionBudgets(target.namespace).Get(ctx, release+"-homeassistant-operator", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("HA PDB missing: %v", err)
+	}
+	if pdb.Spec.MinAvailable == nil || pdb.Spec.MinAvailable.IntValue() != 2 {
+		t.Fatalf("unexpected PDB minAvailable: %#v", pdb.Spec.MinAvailable)
+	}
+	if pdb.Spec.Selector == nil || pdb.Spec.Selector.MatchLabels["app.kubernetes.io/instance"] != release ||
+		pdb.Spec.Selector.MatchLabels["control-plane"] != "controller-manager" {
+		t.Fatalf("PDB selector does not match release pods: %#v", pdb.Spec.Selector)
+	}
+	t.Log("three replicas placed on distinct nodes; PDB minAvailable=2 matches the release selector")
+
+	// Cordon one of the three nodes and delete its pod: the replacement must
+	// remain Pending until the node returns, then recover.
+	node := initial[0].Spec.NodeName
+	if !strings.HasPrefix(node, "k3d-"+cluster+"-agent-") {
+		t.Fatal("expected operator pods on k3d agent nodes")
+	}
+	uncordon := func() {
+		patch := []byte(`{"spec":{"unschedulable":false}}`)
+		_, _ = client.CoreV1().Nodes().Patch(context.Background(), node, types.MergePatchType, patch, metav1.PatchOptions{})
+	}
+	defer uncordon()
+	if _, err := client.CoreV1().Nodes().Patch(ctx, node, types.MergePatchType, []byte(`{"spec":{"unschedulable":true}}`), metav1.PatchOptions{}); err != nil {
+		t.Fatalf("cordon test node: %v", err)
+	}
+	if err := client.CoreV1().Pods(target.namespace).Delete(ctx, initial[0].Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete pod on cordoned node: %v", err)
+	}
+	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 2*time.Minute, true, func(context.Context) (bool, error) {
+		pods, err := haPods(ctx, client, target.namespace, selector)
+		if err != nil {
+			return false, nil
+		}
+		pending := 0
+		for _, pod := range pods.Items {
+			if pod.Status.Phase == corev1.PodPending {
+				for _, condition := range pod.Status.Conditions {
+					if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse && condition.Reason == corev1.PodReasonUnschedulable {
+						pending++
+					}
+				}
+			}
+		}
+		return pending == 1, nil
+	})
+	if err != nil {
+		t.Fatalf("third replica did not remain Pending without a third schedulable node: %v", err)
+	}
+	if _, err := readyPods(2); err != nil {
+		t.Fatalf("remaining replicas were not healthy while one was Pending: %v", err)
+	}
+	uncordon()
+	if _, err := readyPods(3); err != nil {
+		t.Fatalf("three replicas did not recover after node returned: %v", err)
+	}
+	t.Log("third replica Pending on cordoned node and recovered after uncordon")
+
+	// Eviction is subject to PDB; direct pod deletion is not used here.
+	ready, err := readyPods(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grace := int64(30)
+	evict := func(podName string) error {
+		return client.CoreV1().Pods(target.namespace).EvictV1(ctx, &policyv1.Eviction{
+			ObjectMeta:    metav1.ObjectMeta{Name: podName, Namespace: target.namespace},
+			DeleteOptions: &metav1.DeleteOptions{GracePeriodSeconds: &grace},
+		})
+	}
+	if err := evict(ready[0].Name); err != nil {
+		t.Fatalf("first eviction should be allowed with three ready replicas: %v", err)
+	}
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(context.Context) (bool, error) {
+		current, err := client.PolicyV1().PodDisruptionBudgets(target.namespace).Get(ctx, release+"-homeassistant-operator", metav1.GetOptions{})
+		if err != nil {
+			return false, nil
+		}
+		return current.Status.DisruptionsAllowed == 0 && current.Status.CurrentHealthy == 2, nil
+	})
+	if err != nil {
+		t.Fatalf("PDB did not record the allowed disruption: %v", err)
+	}
+	remaining := ready[1:]
+	if err := evict(remaining[0].Name); err == nil {
+		t.Fatal("second eviction was allowed despite PDB minAvailable=2")
+	}
+	t.Log("second eviction rejected while PDB had zero disruptions allowed")
+	if _, err := readyPods(3); err != nil {
+		t.Fatalf("three replicas did not recover after eviction: %v", err)
+	}
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 3*time.Minute, true, func(context.Context) (bool, error) {
+		current, err := client.PolicyV1().PodDisruptionBudgets(target.namespace).Get(ctx, release+"-homeassistant-operator", metav1.GetOptions{})
+		if err != nil {
+			return false, nil
+		}
+		return current.Status.DisruptionsAllowed >= 1 && current.Status.CurrentHealthy == 3, nil
+	})
+	if err != nil {
+		t.Fatalf("PDB did not recover after replacement: %v", err)
+	}
+}

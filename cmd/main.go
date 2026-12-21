@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,6 +80,26 @@ func getenvOr(key, def string) string {
 	return def
 }
 
+// webhookReadiness gates readiness on registration and a local TLS handshake.
+// It deliberately does not depend on leadership: followers serve admission too.
+func webhookReadiness(registered <-chan struct{}, server healthz.Checker) healthz.Checker {
+	return func(req *http.Request) error {
+		select {
+		case <-registered:
+			return server(req)
+		default:
+			return fmt.Errorf("webhook handlers are not registered")
+		}
+	}
+}
+
+func webhookReadyCheck(enabled bool, registered <-chan struct{}, server healthz.Checker) healthz.Checker {
+	if !enabled {
+		return healthz.Ping
+	}
+	return webhookReadiness(registered, server)
+}
+
 // ensureWebhookSecret creates an empty Opaque Secret for the self-managed webhook
 // serving certificate when it does not already exist. cert-controller updates this
 // Secret but never creates it, so the operator bootstraps it here — keeping it out
@@ -89,14 +110,33 @@ func ensureWebhookSecret(mgr ctrl.Manager, namespace, name string) error {
 	if err != nil {
 		return err
 	}
+	return ensureWebhookSecretWithClient(context.Background(), c, namespace, name)
+}
+
+func ensureWebhookSecretWithClient(ctx context.Context, c client.Client, namespace, name string) error {
+	if namespace == "" || name == "" {
+		return fmt.Errorf("webhook certificate namespace and secret name are required")
+	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Type:       corev1.SecretTypeOpaque,
 	}
-	if err := c.Create(context.Background(), secret); err != nil && !apierrors.IsAlreadyExists(err) {
+	if err := c.Create(ctx, secret); err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
 	}
 	return nil
+}
+
+// webhookCertificateLoader reads the projected Secret files on every handshake.
+// This handles delayed kubelet projection and certificate rotation without a restart.
+func webhookCertificateLoader(crtPath, keyPath string) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		crt, err := tls.LoadX509KeyPair(crtPath, keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("load webhook serving certificate: %w", err)
+		}
+		return &crt, nil
+	}
 }
 
 // nolint:gocyclo
@@ -104,6 +144,7 @@ func main() {
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
+	var webhookPort int
 	var enableLeaderElection bool
 	var probeAddr string
 	var secureMetrics bool
@@ -120,6 +161,7 @@ func main() {
 	flag.BoolVar(&secureMetrics, "metrics-secure", true,
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
 	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory that contains the webhook certificate.")
+	flag.IntVar(&webhookPort, "webhook-port", 9443, "The port on which the admission webhook listens.")
 	flag.StringVar(&webhookCertName, "webhook-cert-name", "tls.crt", "The name of the webhook certificate file.")
 	flag.StringVar(&webhookCertKey, "webhook-cert-key", "tls.key", "The name of the webhook key file.")
 	flag.StringVar(&metricsCertPath, "metrics-cert-path", "",
@@ -270,17 +312,11 @@ func main() {
 		crtPath := filepath.Join(webhookCertDir, webhookCertName)
 		keyPath := filepath.Join(webhookCertDir, webhookCertKey)
 		webhookTLSOpts = append(webhookTLSOpts, func(cfg *tls.Config) {
-			cfg.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-				crt, err := tls.LoadX509KeyPair(crtPath, keyPath)
-				if err != nil {
-					return nil, err
-				}
-				return &crt, nil
-			}
+			cfg.GetCertificate = webhookCertificateLoader(crtPath, keyPath)
 		})
 	}
 
-	webhookServer := webhook.NewServer(webhook.Options{TLSOpts: webhookTLSOpts})
+	webhookServer := webhook.NewServer(webhook.Options{Port: webhookPort, TLSOpts: webhookTLSOpts})
 
 	// Metrics endpoint is enabled in 'config/default/kustomization.yaml'. The Metrics options configure the server.
 	// More info:
@@ -476,6 +512,7 @@ func main() {
 	// self-signed cert to a Secret + CertDir and injects the caBundle into the
 	// ValidatingWebhookConfiguration) unless cert-manager provides it. The webhook
 	// is registered only once the certificate is ready.
+	webhookRegistered := make(chan struct{})
 	if enableWebhooks {
 		setupFinished := make(chan struct{})
 		if webhookSelfManageCert {
@@ -583,6 +620,7 @@ func main() {
 				setupLog.Error(err, "unable to create webhook", "webhook", "MigrationExecutionAdmission")
 				os.Exit(1)
 			}
+			close(webhookRegistered)
 			setupLog.Info("validating webhooks registered")
 		}()
 	}
@@ -608,7 +646,7 @@ func main() {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("readyz", webhookReadyCheck(enableWebhooks, webhookRegistered, webhookServer.StartedChecker())); err != nil {
 		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}
