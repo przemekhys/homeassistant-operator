@@ -112,7 +112,10 @@ func observeWorkerProfile(ctx context.Context, source backupProfileReader, token
 	for {
 		config, err := source.GetConfigProfile(ctx, token)
 		if err == nil {
-			if config == nil || !SupportedHomeAssistantVersion(config.Version) {
+			if config == nil {
+				return fmt.Errorf("source profile observation unavailable")
+			}
+			if !SupportedHomeAssistantVersion(config.Version) {
 				return UnsupportedVersionError(config.Version)
 			}
 			return nil

@@ -6,7 +6,9 @@ import (
 	"reflect"
 	"strings"
 
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	migrationpkg "github.com/przemekhys/homeassistant-operator/internal/migration"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -132,10 +134,13 @@ func startProductionMigrationWorker(ctx context.Context, kube client.Client, rea
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(op), fresh); err != nil || fresh.UID != op.UID {
 		return notReady("authoritative migration operation unavailable")
 	}
-	if err := MigrationExecutionGate(fresh); err != nil {
+	if err := MigrationExecutionGateForStage(fresh, request.Stage); err != nil {
 		return notReady("migration execution gate rejected request")
 	}
 	if request.Stage == "upload" || request.Stage == "restore" {
+		if err := checkRestoreTargetCompatibility(ctx, reader, fresh); err != nil {
+			return notReady("target restore capability is unavailable or unconfirmed")
+		}
 		stopped, err := sourceStopVerified(ctx, reader, fresh)
 		if err != nil || !stopped {
 			return notReady("source stop is not verified")
@@ -149,6 +154,21 @@ func startProductionMigrationWorker(ctx context.Context, kube client.Client, rea
 		jobOp.Annotations["ha.homeassistant.io/migration-trusted-homelab-http"] = "true"
 	}
 	return startMigrationWorkerWithJobOperation(ctx, kube, scheme, fresh, jobOp, request, image, serviceAccount, pvcName, true)
+}
+
+// Until live target capability evidence is implemented, preserve the
+// pre-existing version qualification for the destructive continuation.
+func checkRestoreTargetCompatibility(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration) error {
+	if reader == nil || op == nil || op.Namespace == "" || op.Spec.Target.Name == "" || op.Spec.Target.UID == "" {
+		return fmt.Errorf("target identity unavailable")
+	}
+	target := &hav1.HomeAssistant{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: op.Spec.Target.Name}, target); err != nil ||
+		string(target.UID) != op.Spec.Target.UID || !target.DeletionTimestamp.IsZero() ||
+		!migrationpkg.SupportedHomeAssistantVersion(target.Spec.Version) {
+		return fmt.Errorf("target restore capability is unavailable or unconfirmed")
+	}
+	return nil
 }
 
 // buildMigrationWorkerJob only constructs a Job. Creating it requires an
