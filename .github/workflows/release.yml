@@ -169,7 +169,7 @@ jobs:
           PUSH_OUTPUT=""
           for attempt in 1 2 3 4 5; do
             echo "helm push attempt ${attempt}/5"
-            if PUSH_OUTPUT=$(helm push --debug dist/homeassistant-operator-${{ steps.version.outputs.VERSION }}.tgz "${CHART_REF%/*}" 2>&1 | tee /dev/stderr); then
+            if PUSH_OUTPUT=$(helm push dist/homeassistant-operator-${{ steps.version.outputs.VERSION }}.tgz "${CHART_REF%/*}" 2>&1 | tee /dev/stderr); then
               break
             fi
             if [ "${attempt}" -eq 5 ]; then
