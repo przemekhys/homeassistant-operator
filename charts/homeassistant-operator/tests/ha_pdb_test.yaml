@@ -7,6 +7,13 @@ tests:
       - hasDocuments:
           count: 0
 
+  - it: does not render a PodDisruptionBudget when the HA map is absent
+    set:
+      highAvailability: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
   - it: does not render a PodDisruptionBudget outside the HA profile
     set:
       replicaCount: 3

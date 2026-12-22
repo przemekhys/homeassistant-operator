@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -132,6 +133,27 @@ func TestWebhookSecretUpdateConflictRequiresFreshRead(t *testing.T) {
 	}
 	if updateCalls < 2 || string(stored.Data["state"]) != "new" {
 		t.Fatalf("expected retry after conflict, calls=%d state=%q", updateCalls, stored.Data["state"])
+	}
+}
+
+func TestConflictObservingClientCountsConflicts(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
+			return apierrors.NewConflict(schema.GroupResource{Resource: "secrets"}, "webhook-cert", errors.New("modified"))
+		},
+	}).Build()
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "webhook-cert", Namespace: "ha-test"}}
+	before := testutil.ToFloat64(webhookCertificateConflicts)
+	err := conflictObservingClient{Client: kube}.Update(context.Background(), secret)
+	if !apierrors.IsConflict(err) {
+		t.Fatalf("expected conflict error, got %v", err)
+	}
+	if after := testutil.ToFloat64(webhookCertificateConflicts); after != before+1 {
+		t.Fatalf("conflict counter = %v, want %v", after, before+1)
 	}
 }
 

@@ -70,7 +70,7 @@ tests:
       - failedTemplate:
           errorMessage: "webhook.port conflicts with the fixed health probe port 8081"
 
-  - it: rejects a webhook port colliding with the enabled metrics port
+  - it: rejects a webhook port colliding with the metrics bindAddress port
     template: templates/deployment.yaml
     set:
       metrics.enabled: true
@@ -78,4 +78,13 @@ tests:
       webhook.port: 8443
     asserts:
       - failedTemplate:
-          errorMessage: "webhook.port conflicts with metrics.port"
+          errorMessage: "webhook.port 8443 conflicts with metrics.bindAddress port 8443"
+
+  - it: rejects a malformed metrics bindAddress
+    template: templates/deployment.yaml
+    set:
+      metrics.enabled: true
+      metrics.bindAddress: "localhost"
+    asserts:
+      - failedTemplate:
+          errorMessage: "metrics.bindAddress must use host:port form or 0, got \"localhost\""

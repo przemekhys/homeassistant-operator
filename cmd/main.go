@@ -27,6 +27,8 @@ import (
 	"strings"
 
 	"github.com/open-policy-agent/cert-controller/pkg/rotator"
+	"github.com/prometheus/client_golang/prometheus"
+
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -45,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -62,6 +65,11 @@ import (
 var (
 	scheme   = runtime.NewScheme()
 	setupLog = ctrl.Log.WithName("setup")
+
+	webhookCertificateConflicts = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "homeassistant_operator_webhook_certificate_conflicts_total",
+		Help: "Concurrent webhook certificate Secret or configuration updates rejected by optimistic concurrency.",
+	})
 )
 
 func init() {
@@ -69,7 +77,31 @@ func init() {
 
 	utilruntime.Must(hav1.AddToScheme(scheme))
 	utilruntime.Must(hav1alpha1.AddToScheme(scheme))
+	crmetrics.Registry.MustRegister(webhookCertificateConflicts)
 	// +kubebuilder:scaffold:scheme
+}
+
+// conflictObservingClient counts certificate-rotator write conflicts; the
+// cert-controller retries them on the next reconcile, while the metric makes
+// repeated contention visible.
+type conflictObservingClient struct {
+	client.Client
+}
+
+func (c conflictObservingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	err := c.Client.Update(ctx, obj, opts...)
+	if apierrors.IsConflict(err) {
+		webhookCertificateConflicts.Inc()
+	}
+	return err
+}
+
+type rotatorManager struct {
+	ctrl.Manager
+}
+
+func (m rotatorManager) GetClient() client.Client {
+	return conflictObservingClient{Client: m.Manager.GetClient()}
 }
 
 // getenvOr returns the value of the environment variable key, or def when unset.
@@ -532,7 +564,7 @@ func main() {
 				setupLog.Error(err, "unable to ensure webhook serving-cert Secret")
 				os.Exit(1)
 			}
-			if err := rotator.AddRotator(mgr, &rotator.CertRotator{
+			if err := rotator.AddRotator(rotatorManager{mgr}, &rotator.CertRotator{
 				SecretKey:             types.NamespacedName{Namespace: ns, Name: secretName},
 				CertDir:               webhookCertDir,
 				CAName:                "homeassistant-operator-webhook-ca",

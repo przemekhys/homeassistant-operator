@@ -29,6 +29,14 @@ duplicated here beyond the ones used in the common queries:
 `controller` is the reconciler name used at registration, for example
 `homeassistantautomation` or `homeassistantconfiguration`.
 
+## Webhook certificate rotation
+
+| Metric | Type | Labels | Meaning |
+|--------|------|--------|---------|
+| `homeassistant_operator_webhook_certificate_conflicts_total` | counter | — | Concurrent updates to the self-managed webhook certificate Secret or `ValidatingWebhookConfiguration` rejected by optimistic concurrency and retried by cert-controller |
+
+Occasional increments during a multi-replica rollout or certificate rotation are expected and are retried by the certificate controller. A sustained or increasing rate indicates contention between replicas that warrants investigation; readiness checks the local TLS listener and does not validate the remote CA bundle.
+
 ## Domain metrics
 
 ### Reconcile

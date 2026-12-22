@@ -58,6 +58,159 @@ tests:
           count: 1
 
 
+  - it: rejects matching In expression on a hostname pod affinity term
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - key: control-plane
+                    operator: In
+                    values: [controller-manager]
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability.enabled conflicts with a required podAffinity term on kubernetes.io/hostname; each replica must run on a different node"
+
+  - it: allows nonmatching In expression on a hostname pod affinity term
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - key: control-plane
+                    operator: In
+                    values: [dependency]
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          count: 1
+
+  - it: allows NotIn when the operator label is listed in values
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - key: control-plane
+                    operator: NotIn
+                    values: [controller-manager]
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          count: 1
+
+  - it: rejects matching Exists expression on a hostname pod affinity term
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - key: control-plane
+                    operator: Exists
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability.enabled conflicts with a required podAffinity term on kubernetes.io/hostname; each replica must run on a different node"
+
+  - it: allows Exists for a key absent from operator pods
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - key: maintenance
+                    operator: Exists
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          count: 1
+
+  - it: rejects DoesNotExist for a key absent from operator pods
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - key: maintenance
+                    operator: DoesNotExist
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability.enabled conflicts with a required podAffinity term on kubernetes.io/hostname; each replica must run on a different node"
+
+  - it: allows DoesNotExist when the operator label exists
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - key: control-plane
+                    operator: DoesNotExist
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          count: 1
+
+  - it: allows missing labelSelector because null selector matches no pods
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          count: 1
+
+  - it: does not guess unsupported Gt and Lt selector operators
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - key: control-plane
+                    operator: Gt
+                    values: ["0"]
+                  - key: control-plane
+                    operator: Lt
+                    values: ["99"]
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          count: 1
+
   - it: allows required pod affinity to a separate DaemonSet on hostname
     set:
       highAvailability.enabled: true
