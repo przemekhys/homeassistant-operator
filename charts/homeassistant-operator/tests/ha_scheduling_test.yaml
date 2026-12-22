@@ -25,6 +25,9 @@ tests:
       - equal:
           path: spec.strategy.rollingUpdate.maxUnavailable
           value: 1
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /readyz/webhook
 
   - it: preserves compatible user node affinity and preferred anti-affinity
     set:

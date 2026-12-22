@@ -137,7 +137,7 @@ spec:
             periodSeconds: 20
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: {{ if $ha.enabled }}/readyz/webhook{{ else }}/readyz{{ end }}
               port: 8081
             initialDelaySeconds: 5
             periodSeconds: 10

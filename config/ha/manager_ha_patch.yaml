@@ -11,6 +11,11 @@ spec:
       maxUnavailable: 1
   template:
     spec:
+      containers:
+        - name: manager
+          readinessProbe:
+            httpGet:
+              path: /readyz/webhook
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:

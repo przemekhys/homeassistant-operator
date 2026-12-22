@@ -7,6 +7,9 @@ tests:
       - equal:
           path: spec.replicas
           value: 1
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /readyz
 
   - it: preserves existing non-HA replica counts outside the profile
     set:

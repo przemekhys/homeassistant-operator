@@ -13,8 +13,11 @@ package main
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 )
 
 func TestWebhookReadiness(t *testing.T) {
@@ -47,5 +50,18 @@ func TestWebhookReadiness(t *testing.T) {
 func TestWebhookReadinessDisabled(t *testing.T) {
 	if err := webhookReadyCheck(false, nil, nil)(nil); err != nil {
 		t.Fatalf("disabled webhook must not block readiness: %v", err)
+	}
+}
+
+func TestWebhookNamedReadyzCheck(t *testing.T) {
+	registered := make(chan struct{})
+	close(registered)
+	handler := &healthz.Handler{Checks: map[string]healthz.Checker{
+		webhookReadinessCheckName: webhookReadyCheck(true, registered, func(*http.Request) error { return nil }),
+	}}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/"+webhookReadinessCheckName, nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("named webhook readiness endpoint status = %d, want 200", response.Code)
 	}
 }

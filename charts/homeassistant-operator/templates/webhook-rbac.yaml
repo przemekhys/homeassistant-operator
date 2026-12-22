@@ -71,7 +71,8 @@ subjects:
 # Namespace-scoped manager RoleBindings cannot grant cluster-scoped reads, but
 # the HomeAssistant admission validator checks spec.scheduling.priorityClassName
 # against live cluster-scoped PriorityClass objects. Grant only that single get
-# permission for webhook-enabled namespace-scoped installations.
+# permission for webhook-enabled namespace-scoped installations; callers can
+# infer name existence from the admission validation result, not contents.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

@@ -34,6 +34,14 @@ The profile is opt-in and requires exactly three replicas. It renders:
 - existing self-managed certificate bootstrap/rotation and webhook readiness;
   every ready replica, not only the leader, can serve admission.
 
+The HA profile sets the readiness probe to `/readyz/webhook`, which is provided
+only by an operator image with handler and local-TLS readiness. Older images
+answer `/readyz` with process health and return 404 for `/readyz/webhook`, so the
+HA Deployment intentionally keeps those pods NotReady. Upgrade the operator image
+to a matching readiness-capable release before enabling HA; do not treat a
+successful `helm --wait` during a mixed-image rollout as proof that an older
+image serves admission.
+
 The chart's HA preflight evaluates `matchLabels` and the `In`, `NotIn`, `Exists`
 and `DoesNotExist` label-selector operators when checking a required hostname
 `podAffinity` term. Empty selectors match all pods; missing/null selectors match
@@ -171,10 +179,12 @@ validation, not as success.
   default port, but an older image override cannot parse the flag. Upgrade the
   image together with the chart, and roll both back together if an upgrade
   fails. If `metricsNetworkPolicy.enabled=true` governs API-server traffic,
-  temporarily allow both the old and new webhook ports in the NetworkPolicy
-  (or disable that policy during the rollout) until no Ready old endpoint
-  remains on the old port; apply the final single-port policy only after the
-  rollout completes.
+  stage the existing `allow-webhook-traffic` NetworkPolicy with both the old
+  and new webhook ports while retaining its existing `webhook: enabled`
+  namespace-selector restriction; do not remove or disable the policy, because
+  that would also remove the metrics and webhook isolation (and could expose
+  unauthenticated metrics when `metrics.secure=false`). Remove the old port only
+  after no Ready old endpoint remains.
 - **Multiple releases**: two independent operator releases in the same
   namespace contend for the same Lease and are not supported as independent
   installations. Separate namespaces isolate the Leases but do **not** provide

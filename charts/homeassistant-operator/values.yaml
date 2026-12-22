@@ -32,9 +32,10 @@ replicaCount: 1
 
 highAvailability:
   # -- Enable the explicit three-replica operator HA profile. Requires
-  # `replicaCount: 3` and three schedulable nodes; adds required per-release
-  # hostname anti-affinity, a PodDisruptionBudget with minAvailable=2 and
-  # bounded rolling updates. This is operator HA, not Home Assistant HA.
+  # `replicaCount: 3`, three schedulable nodes and an operator image whose
+  # `/readyz/webhook` reports handler and local-TLS readiness; adds required
+  # per-release hostname anti-affinity, a PodDisruptionBudget with minAvailable=2
+  # and bounded rolling updates. This is operator HA, not Home Assistant HA.
   enabled: false
 
 # -- Override the chart name used in resource names.

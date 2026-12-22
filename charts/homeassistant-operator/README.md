@@ -39,8 +39,10 @@ Setting `highAvailability.enabled=true` with `replicaCount: 3` enables the
 supported **operator** HA profile for Helm installations: required per-release
 hostname anti-affinity, a `PodDisruptionBudget` with `minAvailable: 2`, bounded
 rolling updates and admission served by every ready replica after leader
-takeover. It requires three schedulable nodes; otherwise a replica stays
-`Pending`. Operator HA is not high availability of Home Assistant itself.
+takeover. It requires three schedulable nodes and an operator image exposing
+`/readyz/webhook` (older images answer `/readyz` only and are intentionally not
+counted Ready by the HA probe); otherwise a replica stays `Pending`. Operator HA
+is not high availability of Home Assistant itself.
 Every ready replica publishes its own cache-derived snapshot; alert rules and
 the dashboard aggregate snapshots conservatively (a problem seen by any replica
 is surfaced, and the "ready" view takes the minimum). This is not a guarantee
@@ -66,7 +68,7 @@ webhook-enabled release per cluster unless admission is explicitly scoped.
 | affinity | object | `{}` | Affinity rules for the operator pod, e.g. pod anti-affinity to spread replicas across nodes. |
 | configChecksumPort | int | `8099` | TCP port used by the per-instance configuration-checksum sidecar. Change it when host networking is enabled and a node process already listens on 8099. |
 | fullnameOverride | string | `""` | Override the full generated name of every rendered resource. |
-| highAvailability.enabled | bool | `false` | Enable the explicit three-replica operator HA profile. Requires `replicaCount: 3` and three schedulable nodes; adds required per-release hostname anti-affinity, a PodDisruptionBudget with minAvailable=2 and bounded rolling updates. This is operator HA, not Home Assistant HA. |
+| highAvailability.enabled | bool | `false` | Enable the explicit three-replica operator HA profile. Requires `replicaCount: 3`, three schedulable nodes and an operator image whose `/readyz/webhook` reports handler and local-TLS readiness; adds required per-release hostname anti-affinity, a PodDisruptionBudget with minAvailable=2 and bounded rolling updates. This is operator HA, not Home Assistant HA. |
 | image.pullPolicy | string | `"IfNotPresent"` | Image pull policy for the operator container. |
 | image.repository | string | `"ghcr.io/przemekhys/homeassistant-operator"` | Operator container image repository. |
 | image.tag | string | `"1.1.0"` | Image tag. Defaults to the chart's appVersion when empty. |

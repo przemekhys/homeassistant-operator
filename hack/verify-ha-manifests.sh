@@ -25,6 +25,12 @@ assert_ha_profile() {
     echo "❌ ${label}: Deployment must use 3 replicas, maxSurge 0 and maxUnavailable 1 (got ${replicas}/${max_surge}/${max_unavail})" >&2
     return 1
   }
+  local ready_path
+  ready_path="$("$YQ" ea 'select(.kind=="Deployment") | .spec.template.spec.containers[0].readinessProbe.httpGet.path' "$f")"
+  [ "$ready_path" = "/readyz/webhook" ] || {
+    echo "❌ ${label}: HA readiness probe path = '${ready_path}', want '/readyz/webhook'" >&2
+    return 1
+  }
   dep_control="$("$YQ" ea 'select(.kind=="Deployment") | .spec.template.metadata.labels["control-plane"]' "$f")"
   dep_name="$("$YQ" ea 'select(.kind=="Deployment") | .spec.template.metadata.labels["app.kubernetes.io/name"]' "$f")"
   anti_key="$("$YQ" ea 'select(.kind=="Deployment") | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[] | select(.topologyKey=="kubernetes.io/hostname") | .labelSelector.matchLabels["control-plane"]' "$f" | head -1)"
@@ -50,8 +56,10 @@ assert_default_profile() {
   local f="$1" label="$2" pdb_count anti_count
   pdb_count="$("$YQ" ea '[select(.kind=="PodDisruptionBudget")] | length' "$f")"
   anti_count="$("$YQ" ea '[select(.kind=="Deployment") | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[]? | select(.topologyKey=="kubernetes.io/hostname")] | length' "$f")"
-  if [ "$pdb_count" != "0" ] || [ "$anti_count" != "0" ]; then
-    echo "❌ ${label}: single-replica default must not render HA PDB or required hostname anti-affinity" >&2
+  local ready_path
+  ready_path="$("$YQ" ea 'select(.kind=="Deployment") | .spec.template.spec.containers[0].readinessProbe.httpGet.path' "$f")"
+  if [ "$pdb_count" != "0" ] || [ "$anti_count" != "0" ] || [ "$ready_path" != "/readyz" ]; then
+    echo "❌ ${label}: single-replica default must not render HA constraints or the webhook-specific readiness path" >&2
     return 1
   fi
   echo "✅ ${label}: single-replica default remains free of HA constraints"

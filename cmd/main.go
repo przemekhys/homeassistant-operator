@@ -114,6 +114,8 @@ func getenvOr(key, def string) string {
 
 // webhookReadiness gates readiness on registration and a local TLS handshake.
 // It deliberately does not depend on leadership: followers serve admission too.
+const webhookReadinessCheckName = "webhook"
+
 func webhookReadiness(registered <-chan struct{}, server healthz.Checker) healthz.Checker {
 	return func(req *http.Request) error {
 		select {
@@ -678,7 +680,7 @@ func main() {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", webhookReadyCheck(enableWebhooks, webhookRegistered, webhookServer.StartedChecker())); err != nil {
+	if err := mgr.AddReadyzCheck(webhookReadinessCheckName, webhookReadyCheck(enableWebhooks, webhookRegistered, webhookServer.StartedChecker())); err != nil {
 		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}
