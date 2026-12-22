@@ -66,3 +66,35 @@ subjects:
     name: {{ include "homeassistant-operator.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
+{{- if and .Values.webhook.enabled (not (empty .Values.watchNamespaces)) }}
+---
+# Namespace-scoped manager RoleBindings cannot grant cluster-scoped reads, but
+# the HomeAssistant admission validator checks spec.scheduling.priorityClassName
+# against live cluster-scoped PriorityClass objects. Grant only that single get
+# permission for webhook-enabled namespace-scoped installations.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "homeassistant-operator.fullname" . }}-webhook-validation-clusterrole
+  labels:
+    {{- include "homeassistant-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["scheduling.k8s.io"]
+    resources: ["priorityclasses"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "homeassistant-operator.fullname" . }}-webhook-validation-clusterrolebinding
+  labels:
+    {{- include "homeassistant-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "homeassistant-operator.fullname" . }}-webhook-validation-clusterrole
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "homeassistant-operator.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
