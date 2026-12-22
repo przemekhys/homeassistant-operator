@@ -14,14 +14,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -199,4 +203,60 @@ func haWebhookPort(pod *corev1.Pod) (int32, error) {
 		}
 	}
 	return 0, errors.New("named webhook-server port not found on pod")
+}
+
+func haEnsureNamespaceAbsent(ctx context.Context, client kubernetes.Interface, namespace string) error {
+	if _, err := client.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		if err == nil {
+			return fmt.Errorf("test namespace %q must not already exist", namespace)
+		}
+		return fmt.Errorf("check test namespace %q absence: %w", namespace, err)
+	}
+	return nil
+}
+
+func haWriteValuesFile(t *testing.T, values string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(file, []byte(values), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func haHelmCommand(ctx context.Context, target haTestTarget, args ...string) (string, error) {
+	command := append([]string{"helm"}, args...)
+	command = append(command, "--kubeconfig", target.kubeconfig, "--kube-context", target.context)
+	out, err := exec.CommandContext(ctx, command[0], command[1:]...).CombinedOutput()
+	return string(out), err
+}
+
+func haInstallRelease(ctx context.Context, target haTestTarget, namespace, release, chartDir, valuesFile string) error {
+	out, err := haHelmCommand(ctx, target, "install", release, chartDir,
+		"--namespace", namespace, "--create-namespace", "--skip-crds",
+		"--values", valuesFile, "--wait", "--timeout", "4m")
+	if err != nil {
+		return fmt.Errorf("helm install failed: %w: %s", err, out)
+	}
+	return nil
+}
+
+// haCleanupHelm gives uninstall and namespace deletion separate deadlines so a
+// stalled uninstall cannot prevent namespace cleanup.
+func haCleanupHelm(t *testing.T, target haTestTarget, namespace, release string) {
+	t.Helper()
+	uninstallCtx, uninstallCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer uninstallCancel()
+	uninstall := exec.CommandContext(uninstallCtx, "helm", "uninstall", release,
+		"--namespace", namespace, "--kubeconfig", target.kubeconfig, "--kube-context", target.context, "--wait")
+	if out, err := uninstall.CombinedOutput(); err != nil && !strings.Contains(string(out), "not found") {
+		t.Errorf("cleanup helm uninstall %s: %v: %s", release, err, out)
+	}
+	deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer deleteCancel()
+	del := exec.CommandContext(deleteCtx, "kubectl", "--kubeconfig", target.kubeconfig,
+		"--context", target.context, "delete", "namespace", namespace, "--ignore-not-found", "--wait=false")
+	if out, err := del.CombinedOutput(); err != nil {
+		t.Errorf("cleanup namespace %s: %v: %s", namespace, err, out)
+	}
 }

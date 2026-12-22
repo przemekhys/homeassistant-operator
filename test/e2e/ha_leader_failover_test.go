@@ -139,7 +139,13 @@ func TestHALeaderFailover(t *testing.T) {
 	probe := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "ha.homeassistant.io/v1", "kind": "HomeAssistant",
 		"metadata": map[string]interface{}{"name": name, "namespace": target.namespace},
-		"spec":     map[string]interface{}{"version": "stable", "service": map[string]interface{}{"port": int64(8123)}},
+		"spec": map[string]interface{}{
+			"version": "stable",
+			"service": map[string]interface{}{"port": int64(8123)},
+			// Keep the probe workload unschedulable; this scenario only needs
+			// the operator-managed Service, not a running Home Assistant pod.
+			"resources": map[string]interface{}{"requests": map[string]interface{}{"memory": "100Gi"}},
+		},
 	}}
 	if _, err := resource.Create(ctx, probe, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create uniquely named test resource: %v", err)

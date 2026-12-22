@@ -14,8 +14,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -53,11 +51,8 @@ func TestHASchedulingDisruption(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
 	defer cancel()
-	if _, err := client.CoreV1().Namespaces().Get(ctx, target.namespace, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		if err == nil {
-			t.Fatal("disruption-test namespace must not already exist")
-		}
-		t.Fatalf("check disruption-test namespace absence: %v", err)
+	if err := haEnsureNamespaceAbsent(ctx, client, target.namespace); err != nil {
+		t.Fatal(err)
 	}
 	values := fmt.Sprintf(`image:
   repository: %s
@@ -76,32 +71,10 @@ affinity:
             - key: node-role.kubernetes.io/control-plane
               operator: DoesNotExist
 `, os.Getenv("HA_IMAGE_REPO"), os.Getenv("HA_IMAGE_TAG"))
-	valuesFile := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(valuesFile, []byte(values), 0o600); err != nil {
+	valuesFile := haWriteValuesFile(t, values)
+	defer haCleanupHelm(t, target, target.namespace, release)
+	if err := haInstallRelease(ctx, target, target.namespace, release, os.Getenv("HA_CHART_DIR"), valuesFile); err != nil {
 		t.Fatal(err)
-	}
-	defer func() {
-		uninstallCtx, uninstallCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer uninstallCancel()
-		uninstall := exec.CommandContext(uninstallCtx, "helm", "uninstall", release,
-			"--namespace", target.namespace, "--kubeconfig", target.kubeconfig, "--kube-context", target.context, "--wait")
-		if out, err := uninstall.CombinedOutput(); err != nil && !strings.Contains(string(out), "not found") {
-			t.Errorf("cleanup helm uninstall: %v: %s", err, out)
-		}
-		deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer deleteCancel()
-		deleteNS := exec.CommandContext(deleteCtx, "kubectl", "--kubeconfig", target.kubeconfig,
-			"--context", target.context, "delete", "namespace", target.namespace, "--ignore-not-found", "--wait=false")
-		if out, err := deleteNS.CombinedOutput(); err != nil {
-			t.Errorf("cleanup namespace: %v: %s", err, out)
-		}
-	}()
-	install := exec.CommandContext(ctx, "helm", "install", release, os.Getenv("HA_CHART_DIR"),
-		"--namespace", target.namespace, "--create-namespace", "--skip-crds",
-		"--kubeconfig", target.kubeconfig, "--kube-context", target.context,
-		"--values", valuesFile, "--wait", "--timeout", "4m")
-	if out, err := install.CombinedOutput(); err != nil {
-		t.Fatalf("HA helm install failed: %v: %s", err, out)
 	}
 
 	selector := "app.kubernetes.io/instance=" + release + ",control-plane=controller-manager"

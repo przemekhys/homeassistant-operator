@@ -14,14 +14,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -58,11 +55,8 @@ func TestHAUpgrade(t *testing.T) {
 	singleNS := target.namespace + "-single"
 	haNS := target.namespace + "-ha"
 	for _, ns := range []string{singleNS, haNS} {
-		if _, err := client.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-			if err == nil {
-				t.Fatalf("upgrade-test namespace %q must not already exist", ns)
-			}
-			t.Fatalf("check upgrade-test namespace %q absence: %v", ns, err)
+		if err := haEnsureNamespaceAbsent(ctx, client, ns); err != nil {
+			t.Fatal(err)
 		}
 	}
 	chartDir := os.Getenv("HA_CHART_DIR")
@@ -90,33 +84,13 @@ replicaCount: %d
 webhook:
   enabled: false
 %s`, imageRepo, imageTag, map[bool]int{false: 1, true: 3}[ha], haSection)
-		file := filepath.Join(t.TempDir(), "values.yaml")
-		if err := os.WriteFile(file, []byte(values), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return file
+		return haWriteValuesFile(t, values)
 	}
 	runHelm := func(args ...string) {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, "helm", append(args, "--kubeconfig", target.kubeconfig, "--kube-context", target.context)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		out, err := haHelmCommand(ctx, target, args...)
+		if err != nil {
 			t.Fatalf("helm %s failed: %v: %s", strings.Join(args, " "), err, out)
-		}
-	}
-	cleanup := func(ns, release string) {
-		uninstallCtx, uninstallCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer uninstallCancel()
-		uninstall := exec.CommandContext(uninstallCtx, "helm", "uninstall", release,
-			"--namespace", ns, "--kubeconfig", target.kubeconfig, "--kube-context", target.context, "--wait")
-		if out, err := uninstall.CombinedOutput(); err != nil && !strings.Contains(string(out), "not found") {
-			t.Errorf("cleanup helm uninstall %s: %v: %s", release, err, out)
-		}
-		deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer deleteCancel()
-		del := exec.CommandContext(deleteCtx, "kubectl", "--kubeconfig", target.kubeconfig,
-			"--context", target.context, "delete", "namespace", ns, "--ignore-not-found", "--wait=false")
-		if out, err := del.CombinedOutput(); err != nil {
-			t.Errorf("cleanup namespace %s: %v: %s", ns, err, out)
 		}
 	}
 	restConfig := kubeConfigFromTargetForUpgrade(t, target)
@@ -136,8 +110,10 @@ webhook:
 			want = 3
 		}
 		values := installValues(ha)
-		defer cleanup(ns, release)
-		runHelm("install", release, chartDir, "--namespace", ns, "--create-namespace", "--skip-crds", "--values", values, "--wait", "--timeout", "4m")
+		defer haCleanupHelm(t, target, ns, release)
+		if err := haInstallRelease(ctx, target, ns, release, chartDir, values); err != nil {
+			t.Fatal(err)
+		}
 		probe := &unstructured.Unstructured{Object: map[string]interface{}{
 			"apiVersion": "ha.homeassistant.io/v1", "kind": "HomeAssistantConfiguration",
 			"metadata": map[string]interface{}{"name": "upgrade-probe", "namespace": ns},

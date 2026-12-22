@@ -23,14 +23,12 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -95,11 +93,8 @@ func TestHAWebhookCertificateColdStart(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	if _, err := client.CoreV1().Namespaces().Get(ctx, target.namespace, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		if err == nil {
-			t.Fatal("cold-start namespace must not already exist")
-		}
-		t.Fatalf("check cold-start namespace absence: %v", err)
+	if err := haEnsureNamespaceAbsent(ctx, client, target.namespace); err != nil {
+		t.Fatal(err)
 	}
 	values := fmt.Sprintf(`image:
   repository: %s
@@ -127,34 +122,13 @@ affinity:
             control-plane: controller-manager
         topologyKey: kubernetes.io/hostname
 `, os.Getenv("HA_IMAGE_REPO"), os.Getenv("HA_IMAGE_TAG"), provider == "cert-manager", os.Getenv("HA_RELEASE_A"))
-	valuesFile := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(valuesFile, []byte(values), 0o600); err != nil {
+	release := os.Getenv("HA_RELEASE_A")
+	valuesFile := haWriteValuesFile(t, values)
+	defer haCleanupHelm(t, target, target.namespace, release)
+	if err := haInstallRelease(ctx, target, target.namespace, release, os.Getenv("HA_CHART_DIR"), valuesFile); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		uninstallCtx, uninstallCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer uninstallCancel()
-		uninstall := exec.CommandContext(uninstallCtx, "helm", "uninstall", os.Getenv("HA_RELEASE_A"),
-			"--namespace", target.namespace, "--kubeconfig", target.kubeconfig, "--kube-context", target.context, "--wait")
-		if out, err := uninstall.CombinedOutput(); err != nil && !strings.Contains(string(out), "not found") {
-			t.Errorf("cleanup helm uninstall: %v: %s", err, out)
-		}
-		deleteCtx, deleteCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer deleteCancel()
-		deleteNS := exec.CommandContext(deleteCtx, "kubectl", "--kubeconfig", target.kubeconfig,
-			"--context", target.context, "delete", "namespace", target.namespace, "--ignore-not-found", "--wait=false")
-		if out, err := deleteNS.CombinedOutput(); err != nil {
-			t.Errorf("cleanup namespace: %v: %s", err, out)
-		}
-	}()
-	install := exec.CommandContext(ctx, "helm", "install", os.Getenv("HA_RELEASE_A"), os.Getenv("HA_CHART_DIR"),
-		"--namespace", target.namespace, "--create-namespace", "--skip-crds",
-		"--kubeconfig", target.kubeconfig, "--kube-context", target.context,
-		"--values", valuesFile, "--wait", "--timeout", "4m")
-	if out, err := install.CombinedOutput(); err != nil {
-		t.Fatalf("fresh helm install failed: %v: %s", err, out)
-	}
-	runHACertificateScenario(t, target, os.Getenv("HA_RELEASE_A"), provider)
+	runHACertificateScenario(t, target, release, provider)
 }
 
 func runHACertificateScenario(t *testing.T, target haTestTarget, release, provider string) {
