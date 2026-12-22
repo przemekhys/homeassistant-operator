@@ -56,7 +56,7 @@ var _ = Describe("HomeAssistant device passthrough (spec.alpha.devices)", func()
 	})
 
 	Context("buildStatefulSet", func() {
-		It("mounts a single declared device without privileged escalation", func() {
+		It("mounts a single declared device with privileged access", func() {
 			ha := &hav1.HomeAssistant{
 				ObjectMeta: metav1.ObjectMeta{Name: "device-single", Namespace: devicePassthroughTestNamespace},
 				Spec: hav1.HomeAssistantSpec{
@@ -89,7 +89,7 @@ var _ = Describe("HomeAssistant device passthrough (spec.alpha.devices)", func()
 
 			Expect(container.SecurityContext).NotTo(BeNil())
 			Expect(container.SecurityContext.Privileged).NotTo(BeNil())
-			Expect(*container.SecurityContext.Privileged).To(BeFalse())
+			Expect(*container.SecurityContext.Privileged).To(BeTrue())
 		})
 
 		It("honors a distinct containerPath when set", func() {
@@ -184,7 +184,7 @@ var _ = Describe("HomeAssistant device passthrough (spec.alpha.devices)", func()
 									VolumeMounts: []corev1.VolumeMount{
 										{Name: "device-0", MountPath: hostPath},
 									},
-									SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(false)},
+									SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(true)},
 								},
 							},
 						},
@@ -205,7 +205,7 @@ var _ = Describe("HomeAssistant device passthrough (spec.alpha.devices)", func()
 			Expect(needsUpdate(current, desired)).To(BeFalse())
 		})
 
-		It("triggers an update when SecurityContext transitions from unset to privileged:false", func() {
+		It("triggers an update when SecurityContext transitions from unset to privileged:true", func() {
 			current := &appsv1.StatefulSet{
 				Spec: appsv1.StatefulSetSpec{
 					Template: corev1.PodTemplateSpec{
@@ -220,7 +220,33 @@ var _ = Describe("HomeAssistant device passthrough (spec.alpha.devices)", func()
 					Template: corev1.PodTemplateSpec{
 						Spec: corev1.PodSpec{
 							Containers: []corev1.Container{
+								{Name: "home-assistant", SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(true)}},
+							},
+						},
+					},
+				},
+			}
+			Expect(needsUpdate(current, desired)).To(BeTrue())
+		})
+
+		It("triggers an update when SecurityContext transitions from privileged:false to privileged:true", func() {
+			current := &appsv1.StatefulSet{
+				Spec: appsv1.StatefulSetSpec{
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{
+							Containers: []corev1.Container{
 								{Name: "home-assistant", SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(false)}},
+							},
+						},
+					},
+				},
+			}
+			desired := &appsv1.StatefulSet{
+				Spec: appsv1.StatefulSetSpec{
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{
+							Containers: []corev1.Container{
+								{Name: "home-assistant", SecurityContext: &corev1.SecurityContext{Privileged: ptr.To(true)}},
 							},
 						},
 					},

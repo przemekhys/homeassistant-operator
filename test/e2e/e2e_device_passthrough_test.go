@@ -146,10 +146,10 @@ spec:
 			g.Expect(ready).To(Equal("True"))
 		}, utils.RestartTimeout, reconcileInterval).Should(Succeed())
 
-		By("Verifying the container is never privileged")
+		By("Verifying the container is privileged so the device is not blocked by the device cgroup")
 		privileged := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
 			"-o", `jsonpath={.spec.containers[?(@.name=="home-assistant")].securityContext.privileged}`)
-		Expect(privileged).To(Equal("false"), "spec.alpha.devices must set privileged:false explicitly, never leave it unset")
+		Expect(privileged).To(Equal("true"), "spec.alpha.devices must set privileged:true explicitly so host devices are not blocked by the device cgroup")
 
 		By("Verifying both devices are present inside the container at their declared containerPath")
 		// Checking the containerPath (not the default /dev/null, /dev/zero every
