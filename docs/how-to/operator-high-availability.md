@@ -34,6 +34,16 @@ The profile is opt-in and requires exactly three replicas. It renders:
 - existing self-managed certificate bootstrap/rotation and webhook readiness;
   every ready replica, not only the leader, can serve admission.
 
+The chart's HA preflight evaluates `matchLabels` and the `In`, `NotIn`, `Exists`
+and `DoesNotExist` label-selector operators when checking a required hostname
+`podAffinity` term. Empty selectors match all pods; missing/null selectors match
+none. For namespace scope it evaluates explicit `namespaces` and
+`kubernetes.io/metadata.name` constraints; a `namespaceSelector` using other
+namespace labels or unsupported operators is intentionally not treated as a
+definite match (the scheduler still enforces it at runtime). Prefer explicit
+`namespaces` or `kubernetes.io/metadata.name` when you need deterministic
+render-time validation.
+
 ## Enable the profile
 
 Use explicit values; do not place `highAvailability.enabled: true` in a
@@ -94,6 +104,21 @@ that admission validated it: while no webhook replica is reachable Kubernetes
 may accept the object without validation. Strict rejection requires `Fail` and
 at least one ready webhook endpoint. Migration-isolation and migration-execution
 webhooks are always fail-closed independently of the general policy.
+
+### Kustomize overlay
+
+For Kustomize installations, the equivalent opt-in profile is the `config/ha`
+overlay. It builds on `config/default` and adds three replicas, bounded rollout,
+required per-release hostname anti-affinity and the same `minAvailable: 2` PDB:
+
+```sh
+kubectl kustomize config/ha > /tmp/ha-kustomize.yaml
+kubectl apply -k config/ha
+```
+
+The overlay keeps the default `config/default` single-replica behavior unchanged;
+use `config/ha` only when three schedulable nodes are available. Verify its
+rendered constraints with the repository's `make verify-ha-manifests` gate.
 
 ## Verify placement, leadership and admission
 

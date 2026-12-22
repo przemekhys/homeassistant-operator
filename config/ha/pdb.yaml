@@ -1,0 +1,15 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: homeassistant-operator-controller-manager
+  namespace: homeassistant-operator-system
+  labels:
+    control-plane: controller-manager
+    app.kubernetes.io/name: homeassistant-operator
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+      app.kubernetes.io/name: homeassistant-operator
