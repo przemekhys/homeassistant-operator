@@ -24,6 +24,10 @@ bezpieczeństwa; pełny audyt pozostaje w T038.
 
 ## T037: przebiegi rzeczywiste
 
+Poniższe wyniki dotyczą commita `161ba04` przed integracją z nowszym `dev`.
+Po integracji zmienił się sposób odczytu profilu źródła przez workera;
+pełnych przebiegów E2E na zintegrowanej wersji jeszcze nie powtórzono.
+
 - 2026.11.0: pierwszy kompletny przebieg osiągnął `BackupReady`, ale nie
   ukończył restore z powodu braku `get` do docelowego HomeAssistant w roli
   testowego workera. Operacja zakończyła się `Unknown`; nie została ponowiona.
