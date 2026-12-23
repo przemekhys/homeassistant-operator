@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,6 +46,17 @@ func (s *ConfigMapBackupDispatchStore) Claim(ctx context.Context, receipt Backup
 		current.Spec.Target.UID != receipt.TargetUID || current.Spec.ReportID != receipt.ReportID ||
 		current.Spec.BackupScopeDigest != receipt.ScopeDigest || !dispatchBackupApproved(current, receipt) {
 		return false, fmt.Errorf("backup approval changed")
+	}
+	if current.Spec.ExecutionProtocol == "v1" {
+		bound := false
+		for _, request := range current.Spec.ExecutionRequests {
+			if request.Stage == "backup" && request.RequestID == receipt.RequestID && migrationprotocol.ValidateNewRequest(current, request) == nil {
+				bound = true
+			}
+		}
+		if !bound {
+			return false, fmt.Errorf("backup approval changed")
+		}
 	}
 	data, err := json.Marshal(receipt)
 	if err != nil {
@@ -92,7 +104,7 @@ func (s *ConfigMapBackupDispatchStore) SaveAccepted(ctx context.Context, receipt
 	var claimed BackupDispatchReceipt
 	if owner == nil || owner.UID != s.Operation.UID || json.Unmarshal([]byte(cm.Data[backupDispatchReceiptKey]), &claimed) != nil ||
 		claimed.RequestID != receipt.RequestID || claimed.OperationUID != receipt.OperationUID || claimed.TargetUID != receipt.TargetUID ||
-		claimed.ReportID != receipt.ReportID || claimed.ScopeDigest != receipt.ScopeDigest ||
+		claimed.ReportID != receipt.ReportID || claimed.ScopeDigest != receipt.ScopeDigest || claimed.SourceVersion != receipt.SourceVersion ||
 		claimed.Phase != "Dispatching" || claimed.JobID != "" {
 		return fmt.Errorf("dispatch claim does not match")
 	}

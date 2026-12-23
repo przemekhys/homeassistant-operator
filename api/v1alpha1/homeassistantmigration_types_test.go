@@ -9,6 +9,29 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+func TestMigrationPreflightCheckRoundTripsIdentityAndStage(t *testing.T) {
+	for _, result := range []string{"Pass", "Fail", "Unknown"} {
+		t.Run(result, func(t *testing.T) {
+			original := MigrationPreflightCheck{
+				ID: "source-backup", Stage: "backup", Result: result,
+				Reason:      "SourceBackupObservationUnavailable",
+				Remediation: "verify source backup settings", SubjectUID: "source-uid",
+			}
+			data, err := json.Marshal(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded MigrationPreflightCheck
+			if err := json.Unmarshal(data, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if decoded != original {
+				t.Fatalf("check contract changed: %#v", decoded)
+			}
+		})
+	}
+}
+
 func TestMigrationExecutionStatusSerializesOnlyTypedNonSecretFields(t *testing.T) {
 	status := HomeAssistantMigrationStatus{
 		Execution: &MigrationExecutionStatus{

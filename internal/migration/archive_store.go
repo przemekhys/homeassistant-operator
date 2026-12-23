@@ -25,12 +25,32 @@ type ArchiveReceipt struct {
 	Size   int64
 }
 
+// revalidatedDescriptorName is tied to the accepted request, not to an
+// operator-supplied backup ID. It leaves the original immutable object intact.
+func revalidatedDescriptorName(requestID string) string {
+	if !migrationprotocol.ValidDigest(requestID) {
+		return ""
+	}
+	return "migration-revalidated-" + strings.TrimPrefix(requestID, "sha256:")[:40]
+}
+
+// RevalidatedDescriptorName returns the immutable descriptor name reserved for
+// read-only revalidation of the given accepted backup request.
+func RevalidatedDescriptorName(requestID string) string {
+	return revalidatedDescriptorName(requestID)
+}
+
+func descriptorNameMatches(name string, r ha.MigrationExecutionRequest) bool {
+	return name != "" && r.ArchiveStorage != nil &&
+		(name == r.ArchiveStorage.DescriptorName || name == revalidatedDescriptorName(r.RequestID))
+}
+
 // PublishArchiveDescriptor records byte identity after a complete transfer.
 // The immutable ConfigMap is not a proof of backup protection or key validity.
 //
 //nolint:gocyclo // Validation and lifecycle branches are intentionally fail-closed.
 func PublishArchiveDescriptor(ctx context.Context, kube client.Client, scheme *runtime.Scheme, op *ha.HomeAssistantMigration, pvc *corev1.PersistentVolumeClaim, dir, name string, d ArchiveDescriptor) (*corev1.ConfigMap, error) {
-	if ctx == nil || kube == nil || scheme == nil || op == nil || pvc == nil || op.UID == "" || op.Namespace == "" || pvc.Namespace != op.Namespace || string(op.UID) != d.OperationUID || string(pvc.UID) != d.PVCUID || op.Spec.SourceID != d.SourceID || op.Spec.ArchiveStorage == nil || op.Spec.ArchiveStorage.PVCName != pvc.Name || op.Spec.ArchiveStorage.DescriptorName != name {
+	if ctx == nil || kube == nil || scheme == nil || op == nil || pvc == nil || op.UID == "" || op.Namespace == "" || pvc.Namespace != op.Namespace || string(op.UID) != d.OperationUID || string(pvc.UID) != d.PVCUID || op.Spec.SourceID != d.SourceID || op.Spec.ArchiveStorage == nil || op.Spec.ArchiveStorage.PVCName != pvc.Name {
 		return nil, fmt.Errorf("archive identity is invalid")
 	}
 	owner := metav1.GetControllerOf(pvc)
@@ -46,12 +66,12 @@ func PublishArchiveDescriptor(ctx context.Context, kube client.Client, scheme *r
 		return nil, fmt.Errorf("archive PVC unavailable or changed")
 	}
 	currentOwner := metav1.GetControllerOf(currentPVC)
-	if currentOwner == nil || currentOwner.UID != currentOp.UID || currentOp.Spec.SourceID != d.SourceID || currentOp.Spec.ArchiveStorage == nil || currentOp.Spec.ArchiveStorage.PVCName != pvc.Name || currentOp.Spec.ArchiveStorage.DescriptorName != name {
+	if currentOwner == nil || currentOwner.UID != currentOp.UID || currentOp.Spec.SourceID != d.SourceID || currentOp.Spec.ArchiveStorage == nil || currentOp.Spec.ArchiveStorage.PVCName != pvc.Name {
 		return nil, fmt.Errorf("archive operation binding changed")
 	}
 	accepted := false
 	for _, r := range currentOp.Spec.ExecutionRequests {
-		if r.Stage == "backup" && r.RequestID == d.RequestID && r.ScopeDigest == d.ScopeDigest {
+		if r.Stage == "backup" && r.RequestID == d.RequestID && r.ScopeDigest == d.ScopeDigest && descriptorNameMatches(name, r) {
 			accepted = true
 		}
 	}
@@ -68,7 +88,7 @@ func PublishArchiveDescriptor(ctx context.Context, kube client.Client, scheme *r
 //
 //nolint:gocyclo // Validation and lifecycle branches are intentionally fail-closed.
 func ReadArchiveDescriptor(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration, pvc *corev1.PersistentVolumeClaim, dir, name, uid string) (*ArchiveDescriptor, error) {
-	if ctx == nil || reader == nil || op == nil || pvc == nil || op.UID == "" || uid == "" || pvc.Namespace != op.Namespace || op.Spec.ArchiveStorage == nil || op.Spec.ArchiveStorage.PVCName != pvc.Name || op.Spec.ArchiveStorage.DescriptorName != name {
+	if ctx == nil || reader == nil || op == nil || pvc == nil || op.UID == "" || uid == "" || pvc.Namespace != op.Namespace || op.Spec.ArchiveStorage == nil || op.Spec.ArchiveStorage.PVCName != pvc.Name {
 		return nil, fmt.Errorf("archive identity is invalid")
 	}
 	owner := metav1.GetControllerOf(pvc)
@@ -97,7 +117,7 @@ func ReadArchiveDescriptor(ctx context.Context, reader client.Reader, op *ha.Hom
 	}
 	accepted := false
 	for _, r := range op.Spec.ExecutionRequests {
-		if r.Stage == "backup" && r.RequestID == d.RequestID && r.ScopeDigest == d.ScopeDigest {
+		if r.Stage == "backup" && r.RequestID == d.RequestID && r.ScopeDigest == d.ScopeDigest && descriptorNameMatches(name, r) {
 			accepted = true
 		}
 	}

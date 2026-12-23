@@ -12,6 +12,8 @@ import (
 
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
+	"github.com/przemekhys/homeassistant-operator/internal/migration/testutil"
+	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -160,6 +162,49 @@ func TestDispatchBackupOnceRejectsChangedScopeBeforeClaim(t *testing.T) {
 	}
 }
 
+func TestDispatchBackupOnceRechecksAgentScopeAndKey(t *testing.T) {
+	for _, change := range []string{"agent", "scope", "key"} {
+		t.Run(change, func(t *testing.T) {
+			include, password := true, "private-key"
+			config := &haclient.BackupConfig{CreateBackup: haclient.BackupCreateConfig{
+				IncludeDatabase: &include, AgentIDs: []string{"backup.local"}, Password: &password,
+			}}
+			source := &dispatchSource{backupReader: backupReader{config: config, agents: []haclient.BackupAgent{{ID: "backup.local"}}}}
+			digest, err := BackupScopeDigest(observeBackupPreflight(context.Background(), source, "private-token"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "agent":
+				config.CreateBackup.AgentIDs = []string{"backup.other"}
+				source.agents = []haclient.BackupAgent{{ID: "backup.other"}}
+			case "scope":
+				include = false
+			case "key":
+				password = "replacement-key"
+			}
+			scheme := runtime.NewScheme()
+			_ = corev1.AddToScheme(scheme)
+			_ = hav1alpha1.AddToScheme(scheme)
+			op := &hav1alpha1.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "uid"}}
+			kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+			store := &ConfigMapBackupDispatchStore{Client: kube, Scheme: scheme, Operation: op}
+			intent := BackupDispatchReceipt{OperationUID: "uid", TargetUID: "target", ReportID: "report", ScopeDigest: digest}
+			_, err = DispatchBackupOnce(context.Background(), store, source, "private-token", []byte("private-key"), intent)
+			if err == nil || source.calls != 0 {
+				t.Fatalf("changed %s dispatched: calls=%d err=%v", change, source.calls, err)
+			}
+			if strings.Contains(err.Error(), "private-key") || strings.Contains(err.Error(), "private-token") {
+				t.Fatal("error exposed credentials")
+			}
+			cm := &corev1.ConfigMap{}
+			if err := kube.Get(context.Background(), client.ObjectKey{Namespace: op.Namespace, Name: BackupDispatchReceiptName(string(op.UID))}, cm); err == nil {
+				t.Fatal("unsafe preflight created a claim")
+			}
+		})
+	}
+}
+
 func TestBackupClaimRejectsRevokedApproval(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = corev1.AddToScheme(scheme)
@@ -176,6 +221,32 @@ func TestBackupClaimRejectsRevokedApproval(t *testing.T) {
 	cm := &corev1.ConfigMap{}
 	if err := kube.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: BackupDispatchReceiptName("uid")}, cm); err == nil {
 		t.Fatal("claim was created")
+	}
+}
+
+func TestBackupClaimRequiresCurrentBoundAcknowledgement(t *testing.T) {
+	op := testutil.ValidOperation()
+	request := testutil.AcceptedBackupRequest(op)
+	request.BackupCommandAcknowledged = true
+	var err error
+	request.RequestID, err = migrationprotocol.RequestID(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
+	op.Spec.Approvals = []hav1alpha1.MigrationApproval{
+		{ID: "backup", Approved: true, Digest: request.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: request.Target.UID, VerificationDigest: request.VerificationDigest},
+		{ID: "backup-settings-stable", Approved: true, Digest: request.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: request.Target.UID},
+	}
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = hav1alpha1.AddToScheme(scheme)
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+	store := &ConfigMapBackupDispatchStore{Client: kube, Scheme: scheme, Operation: op}
+	claim := BackupDispatchReceipt{RequestID: request.RequestID, OperationUID: request.OperationUID, TargetUID: request.Target.UID,
+		ReportID: request.ReportID, ScopeDigest: request.ScopeDigest, Phase: "Dispatching"}
+	if ok, err := store.Claim(context.Background(), claim); err == nil || ok {
+		t.Fatal("request assertion without current acknowledgement spent a backup claim")
 	}
 }
 

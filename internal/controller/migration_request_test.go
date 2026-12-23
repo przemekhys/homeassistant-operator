@@ -42,6 +42,7 @@ func requestTestObjects(t *testing.T) (client.Client, *hav1alpha1.HomeAssistantM
 	}
 	op := &hav1alpha1.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "operation"}, Spec: hav1alpha1.HomeAssistantMigrationSpec{
 		SourceID: "https://source.example", SourceEndpoint: "https://source.example", Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"}, ReportID: "report", BackupScopeDigest: "scope",
+		SourceWorkload:       &hav1alpha1.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
 		ArchiveStorage:       &hav1alpha1.MigrationArchiveStorage{PVCName: "archive", DescriptorName: "descriptor"},
 		SourceTokenSecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "token"}, Key: "token"},
 		RecoveryKeySecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "key"}, Key: "key"},
@@ -57,6 +58,8 @@ func requestTestObjects(t *testing.T) (client.Client, *hav1alpha1.HomeAssistantM
 	for i := range op.Spec.Approvals {
 		op.Spec.Approvals[i].ScopeDigest = op.Spec.BackupScopeDigest
 		op.Spec.Approvals[i].VerificationDigest = vd
+		op.Spec.Approvals[i].SourceUID = "source-uid"
+		op.Spec.Approvals[i].OperationUID = string(op.UID)
 	}
 	token := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "token", Namespace: "default", UID: "token-uid"}, Data: map[string][]byte{"token": []byte("sensitive-token")}}
 	key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "default", UID: "key-uid"}, Data: map[string][]byte{"key": []byte("sensitive-key")}}

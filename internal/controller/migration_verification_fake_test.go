@@ -129,8 +129,8 @@ func newVerificationFixture(t *testing.T, fake *fakeVerificationHomeAssistant) (
 	op.Spec.Archive = &hav1alpha1.MigrationArchive{BackupID: "backup", AgentID: "backup.local", Digest: archiveDigest}
 	op.Spec.RestoreScopeDigest = "sha256:" + strings.Repeat("d", 64)
 	op.Spec.Approvals = append(op.Spec.Approvals,
-		hav1alpha1.MigrationApproval{ID: "restore", Digest: "sha256:" + strings.Repeat("e", 64), TargetUID: op.Spec.Target.UID, ArchiveDigest: archiveDigest, ScopeDigest: op.Spec.RestoreScopeDigest, VerificationDigest: vd, Approved: true},
-		hav1alpha1.MigrationApproval{ID: "source-stop", Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, Approved: true},
+		hav1alpha1.MigrationApproval{ID: "restore", Digest: "sha256:" + strings.Repeat("e", 64), SourceUID: op.Spec.SourceWorkload.UID, TargetUID: op.Spec.Target.UID, ArchiveDigest: archiveDigest, ScopeDigest: op.Spec.RestoreScopeDigest, VerificationDigest: vd, Approved: true},
+		hav1alpha1.MigrationApproval{ID: "source-stop", Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, SourceUID: op.Spec.SourceWorkload.UID, Approved: true},
 	)
 	if err := base.Update(ctx, op); err != nil {
 		t.Fatal(err)
