@@ -241,7 +241,7 @@ make test-e2e-pod-security                # Pod Security Standards (2 specs)
 make test-e2e-community-repository       # All HACS-style categories and lifecycle (4 specs)
 HA_VERSION=2026.10.4 make test-e2e-backup K3D_CLUSTER_E2E=ha-backup-validation-e2e  # Native backup checks
 make test-e2e-migration-cli              # Packaged migration CLI on an isolated cluster
-make test-e2e-ha                         # Three-replica HA failover, admission, cert rotation, PDB and upgrade (3-agent cluster)
+make test-e2e-ha                         # Operator HA scenarios (3-agent cluster)
 ```
 
 `make test-e2e-ha` runs on a fresh disposable three-agent k3d cluster with an

@@ -32,18 +32,17 @@ supported **operator** HA profile for Helm installations: required per-release
 hostname anti-affinity, a `PodDisruptionBudget` with `minAvailable: 2`, bounded
 rolling updates and admission served by every ready replica after leader
 takeover. It requires three schedulable nodes and an operator image exposing
-`/readyz/webhook` (older images answer `/readyz` only and are intentionally not
-counted Ready by the HA probe); otherwise a replica stays `Pending`. Operator HA
-is not high availability of Home Assistant itself.
+`/readyz/webhook`. Without enough eligible nodes, replicas can remain `Pending`;
+older images without that endpoint remain NotReady. Operator HA is not high
+availability of Home Assistant itself.
 Every ready replica publishes its own cache-derived snapshot; alert rules and
 the dashboard aggregate snapshots conservatively (a problem seen by any replica
-is surfaced, and the "ready" view takes the minimum). This is not a guarantee
-of zero-downtime failover. Do not combine the HA profile with
+is surfaced, and the "ready" view takes the minimum). Do not combine the HA profile with
 `metricsNetworkPolicy.enabled` unless your cluster topology is verified:
 NetworkPolicy blocked webhook admission in the tested k3s topology. With
 `webhook.failurePolicy: Ignore`, a successful write is not proof that admission
-validated it. See the operator high-availability how-to guide for verified
-scope and limits.
+validated it. See the [operator high-availability guide](https://github.com/przemekhys/homeassistant-operator/blob/main/docs/how-to/operator-high-availability.md)
+for verified scope and limits.
 
 Independent operator releases in the same namespace are not supported: they
 contend for the same `a26346d9.homeassistant.io` Lease, so only one release can

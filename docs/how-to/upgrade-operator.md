@@ -63,6 +63,12 @@ then the Helm release:
 Before applying the general procedure, check whether your source and target
 versions have [release-specific upgrade notes](#release-specific-upgrade-notes).
 
+If you change `webhook.port` and an ingress NetworkPolicy controls access to the
+webhook, allow both the old and new ports during the rollout. Keep the existing
+namespace restrictions and remove the old port only after the old endpoints
+have retired. Do not disable the policy as a shortcut: it also protects metrics.
+Use an operator image that supports `--webhook-port` when changing the default.
+
 ```bash
 # 1. Update the CRDs explicitly (Helm does NOT do this on upgrade).
 #    Pull the exact CRDs for the target version and apply them:

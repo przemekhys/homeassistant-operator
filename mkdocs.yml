@@ -103,6 +103,7 @@ nav:
     - Overview: how-to/index.md
     - Install the operator: how-to/install-operator.md
     - Upgrade the operator: how-to/upgrade-operator.md
+    - Run the operator with high availability: how-to/operator-high-availability.md
     - Deploy an instance: how-to/deploy-instance.md
     - Bootstrap an instance: how-to/bootstrap-instance.md
     - Recover the operator credential: how-to/recover-operator-credential.md

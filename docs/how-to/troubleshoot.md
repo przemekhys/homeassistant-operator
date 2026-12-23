@@ -10,6 +10,16 @@ Look up the symptom you are seeing. For the meaning of a particular condition or
 
 - `kubectl` access to the cluster, and the name of the resource that is misbehaving
 
+## Operator HA pods are not ready
+
+If a pod is `Pending`, check its scheduling events with
+`kubectl -n homeassistant-operator-system describe pod <pod-name>`. The HA
+profile requires three eligible nodes with distinct hostname labels.
+
+If a running pod fails its `/readyz/webhook` probe and uses a custom operator
+image, check that the image matches the chart and supports this endpoint.
+Older images do not expose it. Use a matching operator image and chart.
+
 ## Operator does not reconcile resources in a namespace
 
 If the operator ignores `HomeAssistant` (or other) CRs in a given namespace, it is likely running in **namespace-scoped** mode without that namespace in its watch list.
