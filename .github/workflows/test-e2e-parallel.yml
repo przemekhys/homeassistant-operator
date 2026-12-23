@@ -128,6 +128,47 @@ jobs:
   # update, and deletion waits. Keep timeout headroom until cold-run CI timings
   # for the consolidated job are available; see docs/development/testing.md.
 
+  e2e-ha:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v4.3.3
+      - name: Download k3d binary artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: k3d-binary
+          path: /tmp/k3d-bin
+      - name: Install k3d
+        run: |
+          chmod +x /tmp/k3d-bin/k3d
+          echo "/tmp/k3d-bin" >> "$GITHUB_PATH"
+      - name: Download operator image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: operator-image
+      - name: Run HA E2E on three-agent k3d cluster
+        timeout-minutes: 30
+        env:
+          HA_E2E_CLUSTER: e2e-ha
+          HA_E2E_IMG: operator:e2e
+          HA_E2E_SKIP_BUILD: "true"
+          HA_E2E_MEMORY: 8g
+          K3S_VERSION: ${{ env.K3S_VERSION }}
+          CERT_MANAGER_VERSION: ${{ env.CERT_MANAGER_VERSION }}
+        run: |
+          docker load -i operator-e2e.tar
+          make test-e2e-ha
+
   e2e-backup:
     needs: build
     runs-on: ubuntu-latest

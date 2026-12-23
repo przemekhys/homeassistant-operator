@@ -120,8 +120,13 @@ test: manifests generate fmt vet setup-envtest ## Run unit tests.
 # E2E tests use k3d (recommended for k3s-like target environments)
 K3D_CLUSTER_E2E ?= homeassistant-operator-test-e2e
 K3D_MEMORY_E2E ?= 12g
+HA_E2E_CLUSTER ?= ha-operator-e2e
+HA_E2E_IMG ?= operator:ha-e2e
+HA_E2E_MEMORY ?= 8g
 # renovate: datasource=docker depName=rancher/k3s
 K3S_VERSION ?= v1.37.4-k3s1
+# renovate: datasource=github-releases depName=cert-manager/cert-manager
+CERT_MANAGER_VERSION ?= v1.22.0
 # renovate: datasource=docker depName=ghcr.io/home-assistant/home-assistant
 HA_VERSION ?= 2026.12.3
 
@@ -152,6 +157,11 @@ test-e2e: manifests generate fmt vet ginkgo ## Run all E2E tests sequentially (1
 cleanup-test-e2e: ## Tear down the k3d cluster used for e2e tests
 	@echo "Cleaning up k3d cluster $(K3D_CLUSTER_E2E)..."
 	@k3d cluster delete $(K3D_CLUSTER_E2E) 2>/dev/null || true
+
+.PHONY: test-e2e-ha
+test-e2e-ha: manifests generate fmt vet ## Run HA E2E scenarios on a disposable three-agent k3d cluster
+	@if [ "$(HA_E2E_SKIP_BUILD)" != "true" ]; then $(MAKE) docker-build IMG=$(HA_E2E_IMG); fi
+	@HA_E2E_CLUSTER=$(HA_E2E_CLUSTER) HA_E2E_IMG=$(HA_E2E_IMG) HA_E2E_MEMORY=$(HA_E2E_MEMORY) 		K3S_VERSION=$(K3S_VERSION) CERT_MANAGER_VERSION=$(CERT_MANAGER_VERSION) 		HELM_CHART_DIR=$(HELM_CHART_DIR) ./hack/ha-e2e.sh
 
 .PHONY: test-e2e-migration-cli
 test-e2e-migration-cli: build-migrate package-migrate ## Run packaged migration CLI E2E on its own disposable k3d cluster
@@ -530,8 +540,16 @@ helm-docs: helm-docs-bin ## Generate the chart values documentation (README.md) 
 helm-verify-docs: helm-docs-bin ## Fail if the committed chart README drifted from values.yaml (run `make helm-docs`).
 	@HELM_DOCS=$(HELM_DOCS) HELM_CHART_DIR=$(HELM_CHART_DIR) ./hack/verify-helm-docs.sh
 
+.PHONY: verify-ha-manifests
+verify-ha-manifests: kustomize ## Verify Helm and Kustomize HA profiles render the same availability constraints.
+	@KUSTOMIZE=$(KUSTOMIZE) HELM_CHART_DIR=$(HELM_CHART_DIR) ./hack/verify-ha-manifests.sh
+
+.PHONY: verify-chart-negative
+verify-chart-negative: ## Verify invalid chart port/HA configurations fail during rendering.
+	@HELM_CHART_DIR=$(HELM_CHART_DIR) ./hack/verify-chart-negative.sh
+
 .PHONY: helm-verify
-helm-verify: helm-verify-sync helm-verify-equivalence helm-verify-rbac-upgrade verify-network-policy helm-schema-lint helm-unittest helm-verify-docs ## Fast pre-PR gate: all chart checks that do not need a cluster.
+helm-verify: helm-verify-sync helm-verify-equivalence helm-verify-rbac-upgrade verify-network-policy verify-ha-manifests verify-chart-negative helm-schema-lint helm-unittest helm-verify-docs ## Fast pre-PR gate: all chart checks that do not need a cluster.
 
 ## --- End-to-end / packaging ------------------------------------------------------
 

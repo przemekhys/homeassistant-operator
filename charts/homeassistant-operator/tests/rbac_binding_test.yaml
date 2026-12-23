@@ -111,7 +111,7 @@ tests:
         - homeassistant
     asserts:
       - hasDocuments:
-          count: 4
+          count: 6
       - documentIndex: 0
         isKind:
             of: Role
@@ -163,6 +163,26 @@ tests:
               apiGroup: rbac.authorization.k8s.io
               kind: ClusterRole
               name: RELEASE-NAME-homeassistant-operator-webhook-cert-clusterrole
+      - documentIndex: 4
+        isKind:
+            of: ClusterRole
+      - documentIndex: 4
+        equal:
+            path: rules[0]
+            value:
+              apiGroups: ["scheduling.k8s.io"]
+              resources: ["priorityclasses"]
+              verbs: ["get"]
+      - documentIndex: 5
+        isKind:
+            of: ClusterRoleBinding
+      - documentIndex: 5
+        equal:
+            path: subjects[0]
+            value:
+              kind: ServiceAccount
+              name: RELEASE-NAME-homeassistant-operator
+              namespace: NAMESPACE
 
   - it: skips webhook-cert RBAC when watchNamespaces is empty (ClusterRoleBinding already covers it)
     templates:
@@ -171,7 +191,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: skips webhook-cert RBAC when cert-manager provides the serving certificate
+  - it: keeps only priorityclass validation RBAC when cert-manager provides the serving certificate
     templates:
       - webhook-rbac.yaml
     set:
@@ -180,7 +200,20 @@ tests:
       webhook.certManager.enabled: true
     asserts:
       - hasDocuments:
-          count: 0
+          count: 2
+      - documentIndex: 0
+        isKind:
+            of: ClusterRole
+      - documentIndex: 0
+        equal:
+            path: rules[0]
+            value:
+              apiGroups: ["scheduling.k8s.io"]
+              resources: ["priorityclasses"]
+              verbs: ["get"]
+      - documentIndex: 1
+        isKind:
+            of: ClusterRoleBinding
 
   - it: skips webhook-cert RBAC when the webhook is disabled
     templates:

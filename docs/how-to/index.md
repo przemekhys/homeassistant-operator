@@ -11,6 +11,7 @@ see the [explanations](../explanation/index.md).
 
 - [Install the operator](install-operator.md)
 - [Upgrade the operator](upgrade-operator.md)
+- [Run the operator with high availability](operator-high-availability.md)
 
 ## Running an instance
 

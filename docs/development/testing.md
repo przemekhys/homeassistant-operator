@@ -241,7 +241,16 @@ make test-e2e-pod-security                # Pod Security Standards (2 specs)
 make test-e2e-community-repository       # All HACS-style categories and lifecycle (4 specs)
 HA_VERSION=2026.10.4 make test-e2e-backup K3D_CLUSTER_E2E=ha-backup-validation-e2e  # Native backup checks
 make test-e2e-migration-cli              # Packaged migration CLI on an isolated cluster
+make test-e2e-ha                         # Operator HA scenarios (3-agent cluster)
 ```
+
+`make test-e2e-ha` runs on a fresh disposable three-agent k3d cluster with an
+isolated kubeconfig and image; it installs both the shared HA release and the
+required cert-manager dependency, then covers leader failover, admission,
+self-managed and cert-manager certificate rotation, scheduling/PDB disruption,
+Lease isolation and the single-replica/HA Helm upgrade. The GitHub Actions job
+`e2e-ha` runs the same target with the prebuilt operator image; it does not use
+or modify the caller's default kubeconfig.
 
 `test-e2e-critical-a` keeps its eight-minute budget and excludes the labelled
 backup cases. `test-e2e-backup` uses a 15-minute budget with one shared HA
@@ -313,6 +322,7 @@ skip-the-rebuild behavior locally against a pre-built image.
 | `e2e-network-policy` | `network-policy` | 1 | `spec.alpha.networkPolicy` actually restricts traffic, not just that the object exists |
 | `e2e-pod-security` | `pod-security` | 2 | Operator namespace enforces the `restricted` Pod Security Standard |
 | `e2e-community-repository` | `community-repository` | 4 | `HomeAssistantCommunityRepository`: integration download retry and dependent config flow recovery, alpha rejection, all four hot-reload categories, theme ref-update and python_script deletion — one shared HA bootstrap |
+| `e2e-ha` | HA scenario tests (`TestHA*`) | HA scenarios | Three-replica HA failover/admission, self-managed and cert-manager rotation, PDB disruption, Lease isolation and upgrade on a three-agent cluster |
 
 `critical-path` uses the generic `group-a`/`group-b` (and, if a group ever
 fills up, `group-c`, ...) label convention. Its group-a

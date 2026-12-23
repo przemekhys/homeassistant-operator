@@ -26,9 +26,17 @@ migration:
     # Capacity of operator-created restore archive PVCs.
     archiveSize: 1Gi
 
-# -- Number of operator replicas. The operator has no leader election across
-# replicas, so values above 1 are not supported.
+# -- Number of operator replicas. Defaults to 1. The supported high-availability
+# profile requires `highAvailability.enabled=true` together with `replicaCount: 3`.
 replicaCount: 1
+
+highAvailability:
+  # -- Enable the explicit three-replica operator HA profile. Requires
+  # `replicaCount: 3`, three schedulable nodes and an operator image whose
+  # `/readyz/webhook` reports handler and local-TLS readiness; adds required
+  # per-release hostname anti-affinity, a PodDisruptionBudget with minAvailable=2
+  # and bounded rolling updates. This is operator HA, not Home Assistant HA.
+  enabled: false
 
 # -- Override the chart name used in resource names.
 nameOverride: ""
@@ -146,7 +154,10 @@ webhook:
     # (the default) the operator generates and rotates a self-signed certificate and
     # injects the CA itself, so cert-manager is not a dependency.
     enabled: false
-  # -- Port the webhook server listens on inside the operator pod.
+  # -- Port the webhook server listens on inside the operator pod. Changing
+  # this from the default 9443 requires an operator image supporting
+  # `--webhook-port`; with an ingress NetworkPolicy enabled, temporarily allow
+  # both old and new ports during a rollout until old endpoints retire.
   port: 9443
   # -- failurePolicy for the ValidatingWebhookConfiguration. `Ignore` (the default)
   # keeps validation best-effort, so resource creation is never blocked while the

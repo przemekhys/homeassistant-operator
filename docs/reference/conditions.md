@@ -475,7 +475,13 @@ Defaults and tuning:
   suitable for development only.
 - `metrics.networkPolicy.enabled=true` restricts ingress to namespaces labeled
   `metrics: enabled`, matching the Kustomize overlay.
-- The chart documents `replicaCount: 1` and does not claim multi-replica support.
-  When more than one replica runs, each publishes its own snapshot; the alert
-  rules and dashboard conservatively aggregate them, but this is not a statement
-  of supported HA topology.
+- The default is `replicaCount: 1`. The chart supports an opt-in operator HA
+  profile (`highAvailability.enabled=true`, `replicaCount: 3`): all three
+  replicas publish their own snapshots independently of leader election, and
+  alert/dashboard queries conservatively aggregate them (`max by` for problems,
+  `min by` for the healthy view). `leader_election_master_status` identifies the
+  reconciling replica; a missing series or observer snapshot is missing data,
+  not health. Operator HA is not high availability of Home Assistant, and the
+  chart does not claim HA support for unsupported topologies such as combining
+  `metricsNetworkPolicy.enabled` with webhook admission on a CNI that filters
+  API-server traffic.

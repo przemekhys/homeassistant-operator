@@ -1,0 +1,66 @@
+suite: high availability disruption budget
+templates:
+  - templates/pdb.yaml
+tests:
+  - it: does not render a PodDisruptionBudget by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: does not render a PodDisruptionBudget when the HA map is absent
+    set:
+      highAvailability: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: does not render a PodDisruptionBudget outside the HA profile
+    set:
+      replicaCount: 3
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders policy/v1 PDB with two available replicas in HA mode
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: PodDisruptionBudget
+      - equal:
+          path: apiVersion
+          value: policy/v1
+      - equal:
+          path: spec.minAvailable
+          value: 2
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: homeassistant-operator
+            app.kubernetes.io/instance: RELEASE-NAME
+            control-plane: controller-manager
+
+  - it: isolates PDB selection to the release name
+    release:
+      name: release-alpha
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/instance"]
+          value: release-alpha
+
+  - it: isolates another release with its own selector
+    release:
+      name: release-beta
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels["app.kubernetes.io/instance"]
+          value: release-beta

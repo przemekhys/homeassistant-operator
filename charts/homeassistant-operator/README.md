@@ -34,13 +34,31 @@ Prometheus Operator. Alert rules and a Grafana dashboard live in
 kube-state-metrics configuration. See
 [the conditions reference](https://github.com/przemekhys/homeassistant-operator/blob/main/docs/reference/conditions.md#metrics-reference).
 
-About replicas: the chart documents `replicaCount: 1`. The Deployment passes
-`--leader-elect`, but the chart does not claim supported multi-replica Home
-Assistant topology. If more than one replica runs, every replica publishes its
-own cache-derived snapshot; the alert rules and dashboard aggregate them
-conservatively (a problem seen by any replica is surfaced, and the "ready" view
-takes the minimum). This is a safe rendering of divergent data, not a statement
-of HA support.
+About replicas and high availability: `replicaCount: 1` remains the default.
+Setting `highAvailability.enabled=true` with `replicaCount: 3` enables the
+supported **operator** HA profile for Helm installations: required per-release
+hostname anti-affinity, a `PodDisruptionBudget` with `minAvailable: 2`, bounded
+rolling updates and admission served by every ready replica after leader
+takeover. It requires three schedulable nodes and an operator image exposing
+`/readyz/webhook`. Without enough eligible nodes, replicas can remain `Pending`;
+older images without that endpoint remain NotReady. Operator HA is not high
+availability of Home Assistant itself.
+Every ready replica publishes its own cache-derived snapshot; alert rules and
+the dashboard aggregate snapshots conservatively (a problem seen by any replica
+is surfaced, and the "ready" view takes the minimum). Do not combine the HA profile with
+`metricsNetworkPolicy.enabled` unless your cluster topology is verified:
+NetworkPolicy blocked webhook admission in the tested k3s topology. With
+`webhook.failurePolicy: Ignore`, a successful write is not proof that admission
+validated it. See the [operator high-availability guide](https://github.com/przemekhys/homeassistant-operator/blob/main/docs/how-to/operator-high-availability.md)
+for verified scope and limits.
+
+Independent operator releases in the same namespace are not supported: they
+contend for the same `a26346d9.homeassistant.io` Lease, so only one release can
+reconcile. Separate namespaces isolate Leases but not admission authority:
+cluster-scoped migration webhooks match reserved `migration-proxy-*` requests
+across namespaces and each release's handler recognizes only its own operator
+ServiceAccount, so one release can deny writes allowed by another. Run one
+webhook-enabled release per cluster unless admission is explicitly scoped.
 
 ## Values
 
@@ -49,6 +67,7 @@ of HA support.
 | affinity | object | `{}` | Affinity rules for the operator pod, e.g. pod anti-affinity to spread replicas across nodes. |
 | configChecksumPort | int | `8099` | TCP port used by the per-instance configuration-checksum sidecar. Change it when host networking is enabled and a node process already listens on 8099. |
 | fullnameOverride | string | `""` | Override the full generated name of every rendered resource. |
+| highAvailability.enabled | bool | `false` | Enable the explicit three-replica operator HA profile. Requires `replicaCount: 3`, three schedulable nodes and an operator image whose `/readyz/webhook` reports handler and local-TLS readiness; adds required per-release hostname anti-affinity, a PodDisruptionBudget with minAvailable=2 and bounded rolling updates. This is operator HA, not Home Assistant HA. |
 | image.pullPolicy | string | `"IfNotPresent"` | Image pull policy for the operator container. |
 | image.repository | string | `"ghcr.io/przemekhys/homeassistant-operator"` | Operator container image repository. |
 | image.tag | string | `"1.1.0"` | Image tag. Defaults to the chart's appVersion when empty. |
@@ -81,7 +100,7 @@ of HA support.
 | podSecurityContext.runAsNonRoot | bool | `true` | Refuse to start the pod if the image would run as root. |
 | podSecurityContext.seccompProfile.type | string | `"RuntimeDefault"` | Seccomp profile for the pod. `RuntimeDefault` is required by the "restricted" Pod Security Standard. |
 | priorityClassName | string | `""` | PriorityClass for the operator pod, so it is evicted after your workloads rather than before them. |
-| replicaCount | int | `1` | Number of operator replicas. The operator has no leader election across replicas, so values above 1 are not supported. |
+| replicaCount | int | `1` | Number of operator replicas. Defaults to 1. The supported high-availability profile requires `highAvailability.enabled=true` together with `replicaCount: 3`. |
 | resources.limits.cpu | string | `"500m"` | CPU limit for the operator container. |
 | resources.limits.memory | string | `"128Mi"` | Memory limit. Raise it if you validate very large community repositories. |
 | resources.requests.cpu | string | `"10m"` | CPU request for the operator container. |
@@ -101,4 +120,4 @@ of HA support.
 | webhook.certManager.enabled | bool | `false` | Have cert-manager issue the webhook's serving certificate instead of the operator self-managing it. Requires cert-manager to be installed. When false (the default) the operator generates and rotates a self-signed certificate and injects the CA itself, so cert-manager is not a dependency. |
 | webhook.enabled | bool | `true` | Run the validating admission webhook, which checks resource coherence at admission time. Enabled by default; setting this to false runs the operator with `ENABLE_WEBHOOKS=false` and renders no webhook resources. |
 | webhook.failurePolicy | string | `"Ignore"` | failurePolicy for the ValidatingWebhookConfiguration. `Ignore` (the default) keeps validation best-effort, so resource creation is never blocked while the webhook is unavailable — during an operator rollout, for instance. Use `Fail` to reject invalid resources strictly. |
-| webhook.port | int | `9443` | Port the webhook server listens on inside the operator pod. |
+| webhook.port | int | `9443` | Port the webhook server listens on inside the operator pod. Changing this from the default 9443 requires an operator image supporting `--webhook-port`; with an ingress NetworkPolicy enabled, temporarily allow both old and new ports during a rollout until old endpoints retire. |

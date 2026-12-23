@@ -421,7 +421,14 @@ Consequences:
   watched namespaces has no data, which is not the same as being healthy.
 - With more than one replica, each publishes its own snapshot. Aggregating queries use
   `max by` to surface a problem and `min by` for the healthy view, so one replica cannot
-  override another.
+  override another. The supported HA profile uses three replicas with a
+  `minAvailable: 2` PDB; use the `a26346d9.homeassistant.io` Lease and pod readiness
+  to observe the active leader and surviving endpoints. Missing series or an
+  unsynchronized observer mean missing data, not a healthy state.
+- With `webhook.failurePolicy: Ignore`, an accepted write is not evidence that
+  admission validation ran while the webhook was unavailable; use `Fail` when
+  strict rejection is required. Migration-isolation and migration-execution
+  webhooks remain fail-closed regardless of the general setting.
 
 ## Change to readiness
 
@@ -593,7 +600,9 @@ histogram.
   that a signal will be added.
 - Reconcile metrics are per process: a restart resets them, and with more than one
   replica each replica reports its own. `leader_election_master_status` tells you which
-  replica is actually reconciling.
+  replica is actually reconciling; correlate it with the Lease holder
+  `a26346d9.homeassistant.io` and ready endpoints. Missing scrapes or an
+  unsynchronized observer are not healthy.
 - Home Assistant call metrics carry only closed labels: `controller`, `operation`,
   `result` and `status_class`. They do not carry a URL, response body, raw status code or
   error text, so the exact rejected field comes from `status.conditions` and the log.
