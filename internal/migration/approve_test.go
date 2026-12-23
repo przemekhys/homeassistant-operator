@@ -83,6 +83,7 @@ func TestApproveStageBindsCurrentOperationAndPreservesOtherFields(t *testing.T) 
 		Spec: hav1alpha1.HomeAssistantMigrationSpec{
 			Target:            hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
 			SourceID:          "source-id",
+			SourceWorkload:    &hav1alpha1.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
 			ReportID:          "sha256:report",
 			BackupScopeDigest: "sha256:backup",
 			Verification: []hav1alpha1.MigrationVerificationItem{{
