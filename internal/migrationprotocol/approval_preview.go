@@ -73,8 +73,8 @@ func NewApprovalPreview(op *hav1alpha1.HomeAssistantMigration, approvalID string
 func validateApprovalBindings(p ApprovalPreview) error {
 	switch p.ApprovalID {
 	case "backup-settings-stable", "backup":
-		if p.ScopeDigest == "" {
-			return fmt.Errorf("%s approval requires backup scope binding", p.ApprovalID)
+		if p.SourceUID == "" || p.ScopeDigest == "" {
+			return fmt.Errorf("%s approval requires source and backup scope bindings", p.ApprovalID)
 		}
 	case "source-stop":
 		if p.SourceUID == "" {
