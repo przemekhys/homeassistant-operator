@@ -1,7 +1,8 @@
 # Wyniki lokalnej walidacji
 
-Data: 2026-12-23. Wyniki dotyczą bieżącego checkoutu, nie stanowią dowodu
-rzeczywistego restore ani zgodności dowolnych wersji Home Assistant.
+Data: 2026-12-23. Poniższe wyniki lokalne dotyczą commita `161ba04` przed
+integracją z nowszym `dev`; nie stanowią dowodu rzeczywistego restore ani
+zgodności dowolnych wersji Home Assistant na zintegrowanej gałęzi.
 
 | Kontrola | Wynik |
 |---|---|
