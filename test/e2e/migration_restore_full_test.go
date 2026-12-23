@@ -121,20 +121,26 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 	// backup generate/upload/restore commands and proves network isolation.
 	create(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "counter", Namespace: ns}, Data: map[string]string{"proxy.py": backupCounterProxy}})
 	no := false
-	create(&corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: ns, Labels: map[string]string{"app": "backup-source"}},
-		Spec: corev1.PodSpec{
-			AutomountServiceAccountToken: &no,
-			Containers: []corev1.Container{
-				{Name: "ha", Image: migrationHAImage(), VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
-				{Name: "counter", Image: migrationHAImage(), Command: []string{"python", "/test/proxy.py"}, VolumeMounts: []corev1.VolumeMount{{Name: "counter", MountPath: "/test", ReadOnly: true}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8124)}}, PeriodSeconds: 1}},
-			},
-			Volumes: []corev1.Volume{
-				{Name: "config", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-				{Name: "counter", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "counter"}}}},
-			},
+	replicas := int32(1)
+	sourceWorkload := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: ns},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "backup-source"}},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "backup-source"}}, Spec: corev1.PodSpec{
+				AutomountServiceAccountToken: &no,
+				Containers: []corev1.Container{
+					{Name: "ha", Image: migrationHAImage(), VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
+					{Name: "counter", Image: migrationHAImage(), Command: []string{"python", "/test/proxy.py"}, VolumeMounts: []corev1.VolumeMount{{Name: "counter", MountPath: "/test", ReadOnly: true}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8124)}}, PeriodSeconds: 1}},
+				},
+				Volumes: []corev1.Volume{
+					{Name: "config", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+					{Name: "counter", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "counter"}}}},
+				},
+			}},
 		},
-	})
+	}
+	create(sourceWorkload)
 	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "source-isolation", Namespace: ns}, Spec: networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "backup-source"}}, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}, Ingress: []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "ha.homeassistant.io/migration-worker", Operator: metav1.LabelSelectorOpExists}}}}, {PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"role": "trusted-probe"}}}}}}, Egress: []networkingv1.NetworkPolicyEgressRule{}}}
 	create(policy)
 	service := &corev1.Service{}
@@ -158,19 +164,21 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 	// worker-egress is created after the target Service exists, because it must
 	// allow the target Service ClusterIP. A PodSelector alone does not match the
 	// virtual Service IP on the worker's egress path.
+	sourcePod := &corev1.Pod{}
 	backupEventually(t, ctx, func() bool {
-		p := &corev1.Pod{}
-		if kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: "source"}, p) != nil {
+		pods := &corev1.PodList{}
+		if kube.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels{"app": "backup-source"}) != nil || len(pods.Items) != 1 {
 			return false
 		}
-		for _, condition := range p.Status.Conditions {
+		for _, condition := range pods.Items[0].Status.Conditions {
 			if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+				*sourcePod = pods.Items[0]
 				return true
 			}
 		}
 		return false
 	}, "source proxy ready")
-	endpoint, stopSource := backupPortForward(t, ctx, ns, "source", 8124)
+	endpoint, stopSource := backupPortForward(t, ctx, ns, sourcePod.Name, 8124)
 	defer stopSource()
 	api := haclient.NewClient(endpoint)
 	backupEventually(t, ctx, func() bool { return api.CheckAPIReady(ctx) == nil }, "source API ready")
@@ -186,8 +194,7 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 	}); err != nil {
 		t.Fatal("backup settings failed")
 	}
-	sourcePod := &corev1.Pod{}
-	if err := kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: "source"}, sourcePod); err != nil {
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(sourceWorkload), sourceWorkload); err != nil {
 		t.Fatal(err)
 	}
 	for _, allowed := range []bool{false, true} {
@@ -302,6 +309,7 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 			ReportID:          report.ID,
 			Target:            ha.MigrationTarget{Name: "target", UID: targetUID},
 			BackupScopeDigest: scope,
+			SourceWorkload:    &ha.MigrationSourceWorkload{Kind: "Deployment", Name: sourceWorkload.Name, UID: string(sourceWorkload.UID)},
 			ArchiveStorage:    &ha.MigrationArchiveStorage{PVCName: "archive", DescriptorName: "descriptor"},
 			Verification:      projection,
 			SourceTokenSecretRef: &corev1.SecretKeySelector{
@@ -312,13 +320,18 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 				LocalObjectReference: corev1.LocalObjectReference{Name: "recovery-key"},
 				Key:                  "key",
 			},
-			Approvals: []ha.MigrationApproval{
-				{ID: "backup", Approved: true, Digest: report.ID, TargetUID: targetUID, ScopeDigest: scope, VerificationDigest: vd},
-				{ID: "backup-settings-stable", Approved: true, Digest: report.ID, TargetUID: targetUID, ScopeDigest: scope, VerificationDigest: vd},
-			},
 		},
 	}
 	create(op)
+	if _, err := migration.ApproveStage(ctx, kube, ns, op.Name, "backup-settings-stable"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migration.ApproveStage(ctx, kube, ns, op.Name, "backup", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(op), op); err != nil {
+		t.Fatal(err)
+	}
 	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "source-token", Namespace: ns}, Data: map[string][]byte{"token": []byte(token)}})
 	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "recovery-key", Namespace: ns}, Data: map[string][]byte{"key": []byte(password)}})
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: ns}}
@@ -429,12 +442,16 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantProfile, ok := migration.ArchiveProfileForVersion(migrationHAVersion())
-	if !ok {
-		t.Fatalf("HA version %s has no archive profile", migrationHAVersion())
+	assertObservedArchiveProfile(t, migrationHAVersion(), evidence.Validation)
+	sourceEvidence, err := migration.ReadBackupSourceEvidence(ctx, kube, op, backupRequest)
+	if err != nil || sourceEvidence.HomeAssistantVersion != migrationHAVersion() {
+		t.Fatalf("source version evidence does not match the test image: %v", err)
 	}
-	if evidence.Validation == nil || evidence.Validation.Profile != wantProfile {
-		t.Fatal("archive validation missing")
+	for _, mode := range []string{"descriptor-owner", "descriptor-digest"} {
+		reader := substitutedArchiveReader{Reader: kube, mode: mode}
+		if _, _, err := migration.ReadValidatedBackupEvidence(ctx, reader, op, backupRequest); err == nil {
+			t.Fatalf("substituted %s accepted before restore", mode)
+		}
 	}
 	var counts map[string]int
 	backupGetJSON(t, endpoint+"/counts", &counts)
@@ -451,15 +468,20 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 	op.Spec.Archive = &ha.MigrationArchive{BackupID: evidence.JobID, AgentID: "backup.local", Digest: evidence.Digest}
 	op.Spec.RestoreScopeDigest = scope
 	op.Spec.Approvals = append(op.Spec.Approvals,
-		ha.MigrationApproval{ID: "restore", Approved: true, Digest: evidence.Digest, TargetUID: targetUID, ArchiveDigest: evidence.Digest, ScopeDigest: scope, VerificationDigest: vd},
-		ha.MigrationApproval{ID: "source-stop", Approved: true, Digest: op.Spec.ReportID, TargetUID: targetUID, ArchiveDigest: evidence.Digest, ScopeDigest: scope, VerificationDigest: vd},
+		ha.MigrationApproval{ID: "restore", Approved: true, SourceUID: string(sourceWorkload.UID), Digest: evidence.Digest, TargetUID: targetUID, ArchiveDigest: evidence.Digest, ScopeDigest: scope, VerificationDigest: vd},
+		ha.MigrationApproval{ID: "source-stop", Approved: true, SourceUID: string(sourceWorkload.UID), Digest: op.Spec.ReportID, TargetUID: targetUID, ArchiveDigest: evidence.Digest, ScopeDigest: scope, VerificationDigest: vd},
 	)
 	if err := kube.Update(ctx, op); err != nil {
 		t.Fatal(err)
 	}
 	// Stop only this disposable source. The target is still stopped; the
 	// isolated reconciler must not start it before the upload request is accepted.
-	if err := kube.Delete(ctx, sourcePod); err != nil {
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(sourceWorkload), sourceWorkload); err != nil {
+		t.Fatal(err)
+	}
+	stopped := int32(0)
+	sourceWorkload.Spec.Replicas = &stopped
+	if err := kube.Update(ctx, sourceWorkload); err != nil {
 		t.Fatal(err)
 	}
 
@@ -579,6 +601,39 @@ func TestMigrationRestoreFullOnCluster(t *testing.T) {
 	restoreAssertSingleStage(t, ctx, kube, ns, "backup", backupRequest.RequestID)
 	restoreAssertSingleStage(t, ctx, kube, ns, "upload", uploadRequest.RequestID)
 	restoreAssertSingleStage(t, ctx, kube, ns, "restore", restoreRequest.RequestID)
+}
+
+// substitutedArchiveReader changes only what the verifier sees. It never
+// updates or deletes the real immutable descriptor in the test cluster.
+type substitutedArchiveReader struct {
+	client.Reader
+	mode string
+}
+
+func (r substitutedArchiveReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := r.Reader.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	cm, ok := obj.(*corev1.ConfigMap)
+	if !ok || cm.Data["descriptor.json"] == "" {
+		return nil
+	}
+	switch r.mode {
+	case "descriptor-owner":
+		cm.OwnerReferences = nil
+	case "descriptor-digest":
+		var descriptor migration.ArchiveDescriptor
+		if err := json.Unmarshal([]byte(cm.Data["descriptor.json"]), &descriptor); err != nil {
+			return err
+		}
+		descriptor.Digest = "sha256:" + strings.Repeat("0", 64)
+		raw, err := json.Marshal(descriptor)
+		if err != nil {
+			return err
+		}
+		cm.Data["descriptor.json"] = string(raw)
+	}
+	return nil
 }
 
 // restoreReadHomeAssistantUID reads the UID assigned by the API server.
