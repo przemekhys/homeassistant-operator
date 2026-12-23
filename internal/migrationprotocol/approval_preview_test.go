@@ -16,6 +16,7 @@ func TestBackupApprovalPreviewDisclosesUnconfirmedCommand(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{UID: types.UID("operation"), ResourceVersion: "1"},
 		Spec: hav1alpha1.HomeAssistantMigrationSpec{
 			Target: hav1alpha1.MigrationTarget{UID: "target"}, BackupScopeDigest: "sha256:backup",
+			SourceWorkload: &hav1alpha1.MigrationSourceWorkload{UID: "source"},
 			Verification: []hav1alpha1.MigrationVerificationItem{{
 				Kind: "TodoItems", ID: "todo", ExpectedDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			}},
@@ -127,6 +128,8 @@ func TestApprovalPreviewRequiresEveryStageSpecificBinding(t *testing.T) {
 		mutate func(*hav1alpha1.HomeAssistantMigration)
 	}{
 		{"backup", func(op *hav1alpha1.HomeAssistantMigration) { op.Spec.BackupScopeDigest = "" }},
+		{"backup", func(op *hav1alpha1.HomeAssistantMigration) { op.Spec.SourceWorkload = nil }},
+		{"backup-settings-stable", func(op *hav1alpha1.HomeAssistantMigration) { op.Spec.SourceWorkload = nil }},
 		{"source-stop", func(op *hav1alpha1.HomeAssistantMigration) { op.Spec.SourceWorkload = nil }},
 		{"restore", func(op *hav1alpha1.HomeAssistantMigration) { op.Spec.RestoreScopeDigest = "" }},
 		{"resume", func(op *hav1alpha1.HomeAssistantMigration) { op.Status.Execution.Verification.ResultDigest = "" }},

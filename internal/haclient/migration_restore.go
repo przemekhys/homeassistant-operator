@@ -59,6 +59,72 @@ type onboardingBackupInfoResponse struct {
 	LastActionEvent json.RawMessage `json:"last_action_event"`
 }
 
+// MigrationOnboardingCoreVersion reads the narrow onboarding proxy projection.
+// The caller must separately establish the proxy's target and transport binding.
+func (c *Client) MigrationOnboardingCoreVersion(ctx context.Context) (string, error) {
+	endpoint, err := c.migrationOnboardingURL("/api/migration/core-version")
+	if err != nil {
+		return "", fmt.Errorf("target version observation unavailable")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", fmt.Errorf("target version observation unavailable")
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("target version observation unavailable")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("target version observation unavailable")
+	}
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, 4097))
+	decoder.DisallowUnknownFields()
+	var body struct {
+		Version string `json:"version"`
+	}
+	if err := decoder.Decode(&body); err != nil || !observedCoreVersionPattern.MatchString(body.Version) {
+		return "", fmt.Errorf("target version observation unavailable")
+	}
+	if decoder.Decode(&struct{}{}) != io.EOF {
+		return "", fmt.Errorf("target version observation unavailable")
+	}
+	return body.Version, nil
+}
+
+// ObserveMigrationRestoreRoute reports only whether the proxy saw a 405
+// advertising POST. It is not a guarantee of restore capability or success.
+func (c *Client) ObserveMigrationRestoreRoute(ctx context.Context) error {
+	endpoint, err := c.migrationOnboardingURL("/api/migration/restore-route")
+	if err != nil {
+		return fmt.Errorf("restore route observation unavailable")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("restore route observation unavailable")
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("restore route observation unavailable")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("restore route observation unavailable")
+	}
+	decoder := json.NewDecoder(io.LimitReader(resp.Body, 4097))
+	decoder.DisallowUnknownFields()
+	var body struct {
+		PostAdvertised *bool `json:"postAdvertised"`
+	}
+	if err := decoder.Decode(&body); err != nil || body.PostAdvertised == nil || !*body.PostAdvertised {
+		return fmt.Errorf("restore route observation unavailable")
+	}
+	if decoder.Decode(&struct{}{}) != io.EOF {
+		return fmt.Errorf("restore route observation unavailable")
+	}
+	return nil
+}
+
 // UploadMigrationBackup streams a protected archive to an un-onboarded target.
 // The archive is never copied into memory and neither its path nor its contents
 // are included in returned errors.

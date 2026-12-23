@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
@@ -212,10 +213,6 @@ func (o *backupArchiveObservation) publishValidatedFile(ctx context.Context, e B
 	if err != nil {
 		return err
 	}
-	profile, ok := ArchiveProfileForVersion(e.HomeAssistantVersion)
-	if !ok {
-		return UnsupportedVersionError(e.HomeAssistantVersion)
-	}
 	ed, err := migrationprotocol.Digest(e)
 	if err != nil {
 		return err
@@ -225,17 +222,66 @@ func (o *backupArchiveObservation) publishValidatedFile(ctx context.Context, e B
 		JobID: e.JobID, BackupID: e.BackupID, AgentID: e.AgentID, PVCUID: string(o.pvc.UID), Filename: "backup.tar",
 		Size: stored.Size, Digest: stored.Digest, ScopeDigest: o.request.ScopeDigest, DatabaseIncluded: e.IncludeDatabase, Protected: true,
 		Validation: &ArchiveValidation{
-			Profile: profile, ValidatorVersion: ArchiveValidatorVersion, CiphertextDigest: stored.Digest,
+			Profile: stored.Profile, ValidatorVersion: ArchiveValidatorVersion, CiphertextDigest: stored.Digest,
 			SourceEvidenceDigest: ed, KeyRef: *o.request.RecoveryKey, PayloadAuthenticated: true, StructureValid: true,
 		},
 	}
 	if _, err := ReadWorkerRequest(ctx, o.kube, o.op.Namespace, o.op.Name, "backup", o.request.RequestID); err != nil {
 		return err
 	}
+	// Historical descriptors are immutable. Reuse an independently verified
+	// descriptor for the same bytes rather than rewriting its legacy profile.
+	existingCM := &corev1.ConfigMap{}
+	err = o.kube.Get(ctx, client.ObjectKey{Namespace: o.op.Namespace, Name: o.request.ArchiveStorage.DescriptorName}, existingCM)
+	if err == nil {
+		if existing, _, err := ReadValidatedBackupEvidence(ctx, o.kube, o.op, o.request); err == nil &&
+			existing.Digest == stored.Digest && existing.Size == stored.Size {
+			return nil
+		}
+		if !incompleteDescriptorMatches(existingCM, o.op, e, d) {
+			return fmt.Errorf("archive evidence incomplete or inconsistent; independent revalidation required")
+		}
+		_, err = PublishArchiveDescriptor(ctx, o.kube, o.scheme, o.op, o.pvc, o.dir, revalidatedDescriptorName(o.request.RequestID), d)
+		return err
+	}
+	if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("archive descriptor unavailable")
+	}
 	_, err = PublishArchiveDescriptor(
 		ctx, o.kube, o.scheme, o.op, o.pvc, o.dir, o.request.ArchiveStorage.DescriptorName, d,
 	)
 	return err
+}
+
+// incompleteDescriptorMatches permits only missing validation fields. Foreign
+// identities or contradictory evidence must never be repaired by substitution.
+func incompleteDescriptorMatches(cm *corev1.ConfigMap, op *ha.HomeAssistantMigration, source BackupSourceEvidence, expected ArchiveDescriptor) bool {
+	if cm == nil || op == nil || !ownedImmutableEvidence(cm, op) {
+		return false
+	}
+	var old ArchiveDescriptor
+	if migrationprotocol.Decode([]byte(cm.Data["descriptor.json"]), &old) != nil {
+		return false
+	}
+	validation := old.Validation
+	old.Validation = nil
+	expectedValidation := expected.Validation
+	expected.Validation = nil
+	if !reflect.DeepEqual(old, expected) || expectedValidation == nil {
+		return false
+	}
+	if validation == nil {
+		return true
+	}
+	legacy, _ := ArchiveProfileForVersion(source.HomeAssistantVersion)
+	if validation.Profile != "" && validation.Profile != expectedValidation.Profile && validation.Profile != legacy ||
+		validation.ValidatorVersion != "" && validation.ValidatorVersion != expectedValidation.ValidatorVersion ||
+		validation.CiphertextDigest != "" && validation.CiphertextDigest != expectedValidation.CiphertextDigest ||
+		validation.SourceEvidenceDigest != "" && validation.SourceEvidenceDigest != expectedValidation.SourceEvidenceDigest ||
+		validation.KeyRef != (ha.MigrationSecretIdentity{}) && validation.KeyRef != expectedValidation.KeyRef {
+		return false
+	}
+	return true
 }
 
 // Only fixed reason codes are persisted. Transport errors and response bodies

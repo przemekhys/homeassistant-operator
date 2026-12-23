@@ -378,6 +378,7 @@ func observeBoundArchiveStorage(ctx context.Context, reader client.Reader, op *h
 // describe the interactive CLI caller, not the controller service account.
 func ObservePreflight(ctx context.Context, reader client.Reader, op *hav1alpha1.HomeAssistantMigration) []hav1alpha1.MigrationPreflightCheck {
 	checks := ObservePreparationResources(ctx, reader, op)
+	checks = append(checks, ObserveSourceBackup(ctx, reader, op))
 	checks = append(checks, observeTargetReadiness(ctx, reader, op))
 	checks = append(checks, observeTargetCapability())
 	checks = append(checks, backupCommandCheck(), archiveProfileCheck(op))
@@ -417,13 +418,19 @@ func EvaluateObservedPreflightForStage(checks []hav1alpha1.MigrationPreflightChe
 		SchemaVersion: "migration-preflight/v1",
 		Checks:        append([]hav1alpha1.MigrationPreflightCheck(nil), checks...),
 	}
+	switch stage {
+	case "", "backup", "upload", "restore":
+	default:
+		result.Reasons = []string{"migration execution stage is invalid"}
+		return result
+	}
 	if len(checks) == 0 {
 		result.Reasons = []string{"preflight evidence is unknown"}
 		return result
 	}
 	seen := make(map[string]struct{}, len(checks))
 	for _, check := range checks {
-		if strings.TrimSpace(check.ID) == "" {
+		if strings.TrimSpace(check.ID) == "" || strings.TrimSpace(check.ID) != check.ID {
 			result.Reasons = append(result.Reasons, "preflight check identity is missing")
 			continue
 		}
@@ -442,9 +449,9 @@ func EvaluateObservedPreflightForStage(checks []hav1alpha1.MigrationPreflightChe
 			continue
 		}
 		if check.Result != "Pass" {
-			reason := strings.TrimSpace(check.Reason)
+			reason := safePreflightReason(check.Reason)
 			if reason == "" {
-				reason = check.ID + " is not proven"
+				reason = safePreflightID(check.ID) + " is not proven"
 			}
 			result.Reasons = append(result.Reasons, reason)
 		}
@@ -456,6 +463,9 @@ func EvaluateObservedPreflightForStage(checks []hav1alpha1.MigrationPreflightChe
 // PreflightCheckRequired permits only the explicitly identified pre-backup
 // exceptions. Metadata alone never authorises skipping an unrelated check.
 func PreflightCheckRequired(op *hav1alpha1.HomeAssistantMigration, stage string, check hav1alpha1.MigrationPreflightCheck) bool {
+	if sourceBackupNoLongerRequired(op, stage, check) {
+		return false
+	}
 	if (stage == "upload" || stage == "restore") && check.ID == "backup-command" &&
 		check.Stage == "backup" && check.Result == "Unknown" && check.Reason == "CommandAvailabilityUnconfirmed" &&
 		op != nil && migrationprotocol.ValidateAccepted(op) == nil {
@@ -488,10 +498,30 @@ func PreflightCheckRequired(op *hav1alpha1.HomeAssistantMigration, stage string,
 	return true
 }
 
+func sourceBackupNoLongerRequired(op *hav1alpha1.HomeAssistantMigration, stage string, check hav1alpha1.MigrationPreflightCheck) bool {
+	if (stage == "upload" || stage == "restore") && check.ID == "source-backup" &&
+		check.Stage == "backup" && check.Result == "Unknown" &&
+		(check.Reason == "SourceBackupObservationUnavailable" || check.Reason == "SourceVersionUncomparableOrUnavailable") &&
+		op != nil && migrationprotocol.ValidateAccepted(op) == nil {
+		for _, request := range op.Spec.ExecutionRequests {
+			if request.Stage != "backup" {
+				continue
+			}
+			for _, dispatch := range op.Spec.ExecutionDispatches {
+				if dispatch.Stage == "backup" && dispatch.RequestID == request.RequestID {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // PreflightInput contains read-only observations used to decide whether a
 // migration may be prepared. Missing or unsupported evidence blocks progress.
 type PreflightInput struct {
 	HomeAssistantVersion string
+	SourceBackupProven   bool
 	// Stage is backup, upload, or restore. An empty stage represents
 	// preparation before backup approval.
 	Stage string
@@ -514,12 +544,44 @@ type PreflightResult struct {
 	FreshChecks      []hav1alpha1.MigrationPreflightCheck `json:"freshChecks,omitempty"`
 }
 
+func safePreflightID(value string) string {
+	if value == "credentials" {
+		return value
+	}
+	return safeObservationText(value)
+}
+
+func safePreflightReason(value string) string {
+	switch value {
+	case "CredentialsUnavailable", "CredentialVersionChanged":
+		return value
+	default:
+		return safeObservationText(value)
+	}
+}
+
 // ExplainPreflightChecks adds a safe fallback for older controller statuses and
 // fresh checks that lack a specific next step. It never changes the verdict.
 func ExplainPreflightChecks(checks []hav1alpha1.MigrationPreflightCheck) []hav1alpha1.MigrationPreflightCheck {
 	explained := append([]hav1alpha1.MigrationPreflightCheck(nil), checks...)
 	for i := range explained {
 		check := &explained[i]
+		check.ID = safePreflightID(check.ID)
+		check.Reason = safePreflightReason(check.Reason)
+		check.Remediation = safeObservationText(check.Remediation)
+		if check.Remediation == "Redacted" {
+			check.Remediation = ""
+		}
+		switch check.Result {
+		case "Pass", "Fail", "Unknown":
+		default:
+			check.Result, check.Reason, check.Remediation = "Unknown", "InvalidCheckResult", ""
+		}
+		switch check.Stage {
+		case "", "all", "preparation", "backup", "upload", "restore":
+		default:
+			check.Stage, check.Result, check.Reason, check.Remediation = "all", "Unknown", "InvalidCheckStage", ""
+		}
 		if check.Stage == "" {
 			// A historical status may not record a stage. "all" is
 			// conservative and does not infer a subject identity.
@@ -557,8 +619,11 @@ func ExplainPreflightChecks(checks []hav1alpha1.MigrationPreflightCheck) []hav1a
 func EvaluatePreflight(input PreflightInput) PreflightResult {
 	var reasons []string
 
-	if !SupportedHomeAssistantVersion(input.HomeAssistantVersion) {
-		reasons = append(reasons, UnsupportedVersionRemediation(input.HomeAssistantVersion))
+	if CheckVersionDirection(input.HomeAssistantVersion, input.HomeAssistantVersion) != nil {
+		reasons = append(reasons, "source Home Assistant version is unavailable or not comparable")
+	}
+	if !input.SourceBackupProven {
+		reasons = append(reasons, "source backup capabilities are not proven")
 	}
 	if !input.StorageProvisionable {
 		reasons = append(reasons, "target storage is not provisionable")
@@ -640,7 +705,7 @@ func ReadPreflight(ctx context.Context, kube client.Reader, namespace, name stri
 		}
 		seen := make(map[string]bool, len(status.Checks))
 		for _, check := range status.Checks {
-			if strings.TrimSpace(check.ID) == "" || seen[check.ID] {
+			if strings.TrimSpace(check.ID) == "" || strings.TrimSpace(check.ID) != check.ID || seen[check.ID] {
 				result.Ready = false
 				result.Reasons = append(result.Reasons, "preflight check identity is invalid or duplicated")
 				continue
@@ -655,9 +720,9 @@ func ReadPreflight(ctx context.Context, kube client.Reader, namespace, name stri
 			}
 			if check.Result != "Pass" && PreflightCheckRequired(operation, stage, check) {
 				result.Ready = false
-				reason := check.Reason
+				reason := safePreflightReason(check.Reason)
 				if reason == "" {
-					reason = check.ID + " is " + strings.ToLower(check.Result)
+					reason = safePreflightID(check.ID) + " is " + strings.ToLower(check.Result)
 				}
 				result.Reasons = append(result.Reasons, reason)
 			}

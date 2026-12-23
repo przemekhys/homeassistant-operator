@@ -381,12 +381,10 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantProfile, ok := migration.ArchiveProfileForVersion(migrationHAVersion())
-	if !ok {
-		t.Fatalf("HA version %s has no archive profile", migrationHAVersion())
-	}
-	if d.Validation == nil || d.Validation.Profile != wantProfile {
-		t.Fatal("archive validation missing")
+	assertObservedArchiveProfile(t, migrationHAVersion(), d.Validation)
+	sourceEvidence, err := migration.ReadBackupSourceEvidence(ctx, kube, op, r)
+	if err != nil || sourceEvidence.HomeAssistantVersion != migrationHAVersion() {
+		t.Fatalf("source version evidence does not match the test image: %v", err)
 	}
 	var counts map[string]int
 	backupGetJSON(t, endpoint+"/counts", &counts)

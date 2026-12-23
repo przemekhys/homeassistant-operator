@@ -27,6 +27,22 @@ type archiveMetadataExpectation struct {
 	Slug            string
 	IncludeDatabase bool
 	Date            string
+	SourceVersion   string
+}
+
+// detectedArchiveProfile identifies the bytes validated by this reader; it is
+// not a claim about a particular Home Assistant version or successful restore.
+const detectedArchiveProfile = "ha-metadata-v2-securetar-v3-gzip-tar-v1"
+
+// detectArchiveProfile publishes a format identifier only after the complete
+// archive, authenticated payload and bounded structure have passed validation.
+// The caller remains responsible for provenance and authorisation.
+func detectArchiveProfile(ctx context.Context, src io.Reader, password []byte, expected archiveMetadataExpectation) (string, string, int64, error) {
+	digest, size, err := validateArchiveProfile(ctx, src, password, expected)
+	if err != nil {
+		return "", "", 0, err
+	}
+	return detectedArchiveProfile, digest, size, nil
 }
 
 // validateArchiveProfile validates a bounded profile, hashing exactly the
@@ -125,8 +141,11 @@ func validateArchiveMetadata(data []byte, expected archiveMetadataExpectation) e
 	if migrationprotocol.Decode(data, &m) != nil {
 		return errInvalidArchiveStructure
 	}
-	if m.Version != 2 || !SupportedHomeAssistantVersion(m.HomeAssistant.Version) {
+	if m.Version != 2 || CheckVersionDirection(m.HomeAssistant.Version, m.HomeAssistant.Version) != nil {
 		return errUnsupportedArchiveProfile
+	}
+	if expected.SourceVersion != "" && m.HomeAssistant.Version != expected.SourceVersion {
+		return errInvalidArchiveStructure
 	}
 	if (expected.Date != "" && m.Date != expected.Date) || m.Slug != expected.Slug || m.Type != "partial" ||
 		m.Compressed == nil || !*m.Compressed || m.Protected == nil || !*m.Protected ||

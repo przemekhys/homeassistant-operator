@@ -140,6 +140,64 @@ func TestMigrationOnboardingRejectsUnsafeTargetAndIncompleteInputs(t *testing.T)
 	}
 }
 
+func TestMigrationOnboardingCoreVersionIsBoundedAndReadOnly(t *testing.T) {
+	for _, tt := range []struct {
+		name, body string
+		status     int
+		ok         bool
+	}{
+		{"valid", `{"version":"2027.1.0"}`, http.StatusOK, true},
+		{"missing", `{}`, http.StatusOK, false},
+		{"unknown fields", `{"version":"2027.1.0","extra":"private-token"}`, http.StatusOK, false},
+		{"unavailable", `private-token`, http.StatusBadGateway, false},
+		{"trailing data", `{"version":"2027.1.0"}{}`, http.StatusOK, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/migration/core-version" || r.URL.RawQuery != "" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.String())
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+			got, err := NewClient(server.URL).MigrationOnboardingCoreVersion(context.Background())
+			if (err == nil) != tt.ok || tt.ok && got != "2027.1.0" || err != nil && strings.Contains(err.Error(), "private-token") {
+				t.Fatalf("version=%q err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestMigrationOnboardingRestoreRouteIsNotRestoreProof(t *testing.T) {
+	for _, tt := range []struct {
+		name, body string
+		status     int
+		ok         bool
+	}{
+		{"advertised", `{"postAdvertised":true}`, http.StatusOK, true},
+		{"false", `{"postAdvertised":false}`, http.StatusOK, false},
+		{"missing", `{}`, http.StatusOK, false},
+		{"unknown fields", `{"postAdvertised":true,"other":"private-token"}`, http.StatusOK, false},
+		{"unavailable", `private-token`, http.StatusBadGateway, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/migration/restore-route" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.String())
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+			err := NewClient(server.URL).ObserveMigrationRestoreRoute(context.Background())
+			if (err == nil) != tt.ok || err != nil && strings.Contains(err.Error(), "private-token") {
+				t.Fatalf("route observation err=%v", err)
+			}
+		})
+	}
+}
+
 func TestMigrationOnboardingInfoRejectsAmbiguousOrUnboundEvidence(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"backups":[{"backup_id":"id","database_included":true,"homeassistant_included":true,"homeassistant_version":"2026.11.0","folders":[],"agents":{"agent":{"protected":true,"size":7}}},{"backup_id":"id","database_included":true,"homeassistant_included":true,"homeassistant_version":"2026.11.0","folders":[],"agents":{"agent":{"protected":true,"size":7}}}],"state":"idle","last_action_event":null}`))

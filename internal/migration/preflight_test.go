@@ -2,6 +2,7 @@ package migration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -420,6 +421,7 @@ func TestObserveArchiveProvisioningRequiresSingleDefaultProvisioner(t *testing.T
 func TestPreflightFailsClosedForUnsupportedOrUnprovenInputs(t *testing.T) {
 	ready := PreflightInput{
 		HomeAssistantVersion: "2026.11.0",
+		SourceBackupProven:   true,
 		StorageProvisionable: true,
 		SupportedLayout:      true,
 		CredentialsReadable:  true,
@@ -434,7 +436,8 @@ func TestPreflightFailsClosedForUnsupportedOrUnprovenInputs(t *testing.T) {
 		name   string
 		mutate func(*PreflightInput)
 	}{
-		{"wrong version", func(in *PreflightInput) { in.HomeAssistantVersion = "2026.10.0" }},
+		{"uncomparable version", func(in *PreflightInput) { in.HomeAssistantVersion = "2026.10.0-rc.1" }},
+		{"source backup unproven", func(in *PreflightInput) { in.SourceBackupProven = false }},
 		{"storage unavailable", func(in *PreflightInput) { in.StorageProvisionable = false }},
 		{"layout unsupported", func(in *PreflightInput) { in.SupportedLayout = false }},
 		{"unknown stage", func(in *PreflightInput) { in.Stage = "unsupported" }},
@@ -455,6 +458,7 @@ func TestPreflightFailsClosedForUnsupportedOrUnprovenInputs(t *testing.T) {
 func TestPreflightAllowsRunningSourceForBackupWithoutIsolationProbe(t *testing.T) {
 	input := PreflightInput{
 		HomeAssistantVersion: "2026.11.0",
+		SourceBackupProven:   true,
 		Stage:                "backup",
 		StorageProvisionable: true,
 		SupportedLayout:      true,
@@ -466,9 +470,22 @@ func TestPreflightAllowsRunningSourceForBackupWithoutIsolationProbe(t *testing.T
 	}
 }
 
+func TestPreflightAcceptsUnlistedStableVersionOnlyWithBackupEvidence(t *testing.T) {
+	input := PreflightInput{HomeAssistantVersion: "2027.1.0", SourceBackupProven: true,
+		StorageProvisionable: true, SupportedLayout: true, CredentialsReadable: true, PermissionsReadable: true}
+	if result := EvaluatePreflight(input); !result.Ready {
+		t.Fatalf("new version rejected solely by number: %#v", result)
+	}
+	input.SourceBackupProven = false
+	if result := EvaluatePreflight(input); result.Ready {
+		t.Fatal("version alone proved source backup capabilities")
+	}
+}
+
 func TestPreflightRequiresReadableCredentialsAndPermissions(t *testing.T) {
 	ready := PreflightInput{
 		HomeAssistantVersion: "2026.11.0",
+		SourceBackupProven:   true,
 		StorageProvisionable: true,
 		SupportedLayout:      true,
 		CredentialsReadable:  true,
@@ -638,6 +655,13 @@ func TestStageAwarePreflightDoesNotSkipRequiredUnknownChecks(t *testing.T) {
 	}
 }
 
+func TestStageAwarePreflightRejectsUnknownExecutionStage(t *testing.T) {
+	checks := []hav1alpha1.MigrationPreflightCheck{{ID: "execution-readiness", Stage: "all", Result: "Pass"}}
+	if result := EvaluateObservedPreflightForStage(checks, "restroe"); result.Ready {
+		t.Fatal("invalid execution stage produced ready preflight")
+	}
+}
+
 func TestObservePreflightReportsPendingArchiveAndUnconfirmedCommand(t *testing.T) {
 	op := &hav1alpha1.HomeAssistantMigration{}
 	checks := ObservePreflight(context.Background(), nil, op)
@@ -648,6 +672,10 @@ func TestObservePreflightReportsPendingArchiveAndUnconfirmedCommand(t *testing.T
 	if check := found["backup-command"]; check.Result != "Unknown" || check.Stage != "backup" ||
 		check.Reason != "CommandAvailabilityUnconfirmed" || check.Remediation == "" {
 		t.Fatalf("missing unconfirmed command check: %#v", check)
+	}
+	if check := found["source-backup"]; check.Result != "Unknown" || check.Stage != "backup" ||
+		check.Reason != "SourceBackupObservationUnavailable" || check.Remediation == "" {
+		t.Fatalf("missing source backup observation: %#v", check)
 	}
 	if check := found["archive-profile"]; check.Result != "Unknown" || check.Stage != "restore" ||
 		check.Reason != "ArchivePending" || check.Remediation == "" {
@@ -666,9 +694,12 @@ func TestReadPreflightExemptsOnlyBoundBackupWarnings(t *testing.T) {
 	}
 	op.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
 	op.Spec.Approvals = []hav1alpha1.MigrationApproval{
-		{ID: "backup", Approved: true, Digest: request.ReportID, ScopeDigest: request.ScopeDigest,
+		{ID: "backup", Approved: true, SourceUID: testutil.SourceUID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest,
 			TargetUID: request.Target.UID, VerificationDigest: request.VerificationDigest, BackupCommandAcknowledged: true},
-		{ID: "backup-settings-stable", Approved: true, Digest: request.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: request.Target.UID},
+		{ID: "backup-settings-stable", Approved: true, SourceUID: testutil.SourceUID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: request.Target.UID},
+	}
+	for i := range op.Spec.Approvals {
+		op.Spec.Approvals[i].OperationUID = string(op.UID)
 	}
 	op.Status.Execution = &hav1alpha1.MigrationExecutionStatus{Preflight: &hav1alpha1.MigrationPreflightStatus{
 		Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{
@@ -715,6 +746,25 @@ func TestBackupCommandWarningIsNotRequiredAfterAcceptedBackup(t *testing.T) {
 	}
 }
 
+func TestStoppedSourceObservationDoesNotBlockLaterStageAfterDispatch(t *testing.T) {
+	op := testutil.ValidOperation()
+	request := testutil.AcceptedBackupRequest(op)
+	op.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
+	check := hav1alpha1.MigrationPreflightCheck{ID: "source-backup", Stage: "backup", Result: "Unknown", Reason: "SourceVersionUncomparableOrUnavailable"}
+	if !PreflightCheckRequired(op, "restore", check) {
+		t.Fatal("source check skipped before backup dispatch")
+	}
+	op.Spec.ExecutionAttempts = []hav1alpha1.MigrationExecutionAttempt{{Stage: "backup", RequestID: request.RequestID}}
+	op.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{{Stage: "backup", RequestID: request.RequestID}}
+	if PreflightCheckRequired(op, "restore", check) {
+		t.Fatal("unreachable stopped source blocked a later stage")
+	}
+	check.ID = "isolation"
+	if !PreflightCheckRequired(op, "restore", check) {
+		t.Fatal("source exception skipped an unrelated check")
+	}
+}
+
 func TestReadPreflightRejectsStaleOrEmptyChecks(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := hav1alpha1.AddToScheme(scheme); err != nil {
@@ -746,6 +796,56 @@ func TestReadPreflightRejectsStaleOrEmptyChecks(t *testing.T) {
 				t.Fatalf("controller and fresh checks were not distinguished: %#v", got)
 			}
 		})
+	}
+}
+
+func TestReadPreflightRedactsControllerReasonAndRemediation(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", Generation: 1},
+		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
+			ObservedGeneration: 1, Preflight: &hav1alpha1.MigrationPreflightStatus{Ready: false,
+				Checks: []hav1alpha1.MigrationPreflightCheck{{ID: "source", Stage: "backup", Result: "Unknown",
+					Reason: "token=private-value", Remediation: "open https://secret.example/private-value"}}}}},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+	result, err := ReadPreflight(context.Background(), kube, "home", "migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"private-value", "secret.example", "token="} {
+		if strings.Contains(string(body), secret) {
+			t.Fatalf("preflight exposed sensitive controller text: %q", secret)
+		}
+	}
+}
+
+func TestExplainPreflightRetainsCredentialReasonWithoutSensitiveText(t *testing.T) {
+	checks := ExplainPreflightChecks([]hav1alpha1.MigrationPreflightCheck{{
+		ID: "credentials", Result: "Unknown", Reason: "CredentialVersionChanged",
+		Remediation: "verify referenced credentials and retry",
+	}})
+	if len(checks) != 1 || checks[0].Reason != "CredentialVersionChanged" || checks[0].Remediation == "" || checks[0].Remediation == "Redacted" {
+		t.Fatalf("credential remediation lost: %#v", checks)
+	}
+}
+
+func TestExplainPreflightNormalisesInvalidStatusWithoutGrantingReadiness(t *testing.T) {
+	checks := ExplainPreflightChecks([]hav1alpha1.MigrationPreflightCheck{
+		{ID: "target", Result: "Unexpected", Stage: "restore"},
+		{ID: "source-backup", Result: "Pass", Stage: "restroe"},
+	})
+	for _, check := range checks {
+		if check.Result != "Unknown" || check.Reason == "" || check.Remediation == "" {
+			t.Fatalf("malformed check projected as valid: %#v", check)
+		}
 	}
 }
 

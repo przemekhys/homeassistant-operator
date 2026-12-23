@@ -10,6 +10,7 @@ import (
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	migrationpkg "github.com/przemekhys/homeassistant-operator/internal/migration"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -146,6 +147,15 @@ func startProductionMigrationWorker(ctx context.Context, kube client.Client, rea
 			return notReady("source stop is not verified")
 		}
 	}
+	if err := migrationprotocol.ValidateNewRequest(fresh, request); err != nil {
+		return notReady("migration approval or bindings are unavailable or changed")
+	}
+	if request.Stage == "backup" && migrationpkg.VerifyBackupRetryOrigin(ctx, reader, fresh) != nil {
+		return notReady("backup retry origin is unavailable or changed")
+	}
+	if request.Stage == "backup" && verifyBackupSourceIdentity(ctx, reader, fresh) != nil {
+		return notReady("source identity is unavailable or changed")
+	}
 	jobOp := fresh.DeepCopy()
 	if op.Annotations["ha.homeassistant.io/migration-trusted-homelab-http"] == "true" {
 		if jobOp.Annotations == nil {
@@ -156,8 +166,29 @@ func startProductionMigrationWorker(ctx context.Context, kube client.Client, rea
 	return startMigrationWorkerWithJobOperation(ctx, kube, scheme, fresh, jobOp, request, image, serviceAccount, pvcName, true)
 }
 
-// Until live target capability evidence is implemented, preserve the
-// pre-existing version qualification for the destructive continuation.
+func verifyBackupSourceIdentity(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration) error {
+	if reader == nil || op == nil || op.Spec.SourceWorkload == nil || op.Spec.SourceWorkload.UID == "" {
+		return fmt.Errorf("source identity unavailable")
+	}
+	ref := op.Spec.SourceWorkload
+	var object client.Object
+	switch ref.Kind {
+	case "Deployment":
+		object = &appsv1.Deployment{}
+	case "StatefulSet":
+		object = &appsv1.StatefulSet{}
+	default:
+		return fmt.Errorf("source identity unavailable")
+	}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: ref.Name}, object); err != nil ||
+		string(object.GetUID()) != ref.UID || !object.GetDeletionTimestamp().IsZero() {
+		return fmt.Errorf("source identity unavailable")
+	}
+	return nil
+}
+
+// The declaration is a preliminary check only. The restore worker separately
+// observes the running target and verifies the direction against source evidence.
 func checkRestoreTargetCompatibility(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration) error {
 	if reader == nil || op == nil || op.Namespace == "" || op.Spec.Target.Name == "" || op.Spec.Target.UID == "" {
 		return fmt.Errorf("target identity unavailable")
@@ -165,7 +196,7 @@ func checkRestoreTargetCompatibility(ctx context.Context, reader client.Reader, 
 	target := &hav1.HomeAssistant{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: op.Spec.Target.Name}, target); err != nil ||
 		string(target.UID) != op.Spec.Target.UID || !target.DeletionTimestamp.IsZero() ||
-		!migrationpkg.SupportedHomeAssistantVersion(target.Spec.Version) {
+		migrationpkg.CheckVersionDirection(target.Spec.Version, target.Spec.Version) != nil {
 		return fmt.Errorf("target restore capability is unavailable or unconfirmed")
 	}
 	return nil

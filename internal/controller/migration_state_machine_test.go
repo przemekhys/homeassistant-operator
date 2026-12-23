@@ -3,11 +3,14 @@ package controller
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	"github.com/przemekhys/homeassistant-operator/internal/migration/testutil"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,6 +47,59 @@ func TestMigrationModelReceiptStates(t *testing.T) {
 				t.Fatalf("phase=%s want %s", phase, tc.phase)
 			}
 		})
+	}
+}
+
+func TestLostReceiptRemainsUnknownAcrossAllStages(t *testing.T) {
+	for _, stage := range []string{"backup", "upload", "restore"} {
+		t.Run(stage, func(t *testing.T) {
+			request := ha.MigrationExecutionRequest{Stage: stage, RequestID: "request", OperationUID: "operation", SourceID: "source", Target: ha.MigrationTarget{UID: "target"}}
+			observation := migrationStageObservation{Stage: stage, RequestID: request.RequestID, OperationUID: request.OperationUID, SourceID: request.SourceID, TargetUID: request.Target.UID, Phase: "Dispatching"}
+			for restart := 0; restart < 2; restart++ {
+				phase, reason := migrationObservedStage(request, observation)
+				if phase != "Unknown" || reason != "DispatchOutcomeUnknown" {
+					t.Fatalf("restart %d: phase=%s reason=%s", restart, phase, reason)
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownBackupAndSeparateOperationRemainIndependentAcrossRestart(t *testing.T) {
+	old := testutil.ValidOperation()
+	request := testutil.AcceptedBackupRequest(old)
+	old.Spec.ExecutionRequests = []ha.MigrationExecutionRequest{request}
+	old.Spec.ExecutionAttempts = []ha.MigrationExecutionAttempt{{Stage: "backup", RequestID: request.RequestID}}
+	old.Spec.ExecutionDispatches = append([]ha.MigrationExecutionAttempt(nil), old.Spec.ExecutionAttempts...)
+	next := testutil.ValidOperation()
+	next.Name, next.UID = "new-operation", "new-uid"
+	oldBefore, nextBefore := old.DeepCopy(), next.DeepCopy()
+	unknown := migrationStageObservation{Phase: "Dispatching", OperationUID: string(old.UID), RequestID: request.RequestID,
+		Stage: "backup", SourceID: request.SourceID, TargetUID: request.Target.UID}
+	observer := &modelTestExecutor{observations: map[string]migrationStageObservation{"backup": unknown}}
+	var wg sync.WaitGroup
+	failures := make(chan string, 20)
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			phase, reason, err := migrationModelPhase(context.Background(), old.DeepCopy(), observer)
+			if err != nil || phase != "Unknown" || reason != "DispatchOutcomeUnknown" {
+				failures <- "old ambiguous backup changed state"
+			}
+			phase, reason, err = migrationModelPhase(context.Background(), next.DeepCopy(), observer)
+			if err != nil || phase != "AwaitingBackupApproval" || reason != "BackupRequestMissing" {
+				failures <- "unapproved separate operation started"
+			}
+		}()
+	}
+	wg.Wait()
+	close(failures)
+	for failure := range failures {
+		t.Error(failure)
+	}
+	if !reflect.DeepEqual(old, oldBefore) || !reflect.DeepEqual(next, nextBefore) {
+		t.Fatal("restart or concurrent observations changed durable history")
 	}
 }
 
@@ -318,7 +374,7 @@ func TestMigrationModelCompleteWorkflow(t *testing.T) {
 	current.Spec.Archive = &ha.MigrationArchive{BackupID: "external-backup", AgentID: "backup.local", Digest: archive}
 	current.Spec.RestoreScopeDigest = scope
 	current.Generation++
-	current.Spec.Approvals = append(current.Spec.Approvals, ha.MigrationApproval{ID: "restore", Approved: true, Digest: "decision", TargetUID: op.Spec.Target.UID, ScopeDigest: scope, ArchiveDigest: archive, VerificationDigest: vd}, ha.MigrationApproval{ID: "source-stop", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID})
+	current.Spec.Approvals = append(current.Spec.Approvals, ha.MigrationApproval{ID: "restore", Approved: true, SourceUID: op.Spec.SourceWorkload.UID, Digest: "decision", TargetUID: op.Spec.Target.UID, ScopeDigest: scope, ArchiveDigest: archive, VerificationDigest: vd}, ha.MigrationApproval{ID: "source-stop", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, SourceUID: op.Spec.SourceWorkload.UID})
 	if err := kube.Update(ctx, current); err != nil {
 		t.Fatal(err)
 	}

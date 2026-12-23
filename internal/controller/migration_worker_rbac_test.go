@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/migration"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -85,6 +86,38 @@ func TestBackupWorkerRBACBindsAcceptedRequest(t *testing.T) {
 	cancelled.Spec.CancelRequested = true
 	if _, _, _, err := BuildBackupWorkerRBAC(kube.Scheme(), cancelled, *r, "worker"); err == nil {
 		t.Fatal("cancelled operation granted worker access")
+	}
+}
+
+func TestRetryWorkerMayOnlyReadNamedOriginalOperation(t *testing.T) {
+	ctx := context.Background()
+	kube, op := requestTestObjects(t)
+	r, err := acceptBackupRequest(ctx, kube, kube, op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(op), op); err != nil {
+		t.Fatal(err)
+	}
+	if err := rbacv1.AddToScheme(kube.Scheme()); err != nil {
+		t.Fatal(err)
+	}
+	op.Spec.RetryOf = &ha.MigrationRetryOrigin{Name: "original", UID: "original-uid", RequestID: r.RequestID}
+	_, role, _, err := BuildBackupWorkerRBAC(kube.Scheme(), op, *r, "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, rule := range role.Rules {
+		if containsName(rule.Resources, "homeassistantmigrations") && containsName(rule.ResourceNames, "original") {
+			if !reflect.DeepEqual(rule.Verbs, []string{"get"}) || len(rule.ResourceNames) != 1 {
+				t.Fatal("original operation permissions are broader than read-only")
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("retry worker cannot read its bound original operation")
 	}
 }
 

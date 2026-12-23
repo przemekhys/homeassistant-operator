@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -18,6 +19,67 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+func TestLegacyDescriptorEvidenceBindings(t *testing.T) {
+	for _, version := range []string{"2026.11.0", "2026.12.2"} {
+		t.Run(version, func(t *testing.T) {
+			key := ha.MigrationSecretIdentity{Name: "key", Key: "password", UID: "key-uid", ResourceVersion: "1"}
+			r := ha.MigrationExecutionRequest{RequestID: "request", SourceID: "source", ScopeDigest: "scope", RecoveryKey: &key}
+			e := BackupSourceEvidence{OperationUID: "operation", SourceID: "source", PVCUID: "pvc", JobID: "job",
+				BackupID: "job", AgentID: "agent", Size: 7, HomeAssistantVersion: version}
+			sourceDigest, err := migrationprotocol.Digest(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile, ok := ArchiveProfileForVersion(version)
+			if !ok {
+				t.Fatal("legacy profile unavailable")
+			}
+			d := ArchiveDescriptor{Version: "v1", OperationUID: e.OperationUID, RequestID: r.RequestID,
+				SourceID: e.SourceID, PVCUID: e.PVCUID, JobID: e.JobID, BackupID: e.BackupID,
+				AgentID: e.AgentID, ScopeDigest: r.ScopeDigest, Size: e.Size, Filename: "backup.tar",
+				Protected: true, Digest: "sha256:" + strings.Repeat("a", 64)}
+			d.Validation = &ArchiveValidation{Profile: profile, ValidatorVersion: ArchiveValidatorVersion,
+				CiphertextDigest: d.Digest, SourceEvidenceDigest: sourceDigest, KeyRef: key, PayloadAuthenticated: true, StructureValid: true}
+			if !validatedDescriptorMatches(d, e, r) {
+				t.Fatal("complete legacy descriptor rejected")
+			}
+			formatDescriptor := d
+			formatValidation := *d.Validation
+			formatValidation.Profile = detectedArchiveProfile
+			formatDescriptor.Validation = &formatValidation
+			if !validatedDescriptorMatches(formatDescriptor, e, r) {
+				t.Fatal("byte-derived format descriptor rejected")
+			}
+			for _, change := range []struct {
+				name string
+				edit func(*ArchiveDescriptor)
+			}{
+				{"PVC", func(d *ArchiveDescriptor) { d.PVCUID = "other" }},
+				{"digest", func(d *ArchiveDescriptor) { d.Digest = "sha256:" + strings.Repeat("b", 64) }},
+				{"request", func(d *ArchiveDescriptor) { d.RequestID = "other" }},
+				{"validator", func(d *ArchiveDescriptor) { d.Validation.ValidatorVersion = "v2" }},
+				{"source evidence", func(d *ArchiveDescriptor) { d.Validation.SourceEvidenceDigest = "" }},
+				{"key", func(d *ArchiveDescriptor) { d.Validation.KeyRef.UID = "other" }},
+				{"missing validation", func(d *ArchiveDescriptor) { d.Validation = nil }},
+			} {
+				t.Run(change.name, func(t *testing.T) {
+					copy := d
+					v := *d.Validation
+					copy.Validation = &v
+					change.edit(&copy)
+					if validatedDescriptorMatches(copy, e, r) {
+						t.Fatal("incomplete or foreign descriptor accepted")
+					}
+				})
+			}
+			r.RecoveryKey = nil
+			if validatedDescriptorMatches(d, e, r) {
+				t.Fatal("missing recovery key accepted")
+			}
+		})
+	}
+}
 
 type descriptorUIDClient struct{ client.Client }
 
@@ -59,6 +121,7 @@ func TestArchiveDescriptorPublicationIsOwnedAndCreateOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := &ha.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "operation"}, Spec: ha.HomeAssistantMigrationSpec{SourceID: "source", ArchiveStorage: &ha.MigrationArchiveStorage{PVCName: "archive", DescriptorName: "descriptor"}, ExecutionRequests: []ha.MigrationExecutionRequest{{Stage: "backup", RequestID: "sha256:" + strings.Repeat("a", 64), ScopeDigest: "sha256:" + strings.Repeat("b", 64)}}}}
+	op.Spec.ExecutionRequests[0].ArchiveStorage = op.Spec.ArchiveStorage.DeepCopy()
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "archive", Namespace: "default", UID: "pvc", OwnerReferences: []metav1.OwnerReference{{APIVersion: ha.GroupVersion.String(), Kind: "HomeAssistantMigration", Name: op.Name, UID: op.UID, Controller: ptrBool(true)}}}}
 	d := ArchiveDescriptor{Version: "v1", OperationUID: "operation", RequestID: "sha256:" + strings.Repeat("a", 64), SourceID: "source", JobID: "ha/job", BackupID: "ha/backup", AgentID: "backup.local", PVCUID: "pvc", Filename: "backup.tar", Size: r.Size, Digest: r.Digest, ScopeDigest: "sha256:" + strings.Repeat("b", 64), Protected: true}
 	kube := descriptorUIDClient{fake.NewClientBuilder().WithScheme(s).WithObjects(op, pvc).Build()}
@@ -72,6 +135,19 @@ func TestArchiveDescriptorPublicationIsOwnedAndCreateOnly(t *testing.T) {
 	read, err := ReadArchiveDescriptor(ctx, kube, op, pvc, dir, cm.Name, string(cm.UID))
 	if err != nil || read.Digest != d.Digest {
 		t.Fatalf("descriptor did not survive reload: %v", err)
+	}
+	if validatedArchiveForRestore(*read) {
+		t.Fatal("incomplete immutable descriptor was accepted for restore")
+	}
+	originalData := cm.Data["descriptor.json"]
+	completed := d
+	completed.Validation = &ArchiveValidation{Profile: ArchiveValidationProfile, ValidatorVersion: ArchiveValidatorVersion}
+	if _, err := PublishArchiveDescriptor(ctx, kube, s, op, pvc, dir, "descriptor", completed); err == nil {
+		t.Fatal("incomplete immutable descriptor was overwritten")
+	}
+	persisted := &corev1.ConfigMap{}
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(cm), persisted); err != nil || persisted.Data["descriptor.json"] != originalData {
+		t.Fatalf("immutable evidence changed: %v", err)
 	}
 	if _, err := ReadArchiveDescriptor(ctx, kube, op, pvc, dir, cm.Name, "foreign-uid"); err == nil {
 		t.Fatal("foreign descriptor accepted")

@@ -65,6 +65,10 @@ func validateSourceEvidence(
 	e BackupSourceEvidence, op *ha.HomeAssistantMigration, r ha.MigrationExecutionRequest,
 	pvc *corev1.PersistentVolumeClaim, receipt *BackupDispatchReceipt,
 ) error {
+	if op == nil || pvc == nil || receipt == nil || receipt.SourceVersion == "" ||
+		e.HomeAssistantVersion != receipt.SourceVersion {
+		return fmt.Errorf("ArchiveProvenanceUnavailable")
+	}
 	if _, err := time.Parse(time.RFC3339Nano, e.Date); err != nil {
 		return fmt.Errorf("ArchiveProvenanceUnavailable")
 	}
@@ -72,7 +76,7 @@ func validateSourceEvidence(
 		e.SourceID != r.SourceID || e.TargetUID != r.Target.UID || e.JobID != receipt.JobID ||
 		e.BackupID != receipt.JobID || !nativeBackupIDPattern.MatchString(e.BackupID) || e.AgentID == "" ||
 		e.PVCUID != string(pvc.UID) || e.ScopeDigest != r.ScopeDigest || e.VerificationDigest != r.VerificationDigest ||
-		e.Size <= 0 || e.Date == "" || !SupportedHomeAssistantVersion(e.HomeAssistantVersion) ||
+		e.Size <= 0 || e.Date == "" || CheckVersionDirection(e.HomeAssistantVersion, e.HomeAssistantVersion) != nil ||
 		r.RecoveryKey == nil || e.KeyRef != *r.RecoveryKey {
 		return fmt.Errorf("ArchiveProvenanceUnavailable")
 	}
@@ -84,10 +88,11 @@ func finalBackupEvidence(
 	r ha.MigrationExecutionRequest, pvc *corev1.PersistentVolumeClaim, receipt *BackupDispatchReceipt,
 ) (BackupSourceEvidence, error) {
 	var e BackupSourceEvidence
-	if details == nil || preflight == nil || r.RecoveryKey == nil {
+	if details == nil || preflight == nil || r.RecoveryKey == nil || receipt == nil || receipt.SourceVersion == "" ||
+		details.Backup.HomeAssistantVersion != receipt.SourceVersion {
 		return e, fmt.Errorf("BackupResultMismatch")
 	}
-	if details.Backup.ID != receipt.JobID || !SupportedHomeAssistantVersion(details.Backup.HomeAssistantVersion) ||
+	if details.Backup.ID != receipt.JobID || CheckVersionDirection(details.Backup.HomeAssistantVersion, details.Backup.HomeAssistantVersion) != nil ||
 		details.Backup.Date == "" || !details.Backup.Automatic || details.AgentErrors == nil ||
 		len(details.AgentErrors) != 0 || !backupResultScopeMatches(details.Backup, preflight) {
 		return e, fmt.Errorf("BackupResultMismatch")

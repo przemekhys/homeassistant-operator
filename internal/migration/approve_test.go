@@ -82,6 +82,7 @@ func TestApproveStageBindsCurrentOperationAndPreservesOtherFields(t *testing.T) 
 		Spec: hav1alpha1.HomeAssistantMigrationSpec{
 			Target:            hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
 			SourceID:          "source-id",
+			SourceWorkload:    &hav1alpha1.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
 			ReportID:          "sha256:report",
 			BackupScopeDigest: "sha256:backup",
 			Verification: []hav1alpha1.MigrationVerificationItem{{
@@ -107,7 +108,7 @@ func TestApproveStageBindsCurrentOperationAndPreservesOtherFields(t *testing.T) 
 	if stored.Spec.SourceID != "source-id" || len(stored.Spec.Approvals) != 1 {
 		t.Fatalf("approval overwrote unrelated fields: %#v", stored.Spec)
 	}
-	if stored.Spec.Approvals[0].Digest != op.Spec.ReportID || !stored.Spec.Approvals[0].BackupCommandAcknowledged {
+	if stored.Spec.Approvals[0].Digest != op.Spec.ReportID || stored.Spec.Approvals[0].SourceUID != "source-uid" || !stored.Spec.Approvals[0].BackupCommandAcknowledged {
 		t.Fatalf("backup approval must bind report: %#v", stored.Spec.Approvals[0])
 	}
 	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup", true); err != nil {
@@ -118,6 +119,45 @@ func TestApproveStageBindsCurrentOperationAndPreservesOtherFields(t *testing.T) 
 	}
 	if len(stored.Spec.Approvals) != 1 {
 		t.Fatalf("duplicate approval: %#v", stored.Spec.Approvals)
+	}
+}
+
+func TestLegacyBackupApprovalRequiresExplicitRenewalForOperationUID(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", UID: "operation"},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{ExecutionProtocol: "v1", ReportID: "report",
+			Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"}, BackupScopeDigest: "sha256:" + strings.Repeat("a", 64),
+			SourceWorkload: &hav1alpha1.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
+			Verification:   []hav1alpha1.MigrationVerificationItem{{Kind: "TodoItems", ID: "todo", ExpectedDigest: "sha256:" + strings.Repeat("a", 64)}}}}
+	vd, err := migrationprotocol.VerificationDigest(op.Spec.Verification)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Spec.Approvals = []hav1alpha1.MigrationApproval{
+		{ID: "backup", Approved: true, Digest: op.Spec.ReportID, SourceUID: "source-uid", TargetUID: "target-uid", ScopeDigest: op.Spec.BackupScopeDigest, VerificationDigest: vd},
+		{ID: "backup-settings-stable", Approved: true, Digest: op.Spec.ReportID, SourceUID: "source-uid", TargetUID: "target-uid", ScopeDigest: op.Spec.BackupScopeDigest, VerificationDigest: vd},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup"); err == nil {
+		t.Fatal("legacy approval renewed without explicit acknowledgement")
+	}
+	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup-settings-stable"); err != nil {
+		t.Fatalf("explicit settings approval could not be renewed: %v", err)
+	}
+	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup", true); err != nil {
+		t.Fatalf("explicit backup approval could not be renewed: %v", err)
+	}
+	current := &hav1alpha1.HomeAssistantMigration{}
+	if err := kube.Get(context.Background(), client.ObjectKeyFromObject(op), current); err != nil {
+		t.Fatal(err)
+	}
+	for _, approval := range current.Spec.Approvals {
+		if approval.OperationUID != string(op.UID) {
+			t.Fatal("renewed approval is not bound to operation")
+		}
 	}
 }
 

@@ -5,12 +5,17 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
+	"time"
+
+	"github.com/przemekhys/homeassistant-operator/internal/haclient"
 )
 
 // NewOnboardingProxy serves only clients authenticated by the caller's TLS
@@ -67,6 +72,59 @@ func newOnboardingProxy(upstream string, clientCertificate *x509.Certificate) (h
 			http.Error(w, "onboarding route unavailable", http.StatusNotFound)
 			return
 		}
+		if route == "core version" {
+			if r.URL.RawQuery != "" {
+				http.Error(w, "onboarding route unavailable", http.StatusNotFound)
+				return
+			}
+			log.Printf("onboarding proxy request: %s", route)
+			version, err := haclient.NewClient(upstream).ObserveCoreVersion(r.Context())
+			if err != nil {
+				http.Error(w, "target version unavailable", http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_ = json.NewEncoder(w).Encode(struct {
+				Version string `json:"version"`
+			}{Version: version})
+			return
+		}
+		if route == "restore route" {
+			if r.URL.RawQuery != "" {
+				http.Error(w, "onboarding route unavailable", http.StatusNotFound)
+				return
+			}
+			log.Printf("onboarding proxy request: %s", route)
+			// A GET cannot initiate a restore. A 405 advertising POST is
+			// informational route evidence, not proof that restore will work.
+			probe := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil},
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			defer probe.CloseIdleConnections()
+			req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, upstream+"/api/onboarding/backup/restore", nil)
+			if err != nil {
+				http.Error(w, "restore route unavailable", http.StatusBadGateway)
+				return
+			}
+			resp, err := probe.Do(req)
+			if err != nil {
+				http.Error(w, "restore route unavailable", http.StatusBadGateway)
+				return
+			}
+			defer func() { _ = resp.Body.Close() }()
+			post := false
+			for _, method := range strings.Split(resp.Header.Get("Allow"), ",") {
+				post = post || strings.TrimSpace(method) == http.MethodPost
+			}
+			if resp.StatusCode != http.StatusMethodNotAllowed || !post {
+				http.Error(w, "restore route unavailable", http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write([]byte("{\"postAdvertised\":true}\n"))
+			return
+		}
 		// The route name is selected exclusively from constants rather than copied
 		// from a request. Headers and bodies are never logged. This lets an
 		// operator prove how many mutating POSTs reached the target without
@@ -89,6 +147,10 @@ func newOnboardingProxy(upstream string, clientCertificate *x509.Certificate) (h
 
 func onboardingProxyRoute(method, path string) (string, bool) {
 	switch {
+	case method == http.MethodGet && path == "/api/migration/core-version":
+		return "core version", true
+	case method == http.MethodGet && path == "/api/migration/restore-route":
+		return "restore route", true
 	case method == http.MethodGet && path == "/api/onboarding":
 		return "onboarding status", true
 	case method == http.MethodGet && path == "/api/onboarding/backup/info":

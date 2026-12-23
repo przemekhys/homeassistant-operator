@@ -65,7 +65,7 @@ func newOnboardingStageFixtureWith(t *testing.T, bind bool) *onboardingStageFixt
 		t.Fatal(err)
 	}
 	op.Spec.Approvals = append(op.Spec.Approvals,
-		ha.MigrationApproval{ID: "restore", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, ScopeDigest: op.Spec.RestoreScopeDigest, ArchiveDigest: obs.ArchiveDigest, VerificationDigest: vd},
+		ha.MigrationApproval{ID: "restore", Approved: true, SourceUID: op.Spec.SourceWorkload.UID, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, ScopeDigest: op.Spec.RestoreScopeDigest, ArchiveDigest: obs.ArchiveDigest, VerificationDigest: vd},
 		ha.MigrationApproval{ID: "source-stop", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, SourceUID: "source-uid"})
 	if err := kube.Update(ctx, op); err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func newOnboardingStageFixtureWith(t *testing.T, bind bool) *onboardingStageFixt
 			t.Fatal(err)
 		}
 	}
-	target := &hav1.HomeAssistant{ObjectMeta: metav1.ObjectMeta{Name: op.Spec.Target.Name, Namespace: op.Namespace, UID: types.UID(op.Spec.Target.UID)}, Spec: hav1.HomeAssistantSpec{Alpha: &hav1.AlphaSpec{MigrationRestore: &hav1.MigrationRestoreAlphaSpec{Enabled: true}}}}
+	target := &hav1.HomeAssistant{ObjectMeta: metav1.ObjectMeta{Name: op.Spec.Target.Name, Namespace: op.Namespace, UID: types.UID(op.Spec.Target.UID)}, Spec: hav1.HomeAssistantSpec{Version: "2026.11.0", Alpha: &hav1.AlphaSpec{MigrationRestore: &hav1.MigrationRestoreAlphaSpec{Enabled: true}}}}
 	return &onboardingStageFixture{kube: kube, op: op, upload: *upload, restore: *restore, target: target}
 }
 
@@ -151,6 +151,13 @@ func TestOnboardingWorkerJobKeepsNetworkIdentityAndIsReadOnly(t *testing.T) {
 
 func TestOnboardingWorkerRBACIsMinimal(t *testing.T) {
 	x := newOnboardingStageFixture(t)
+	backup, err := acceptBackupRequest(context.Background(), x.kube, x.kube, x.op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.kube.Get(context.Background(), client.ObjectKeyFromObject(x.op), x.op); err != nil {
+		t.Fatal(err)
+	}
 	for _, request := range []ha.MigrationExecutionRequest{x.upload, x.restore} {
 		_, role, binding, err := BuildOnboardingWorkerRBAC(x.kube.Scheme(), x.op, request, "worker")
 		if err != nil {
@@ -164,7 +171,7 @@ func TestOnboardingWorkerRBACIsMinimal(t *testing.T) {
 			for _, resource := range rule.Resources {
 				if resource == "secrets" {
 					secrets++
-					if request.Stage != "restore" || len(rule.ResourceNames) != 1 || rule.ResourceNames[0] != request.RecoveryKey.Name || len(rule.Verbs) != 1 || rule.Verbs[0] != "get" {
+					if len(rule.ResourceNames) != 1 || rule.ResourceNames[0] != backup.RecoveryKey.Name || len(rule.Verbs) != 1 || rule.Verbs[0] != "get" {
 						t.Fatalf("%s may read secrets beyond the pinned recovery key: %#v", request.Stage, rule)
 					}
 				}
@@ -177,18 +184,43 @@ func TestOnboardingWorkerRBACIsMinimal(t *testing.T) {
 				t.Fatalf("%s rule is not limited to named resources: %#v", request.Stage, rule)
 			}
 		}
-		if (request.Stage == "restore") != (secrets == 1) {
+		if secrets != 1 {
 			t.Fatalf("%s secret rule count = %d", request.Stage, secrets)
 		}
+		for _, required := range []string{migration.WorkerReceiptName(backup.RequestID), migration.WorkerReceiptName(backup.RequestID) + "-source", migration.RevalidatedDescriptorName(backup.RequestID), backup.ArchiveStorage.DescriptorName, request.ArchiveRef.Name} {
+			allowed := false
+			for _, rule := range role.Rules {
+				if containsName(rule.Resources, "configmaps") && containsName(rule.Verbs, "get") && containsName(rule.ResourceNames, required) {
+					allowed = true
+				}
+			}
+			if !allowed {
+				t.Fatalf("%s cannot read required evidence %s", request.Stage, required)
+			}
+		}
+		targetRead := false
+		for _, rule := range role.Rules {
+			if containsName(rule.Resources, "homeassistants") && containsName(rule.Verbs, "get") && len(rule.ResourceNames) == 1 && rule.ResourceNames[0] == request.Target.Name {
+				targetRead = true
+			}
+		}
+		if targetRead != (request.Stage == "restore") {
+			t.Fatalf("%s target read permission = %t", request.Stage, targetRead)
+		}
+	}
+	missingBackup := x.op.DeepCopy()
+	missingBackup.Spec.ExecutionRequests = nil
+	if _, _, _, err := BuildOnboardingWorkerRBAC(x.kube.Scheme(), missingBackup, x.upload, "worker"); err == nil {
+		t.Fatal("RBAC created without accepted backup evidence")
 	}
 	unaccepted := x.restore
 	unaccepted.RequestID = "sha256:" + strings.Repeat("8", 64)
 	if _, _, _, err := BuildOnboardingWorkerRBAC(x.kube.Scheme(), x.op, unaccepted, "worker"); err == nil {
 		t.Fatal("RBAC built for an unaccepted request")
 	}
-	backup := x.upload
-	backup.Stage = "backup"
-	if _, _, _, err := BuildOnboardingWorkerRBAC(x.kube.Scheme(), x.op, backup, "worker"); err == nil {
+	backupRequest := x.upload
+	backupRequest.Stage = "backup"
+	if _, _, _, err := BuildOnboardingWorkerRBAC(x.kube.Scheme(), x.op, backupRequest, "worker"); err == nil {
 		t.Fatal("onboarding RBAC built for the backup stage")
 	}
 }
@@ -302,7 +334,7 @@ func TestStartOnboardingRefusesBeforeAnyAttemptMarker(t *testing.T) {
 	assertNothingStarted(t)
 }
 
-func TestStartOnboardingStartsEachRequestOnce(t *testing.T) {
+func TestStartOnboardingStartsUploadOnceAndRejectsUnprovenRestore(t *testing.T) {
 	ctx := context.Background()
 	x := newOnboardingStageFixture(t)
 	if err := x.kube.Create(ctx, x.target); err != nil {
@@ -352,18 +384,25 @@ func TestStartOnboardingStartsEachRequestOnce(t *testing.T) {
 	if err := x.kube.Get(ctx, client.ObjectKeyFromObject(x.op), x.op); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.Start(ctx, x.op, x.restore); err != nil {
-		t.Fatalf("restore start after verified upload: %v", err)
+	x.target.Spec.Version = "2027.1.0"
+	if err := x.kube.Update(ctx, x.target); err != nil {
+		t.Fatal(err)
 	}
-	if err := x.kube.Get(ctx, client.ObjectKeyFromObject(x.op), x.op); err != nil || len(x.op.Spec.ExecutionAttempts) != 2 {
+	if err := q.Start(ctx, x.op, x.restore); !errors.Is(err, errMigrationStartPrecondition) {
+		t.Fatalf("restore started without bound source evidence: %v", err)
+	}
+	x.target.Spec.Version = "2026.11.0"
+	if err := x.kube.Update(ctx, x.target); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Start(ctx, x.op, x.restore); !errors.Is(err, errMigrationStartPrecondition) {
+		t.Fatalf("verified upload without source evidence permitted restore: %v", err)
+	}
+	if err := x.kube.Get(ctx, client.ObjectKeyFromObject(x.op), x.op); err != nil || len(x.op.Spec.ExecutionAttempts) != 1 {
 		t.Fatalf("attempt markers = %v %v", x.op.Spec.ExecutionAttempts, err)
 	}
-	observed, err := q.Observe(ctx, x.op, x.restore)
-	if err != nil || !observed.Active || observed.Phase != "Dispatching" {
-		t.Fatalf("running restore worker = %#v %v", observed, err)
-	}
-	if phase, reason := migrationObservedStage(x.restore, observed); phase != "RestoreInProgress" || reason != "DispatchInProgress" {
-		t.Fatalf("running restore = %s/%s", phase, reason)
+	if err := x.kube.List(ctx, jobs); err != nil || len(jobs.Items) != 1 {
+		t.Fatalf("unproven restore created a job: %d %v", len(jobs.Items), err)
 	}
 }
 

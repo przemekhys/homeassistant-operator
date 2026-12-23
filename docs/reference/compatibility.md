@@ -61,18 +61,59 @@ encrypted Home Assistant SecureTar v3 gzip/TAR payload. Supervisor Apps,
 additional folders, external databases and external backup agents are not
 qualified by this result.
 
-The operator's compatibility policy is an explicit table in
-`internal/migration/compatibility.go`; every stage resolves the same entry.
-It currently accepts **2026.11.0** and **2026.12.2**, both using the
-securetar-v3 metadata version 2 profile. 2026.11.0 is covered by the manual
+Historical version-specific descriptors for **2026.11.0** and **2026.12.2**
+remain recognised when their bindings and validator evidence are complete.
+New archive validation identifies the format from the archive and its evidence,
+rather than accepting an archive solely because its version is listed. A
+read-only target check cannot prove runtime restore capability. 2026.11.0 is covered by the manual
 qualification above. 2026.12.2 passed the packaged CLI migration E2E on a
 disposable k3d cluster on 2026-12-13 (`HA_VERSION=2026.12.2 make
 test-e2e-migration-cli`), including protected-archive backup, upload, restore,
 and verification through the real operator and worker Jobs.
 
-Adding another version requires a new exact entry plus real backup/restore
-evidence; a semver range or a user-supplied allowlist is not accepted as proof
-of compatibility.
+The current checkout's T037 qualification is separate from those historical
+results. On 2026-12-23 the 2026.11.0 disposable-cluster run reached
+`BackupReady`, but did not complete restore or data verification: the restore
+worker could not read the target HomeAssistant through the test fixture's
+RBAC and the operation remained `Unknown`. After the fixture was given `get`
+access to that named target, a fresh run on a new k3d cluster passed the
+packaged CLI E2E for **2026.11.0** (307.5 seconds of test execution), including
+backup, upload, restore and restored-data verification. A fresh
+**2026.12.2** run also passed the full packaged CLI E2E on 2026-12-23
+(303.0 seconds of test execution). The failed run remains separate evidence
+and was not retried in place. On the same date, **2026.10.4**, which was not
+in the historical exact-version table, passed the same complete scenario on
+another disposable k3d cluster (302.7 seconds of test execution).
+
+These runs used the current checkout's operator and worker image and the
+packaged CLI, with HA Container, `backup.local`, and fixture-owned resources.
+They do not establish compatibility with every version or with external
+backup agents, Supervisor Apps, or other untested environments.
+
+The restore decision compares normalised stable `YYYY.M.P` source and target
+versions and rejects an older target, custom tags and prereleases. Comparison
+alone does not establish archive or restore compatibility. Real backup and
+restore evidence is still required for an additional qualified version.
+
+Preflight reports `Pass`, `Fail`, or `Unknown` per check, with stage and reason.
+Before backup the missing archive is `Unknown` / `ArchivePending`, not a
+validated archive. The command availability check may remain `Unknown` for a
+single backup attempt only after explicit acknowledgement and independently
+required checks. A timeout or unknown dispatch outcome does not permit an
+automatic retry. Historical version-specific descriptors are not rewritten;
+their profile and validator must match their bound evidence. Missing or
+incomplete evidence is not sufficient for restore.
+When the accepted dispatch receipt and source evidence remain complete, but
+the original immutable descriptor has missing validation fields, a read-only
+worker may revalidate the existing archive and publish a separate immutable
+descriptor bound to the same request. Contradictory identities or digests are
+not repaired this way; the original descriptor is never overwritten.
+New backup receipts record the source version independently before dispatch,
+and archive metadata must match it. Historical receipts without that version
+cannot establish this binding and are blocked pending independent
+revalidation; their immutable descriptors are not rewritten. An automated
+revalidation path for a missing historical source-version observation is not
+implemented.
 
 The worker binds the accepted request to the exact HA job/backup ID and agent,
 persists final source evidence before downloading, and authenticates the full

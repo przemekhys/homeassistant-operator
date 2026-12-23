@@ -16,6 +16,23 @@ import (
 	"github.com/przemekhys/homeassistant-operator/internal/migration"
 )
 
+func TestMigrationCLIFixtureAllowsWorkerToReadOnlyTarget(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "hack", "migration-cli-e2e-fixture.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.SplitN(string(raw), "name: migration-worker-backup\nrules:", 2)
+	if len(parts) != 2 {
+		t.Fatal("worker role unavailable")
+	}
+	role := strings.SplitN(parts[1], "\n---", 2)[0]
+	if !strings.Contains(role, `resources: ["homeassistants"]`) ||
+		!strings.Contains(role, `resourceNames: ["migration-target"]`) ||
+		!strings.Contains(role, `verbs: ["get"]`) {
+		t.Fatal("worker role must allow get on the named target")
+	}
+}
+
 // TestMigrationCLIOnCluster is the packaged-CLI acceptance gate for T074.
 // It deliberately requires a disposable cluster provisioned by
 // hack/migration-cli-e2e.sh. The test invokes only the packaged binary and
@@ -77,6 +94,22 @@ func TestMigrationCLIOnCluster(t *testing.T) {
 				t.Fatal("CLI output or report contained fixture secret")
 			}
 		}
+	}
+	haVersion := os.Getenv("HA_MIGRATION_CLI_HA_VERSION")
+	if haVersion == "" {
+		t.Fatal("fixture HA version is required")
+	}
+	const sourceVersionScript = `import json,sys,urllib.request
+token=sys.stdin.read()
+req=urllib.request.Request("http://127.0.0.1:8123/api/config",headers={"Authorization":"Bearer "+token})
+print(json.load(urllib.request.urlopen(req,timeout=30))["version"])`
+	versionCmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", adminConfig, "-n", namespace,
+		"exec", "deployment/migration-source", "-c", "home-assistant", "-i", "--", "python", "-c", sourceVersionScript)
+	versionCmd.Stdin = bytes.NewReader(secretCanaries[0])
+	versionOutput, err := versionCmd.Output()
+	assertRedacted(versionOutput)
+	if err != nil || strings.TrimSpace(string(versionOutput)) != haVersion {
+		t.Fatalf("observed source HA version does not match the test image: %v", err)
 	}
 	run := func(args ...string) map[string]any {
 		t.Helper()
@@ -153,7 +186,11 @@ func TestMigrationCLIOnCluster(t *testing.T) {
 	}
 	assertRedacted(reviewBytes)
 	for _, stage := range []string{"backup-settings-stable", "backup"} {
-		result := run("approve", "--namespace", namespace, "--name", name, "--stage", stage, "--confirm")
+		args := []string{"approve", "--namespace", namespace, "--name", name, "--stage", stage, "--confirm"}
+		if stage == "backup" {
+			args = append(args, "--acknowledge-unconfirmed-backup-command")
+		}
+		result := run(args...)
 		if result["schemaVersion"] != "migration-approval-result/v1" {
 			t.Fatalf("%s approval response: %#v", stage, result)
 		}
@@ -181,6 +218,10 @@ func TestMigrationCLIOnCluster(t *testing.T) {
 		}
 	}
 	waitPhase("BackupReady")
+	if os.Getenv("HA_MIGRATION_TEST_MIXED_VERSION") == "true" {
+		runMigrationMixedVersionRestart(t, ctx, binary, namespace, name, adminConfig, secretCanaries)
+		waitPhase("BackupReady")
+	}
 	for _, stage := range []string{"source-stop", "restore"} {
 		result := run("approve", "--namespace", namespace, "--name", name, "--stage", stage, "--confirm")
 		if result["schemaVersion"] != "migration-approval-result/v1" {
@@ -305,10 +346,6 @@ print(hashlib.sha256(open("/config/configuration.yaml","rb").read()).hexdigest()
 		t.Fatal("restored configuration changed after target restart")
 	}
 	// Inspect the stopped source's independent PVC without starting a second HA.
-	haVersion := os.Getenv("HA_MIGRATION_CLI_HA_VERSION")
-	if haVersion == "" {
-		t.Fatal("fixture HA version is required")
-	}
 	inspectManifest := fmt.Sprintf(`apiVersion: v1
 kind: Pod
 metadata:
@@ -359,4 +396,83 @@ spec:
 		t.Fatalf("diagnostics output is not allowlisted: %v\n%s", err, raw)
 	}
 	fmt.Fprintln(os.Stderr, "migration CLI E2E completed using packaged CLI")
+}
+
+// runMigrationMixedVersionRestart requires an independently supplied previous
+// CLI binary. It does not silently substitute the current binary: an unavailable
+// mixed-version fixture is not a successful compatibility test.
+func runMigrationMixedVersionRestart(t *testing.T, ctx context.Context, currentCLI, namespace, name, adminConfig string, secrets [][]byte) {
+	t.Helper()
+	oldCLI := os.Getenv("HA_MIGRATION_PREVIOUS_CLI_BINARY")
+	if oldCLI == "" || !filepath.IsAbs(oldCLI) {
+		t.Fatal("mixed-version scenario requires an absolute HA_MIGRATION_PREVIOUS_CLI_BINARY")
+	}
+	version := func(binary string) [2]string {
+		t.Helper()
+		data, err := exec.CommandContext(ctx, binary, "version", "--output", "json").Output()
+		if err != nil {
+			t.Fatalf("read CLI version: %v", err)
+		}
+		var metadata struct {
+			Version string `json:"version"`
+			Commit  string `json:"commit"`
+		}
+		if json.Unmarshal(data, &metadata) != nil || metadata.Version == "" || metadata.Commit == "" {
+			t.Fatal("CLI must report version and commit for mixed-version test")
+		}
+		return [2]string{metadata.Version, metadata.Commit}
+	}
+	if version(currentCLI) == version(oldCLI) {
+		t.Fatal("mixed-version scenario requires genuinely different CLI versions or commits")
+	}
+	readHistory := func() []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", adminConfig, "-n", namespace,
+			"get", "homeassistantmigration", name, "-o", "json")
+		data, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("read durable history: %v", err)
+		}
+		var object struct {
+			Spec struct {
+				Requests   json.RawMessage `json:"executionRequests"`
+				Attempts   json.RawMessage `json:"executionAttempts"`
+				Dispatches json.RawMessage `json:"executionDispatches"`
+			} `json:"spec"`
+		}
+		if err := json.Unmarshal(data, &object); err != nil {
+			t.Fatal(err)
+		}
+		history, err := json.Marshal(object.Spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return history
+	}
+	before := readHistory()
+	cmd := exec.CommandContext(ctx, oldCLI, "status", "--namespace", namespace, "--name", name, "--output", "json")
+	output, err := cmd.CombinedOutput()
+	for _, secret := range secrets {
+		if bytes.Contains(output, secret) {
+			t.Fatal("previous CLI exposed a fixture secret")
+		}
+	}
+	if err != nil {
+		t.Fatalf("previous CLI could not read current operation: %v", err)
+	}
+	var status map[string]any
+	if json.Unmarshal(output, &status) != nil || status["schemaVersion"] == nil {
+		t.Fatal("previous CLI did not return versioned status")
+	}
+	for _, args := range [][]string{
+		{"--kubeconfig", adminConfig, "-n", "homeassistant-operator-system", "rollout", "restart", "deployment/ha-operator-homeassistant-operator"},
+		{"--kubeconfig", adminConfig, "-n", "homeassistant-operator-system", "rollout", "status", "deployment/ha-operator-homeassistant-operator", "--timeout=180s"},
+	} {
+		if out, err := exec.CommandContext(ctx, "kubectl", args...).CombinedOutput(); err != nil {
+			t.Fatalf("manager restart failed: %v: %s", err, out)
+		}
+	}
+	if after := readHistory(); !bytes.Equal(before, after) {
+		t.Fatal("mixed-version read or manager restart changed durable request or dispatch history")
+	}
 }

@@ -17,12 +17,12 @@ func CheckVersionDirection(source, target string) error {
 		var parsed [3]uint64
 		match := stableHAVersionPattern.FindStringSubmatch(version)
 		if match == nil {
-			return parsed, fmt.Errorf("Home Assistant version is not a comparable stable release")
+			return parsed, fmt.Errorf("version is not a comparable stable Home Assistant release")
 		}
 		for i := range parsed {
 			value, err := strconv.ParseUint(match[i+1], 10, 64)
 			if err != nil {
-				return parsed, fmt.Errorf("Home Assistant version is not a comparable stable release")
+				return parsed, fmt.Errorf("version is not a comparable stable Home Assistant release")
 			}
 			parsed[i] = value
 		}
@@ -108,6 +108,9 @@ func SupportedArchiveProfile(profile string) bool {
 	profile = strings.TrimSpace(profile)
 	if profile == "" {
 		return false
+	}
+	if profile == detectedArchiveProfile {
+		return true
 	}
 	for _, qualified := range qualifiedArchiveProfiles {
 		if qualified.Profile == profile {
