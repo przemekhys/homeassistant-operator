@@ -17,6 +17,7 @@ type BackupDispatchReceipt struct {
 	TargetUID     string `json:"targetUID"`
 	ReportID      string `json:"reportID"`
 	ScopeDigest   string `json:"scopeDigest"`
+	SourceVersion string `json:"sourceVersion,omitempty"`
 	Phase         string `json:"phase"`
 	JobID         string `json:"jobID,omitempty"`
 	ArchiveDigest string `json:"archiveDigest,omitempty"`

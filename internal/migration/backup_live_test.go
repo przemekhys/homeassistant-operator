@@ -127,12 +127,25 @@ func TestBackupObservationOnDisposableHA(t *testing.T) {
 	}
 	tokenSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "token", Namespace: "default", UID: "token-uid", ResourceVersion: "1"}, Data: map[string][]byte{"token": []byte(token)}}
 	keySecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "default", UID: "key-uid", ResourceVersion: "1"}, Data: map[string][]byte{"key": []byte(password)}}
-	request := ha.MigrationExecutionRequest{Version: "v1", Stage: "backup", OperationUID: "live-operation", SourceID: endpoint, SourceEndpoint: endpoint, ReportID: "live-report", Target: ha.MigrationTarget{Name: "target", UID: "target-uid"}, ScopeDigest: scope, VerificationDigest: vd, ArchiveStorage: &ha.MigrationArchiveStorage{PVCName: "archive", DescriptorName: "descriptor"}, SourceToken: &ha.MigrationSecretIdentity{Name: "token", Key: "token", UID: "token-uid", ResourceVersion: "1"}, RecoveryKey: &ha.MigrationSecretIdentity{Name: "key", Key: "key", UID: "key-uid", ResourceVersion: "1"}}
+	request := ha.MigrationExecutionRequest{Version: "v1", Stage: "backup", OperationUID: "live-operation", SourceID: endpoint, SourceEndpoint: endpoint, ReportID: "live-report", Target: ha.MigrationTarget{Name: "target", UID: "target-uid"}, ScopeDigest: scope, VerificationDigest: vd, BackupCommandAcknowledged: true, ArchiveStorage: &ha.MigrationArchiveStorage{PVCName: "archive", DescriptorName: "descriptor"}, SourceToken: &ha.MigrationSecretIdentity{Name: "token", Key: "token", UID: "token-uid", ResourceVersion: "1"}, RecoveryKey: &ha.MigrationSecretIdentity{Name: "key", Key: "key", UID: "key-uid", ResourceVersion: "1"}}
 	request.RequestID, err = migrationprotocol.RequestID(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	op := &ha.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "live-operation", Namespace: "default", UID: "live-operation"}, Spec: ha.HomeAssistantMigrationSpec{ExecutionProtocol: "v1", SourceID: endpoint, ReportID: "live-report", Target: request.Target, ArchiveStorage: request.ArchiveStorage, Verification: verification, Approvals: []ha.MigrationApproval{{ID: "backup-settings-stable", Approved: true, Digest: "live-report", TargetUID: "target-uid", ScopeDigest: scope}}, ExecutionRequests: []ha.MigrationExecutionRequest{request}, ExecutionAttempts: []ha.MigrationExecutionAttempt{{Stage: "backup", RequestID: request.RequestID}}}}
+	op := &ha.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "live-operation", Namespace: "default", UID: "live-operation"}, Spec: ha.HomeAssistantMigrationSpec{
+		ExecutionProtocol: "v1", SourceID: endpoint, SourceEndpoint: endpoint, ReportID: "live-report", Target: request.Target,
+		SourceWorkload:    &ha.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
+		BackupScopeDigest: scope, ArchiveStorage: request.ArchiveStorage, Verification: verification,
+		SourceTokenSecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "token"}, Key: "token"},
+		RecoveryKeySecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "key"}, Key: "key"},
+		Approvals: []ha.MigrationApproval{
+			{ID: "backup", Approved: true, Digest: "live-report", SourceUID: "source-uid", TargetUID: "target-uid", ScopeDigest: scope, VerificationDigest: vd, BackupCommandAcknowledged: true},
+			{ID: "backup-settings-stable", Approved: true, Digest: "live-report", SourceUID: "source-uid", TargetUID: "target-uid", ScopeDigest: scope},
+		}, ExecutionRequests: []ha.MigrationExecutionRequest{request}, ExecutionAttempts: []ha.MigrationExecutionAttempt{{Stage: "backup", RequestID: request.RequestID}},
+	}}
+	for i := range op.Spec.Approvals {
+		op.Spec.Approvals[i].OperationUID = string(op.UID)
+	}
 	controller := true
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "archive", Namespace: "default", UID: "archive-uid", OwnerReferences: []metav1.OwnerReference{{APIVersion: ha.GroupVersion.String(), Kind: "HomeAssistantMigration", Name: op.Name, UID: op.UID, Controller: &controller}}}}
 	scheme := runtime.NewScheme()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -23,6 +24,22 @@ type onboardingFake struct {
 	uploads, restores     int
 	uploadErr, restoreErr error
 	mismatch              bool
+	targetVersion         string
+	routeErr              error
+	onBackupInfo          func()
+	backupInfoErr         error
+	backupInfoNil         bool
+}
+
+func (f *onboardingFake) MigrationOnboardingCoreVersion(context.Context) (string, error) {
+	if f.targetVersion == "" {
+		return "2026.11.0", nil
+	}
+	return f.targetVersion, nil
+}
+
+func (f *onboardingFake) ObserveMigrationRestoreRoute(context.Context) error {
+	return f.routeErr
 }
 
 func (f *onboardingFake) UploadMigrationBackup(_ context.Context, _ io.Reader, _ string, _ int64, _ string) error {
@@ -30,6 +47,12 @@ func (f *onboardingFake) UploadMigrationBackup(_ context.Context, _ io.Reader, _
 	return f.uploadErr
 }
 func (f *onboardingFake) MigrationOnboardingBackupInfo(_ context.Context, e haclient.MigrationBackupExpectation) (*haclient.MigrationOnboardingBackupEvidence, error) {
+	if f.onBackupInfo != nil {
+		f.onBackupInfo()
+	}
+	if f.backupInfoErr != nil || f.backupInfoNil {
+		return nil, f.backupInfoErr
+	}
 	return &haclient.MigrationOnboardingBackupEvidence{BackupID: e.BackupID, AgentID: e.AgentID, Size: e.Size, Protected: !f.mismatch, DatabaseIncluded: e.RestoreDatabase, HomeAssistantIncluded: true, HomeAssistantVersion: "2026.11.0"}, nil
 }
 func (f *onboardingFake) RestoreMigrationOnboardingBackup(_ context.Context, _, _, _ string, _ bool) error {
@@ -65,12 +88,21 @@ func newRestoreFixtureWith(t *testing.T, f *onboardingFake, funcs interceptor.Fu
 	restore := requestForRestoreTest("restore", upload.RequestID)
 	op := &ha.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "op", Namespace: "ns", UID: "op-uid"}}
 	op.Spec.ExecutionProtocol = "v1"
+	op.Spec.SourceID, op.Spec.Target, op.Spec.ReportID = upload.SourceID, upload.Target, upload.ReportID
+	op.Spec.Verification = restoreTestVerification()
+	op.Spec.RestoreScopeDigest = upload.ScopeDigest
+	op.Spec.RecoveryKeySecretRef = &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: restore.RecoveryKey.Name}, Key: restore.RecoveryKey.Key}
+	op.Spec.Approvals = []ha.MigrationApproval{
+		{ID: "restore", Approved: true, Digest: upload.ReportID, TargetUID: upload.Target.UID, ScopeDigest: upload.ScopeDigest, ArchiveDigest: upload.ArchiveDigest, VerificationDigest: upload.VerificationDigest},
+		{ID: "source-stop", Approved: true, Digest: upload.ReportID, TargetUID: upload.Target.UID},
+	}
 	op.Spec.ExecutionRequests = []ha.MigrationExecutionRequest{{Stage: "backup", RequestID: backupID, ScopeDigest: backupScope}, upload, restore}
 	op.Spec.ExecutionAttempts = []ha.MigrationExecutionAttempt{
 		{Stage: "upload", RequestID: upload.RequestID}, {Stage: "restore", RequestID: restore.RequestID},
 	}
 	op.Spec.Archive = &ha.MigrationArchive{BackupID: "backup", AgentID: "agent", Digest: upload.ArchiveDigest}
-	k := fake.NewClientBuilder().WithScheme(s).WithObjects(op).WithInterceptorFuncs(funcs).Build()
+	key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "ns", UID: "key-uid", ResourceVersion: "1"}, Data: map[string][]byte{"value": []byte("key")}}
+	k := fake.NewClientBuilder().WithScheme(s).WithObjects(op, key).WithInterceptorFuncs(funcs).Build()
 	archive := ArchiveDescriptor{
 		Version: "v1", OperationUID: "op-uid", RequestID: backupID, SourceID: "source", BackupID: "backup", AgentID: "agent",
 		PVCUID: "pvc", Filename: "backup.tar", Size: 7, Digest: upload.ArchiveDigest, ScopeDigest: backupScope,
@@ -104,6 +136,28 @@ func TestRestoreExecutorNeverRetriesOnboardingMutation(t *testing.T) {
 	}
 }
 
+func TestRestoreValidationAcceptsOnlyKnownLegacyValidators(t *testing.T) {
+	for _, version := range []string{"2026.11.0", "2026.12.2"} {
+		t.Run(version, func(t *testing.T) {
+			x := newRestoreFixture(t, &onboardingFake{})
+			profile, ok := ArchiveProfileForVersion(version)
+			if !ok {
+				t.Fatal("legacy profile unavailable")
+			}
+			x.archive.Validation.Profile = profile
+			if !validatedArchiveForRestore(x.archive) {
+				t.Fatal("complete legacy proof rejected")
+			}
+			for _, validator := range []string{"", "v2", "unknown"} {
+				x.archive.Validation.ValidatorVersion = validator
+				if validatedArchiveForRestore(x.archive) {
+					t.Fatalf("unsupported validator %q accepted", validator)
+				}
+			}
+		})
+	}
+}
+
 func TestRestoreExecutorPersistsUnknownWithoutRetry(t *testing.T) {
 	f := &onboardingFake{uploadErr: &haclient.Error{Type: haclient.ErrorTypeOutcomeUnknown, Err: errors.New("lost")}}
 	x := newRestoreFixture(t, f)
@@ -117,6 +171,154 @@ func TestRestoreExecutorPersistsUnknownWithoutRetry(t *testing.T) {
 	}
 	if _, err := x.executor.Restore(context.Background(), x.restore, x.archive, "key", true); err == nil || f.restores != 0 {
 		t.Fatal("restore ran after an unverified upload")
+	}
+}
+
+func TestUploadPostObservationFailureIsUnknownAndRedacted(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nil-evidence-%t", missing), func(t *testing.T) {
+			f := &onboardingFake{backupInfoNil: missing}
+			if !missing {
+				f.backupInfoErr = errors.New("private-canary")
+			}
+			x := newRestoreFixture(t, f)
+			receipt, err := x.executor.Upload(context.Background(), x.upload, x.archive, bytes.NewBufferString("archive"), true)
+			if err == nil || receipt == nil || receipt.Phase != "OutcomeUnknown" || f.uploads != 1 || strings.Contains(err.Error(), "private-canary") {
+				t.Fatalf("unsafe upload observation outcome: receipt=%#v calls=%d err=%v", receipt, f.uploads, err)
+			}
+			if _, err := x.executor.Upload(context.Background(), x.upload, x.archive, bytes.NewBufferString("archive"), true); err != nil || f.uploads != 1 {
+				t.Fatalf("ambiguous upload was retried: calls=%d err=%v", f.uploads, err)
+			}
+		})
+	}
+}
+
+func TestOnboardingMutationErrorsDoNotExposeUpstreamText(t *testing.T) {
+	f := &onboardingFake{uploadErr: &haclient.Error{Type: haclient.ErrorTypeOutcomeUnknown, Err: errors.New("private-canary")}}
+	x := newRestoreFixture(t, f)
+	receipt, err := x.executor.Upload(context.Background(), x.upload, x.archive, bytes.NewBufferString("archive"), true)
+	if err == nil || strings.Contains(err.Error(), "private-canary") || receipt == nil || receipt.Phase != "OutcomeUnknown" {
+		t.Fatalf("unsafe error projection: receipt=%#v err=%v", receipt, err)
+	}
+}
+
+func TestOnboardingAmbiguousMutationErrorStaysUnknown(t *testing.T) {
+	for _, callErr := range []error{
+		errors.New("connection dropped"),
+		&haclient.Error{Type: haclient.ErrorTypeHTTP, StatusCode: 500},
+		&haclient.Error{Type: haclient.ErrorTypeHTTP, StatusCode: 408},
+	} {
+		f := &onboardingFake{uploadErr: callErr}
+		x := newRestoreFixture(t, f)
+		receipt, err := x.executor.Upload(context.Background(), x.upload, x.archive, bytes.NewBufferString("archive"), true)
+		if err == nil || receipt == nil || receipt.Phase != "OutcomeUnknown" || f.uploads != 1 {
+			t.Fatalf("ambiguous response was not preserved as unknown: %#v %v", receipt, err)
+		}
+	}
+}
+
+func TestRestoreExecutorRechecksTargetBackupBeforeClaim(t *testing.T) {
+	f := &onboardingFake{}
+	x := newRestoreFixture(t, f)
+	ctx := context.Background()
+	if _, err := x.executor.Upload(ctx, x.upload, x.archive, bytes.NewBufferString("archive"), true); err != nil {
+		t.Fatal(err)
+	}
+	f.mismatch = true
+	if _, err := x.executor.Restore(ctx, x.restore, x.archive, "key", true); err == nil || f.restores != 0 {
+		t.Fatal("changed target backup allowed restore")
+	}
+	current := &ha.HomeAssistantMigration{}
+	if err := x.executor.Client.Get(ctx, client.ObjectKeyFromObject(x.executor.Operation), current); err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range current.Spec.ExecutionDispatches {
+		if marker.Stage == "restore" {
+			t.Fatal("failed target check spent the restore dispatch")
+		}
+	}
+}
+
+func TestRestoreRejectsKeyRotatedDuringTargetObservation(t *testing.T) {
+	f := &onboardingFake{}
+	x := newRestoreFixture(t, f)
+	ctx := context.Background()
+	if _, err := x.executor.Upload(ctx, x.upload, x.archive, bytes.NewBufferString("archive"), true); err != nil {
+		t.Fatal(err)
+	}
+	f.onBackupInfo = func() {
+		key := &corev1.Secret{}
+		if err := x.executor.Client.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "key"}, key); err != nil {
+			t.Fatal(err)
+		}
+		key.Data["value"] = []byte("rotated-private-key")
+		if err := x.executor.Client.Update(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := x.executor.Restore(ctx, x.restore, x.archive, "key", true); err == nil || f.restores != 0 {
+		t.Fatalf("changed key allowed restore: calls=%d err=%v", f.restores, err)
+	}
+	current := &ha.HomeAssistantMigration{}
+	if err := x.executor.Client.Get(ctx, client.ObjectKeyFromObject(x.executor.Operation), current); err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range current.Spec.ExecutionDispatches {
+		if marker.Stage == "restore" {
+			t.Fatal("key rotation spent restore dispatch")
+		}
+	}
+}
+
+func TestRestoreDispatchRejectsRevokedApprovalBeforePost(t *testing.T) {
+	for _, approval := range []string{"restore", "source-stop"} {
+		t.Run(approval, func(t *testing.T) {
+			f := &onboardingFake{}
+			x := newRestoreFixture(t, f)
+			ctx := context.Background()
+			if _, err := x.executor.Upload(ctx, x.upload, x.archive, bytes.NewBufferString("archive"), true); err != nil {
+				t.Fatal(err)
+			}
+			current := &ha.HomeAssistantMigration{}
+			if err := x.executor.Client.Get(ctx, client.ObjectKeyFromObject(x.executor.Operation), current); err != nil {
+				t.Fatal(err)
+			}
+			for i := range current.Spec.Approvals {
+				if current.Spec.Approvals[i].ID == approval {
+					current.Spec.Approvals[i].Approved = false
+				}
+			}
+			if err := x.executor.Client.Update(ctx, current); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := x.executor.Restore(ctx, x.restore, x.archive, "key", true); err == nil || f.restores != 0 {
+				t.Fatalf("revoked %s allowed POST: calls=%d err=%v", approval, f.restores, err)
+			}
+		})
+	}
+}
+
+func TestRestoreUnknownResponseSurvivesRestartAndLostReceipt(t *testing.T) {
+	f := &onboardingFake{restoreErr: &haclient.Error{Type: haclient.ErrorTypeOutcomeUnknown, Err: errors.New("private")}}
+	x := newRestoreFixture(t, f)
+	ctx := context.Background()
+	if _, err := x.executor.Upload(ctx, x.upload, x.archive, bytes.NewBufferString("archive"), true); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := x.executor.Restore(ctx, x.restore, x.archive, "key", true)
+	if err == nil || receipt == nil || receipt.Phase != "OutcomeUnknown" || f.restores != 1 {
+		t.Fatalf("ambiguous response not persisted: receipt=%#v calls=%d err=%v", receipt, f.restores, err)
+	}
+	restarted := &RestoreExecutor{Client: x.executor.Client, Scheme: x.executor.Scheme, Operation: x.executor.Operation, Onboarding: f}
+	if got, err := restarted.Restore(ctx, x.restore, x.archive, "key", true); err != nil || got.Phase != "OutcomeUnknown" || f.restores != 1 {
+		t.Fatalf("restart repeated restore: receipt=%#v calls=%d err=%v", got, f.restores, err)
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: x.executor.Operation.Namespace, Name: OnboardingReceiptName(x.restore.RequestID)}}
+	if err := x.executor.Client.Delete(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.Restore(ctx, x.restore, x.archive, "key", true); err == nil || f.restores != 1 {
+		t.Fatalf("lost receipt repeated restore: calls=%d err=%v", f.restores, err)
 	}
 }
 
@@ -250,8 +452,46 @@ func TestRestoreExecutorRequiresVerifiedEvidenceAndBinding(t *testing.T) {
 	}
 }
 
+func TestRestoreRejectsIncompleteOrMismatchedArchiveProofBeforePost(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*ArchiveDescriptor)
+	}{
+		{"missing proof", func(a *ArchiveDescriptor) { a.Validation = nil }},
+		{"unknown profile", func(a *ArchiveDescriptor) { a.Validation.Profile = "unknown" }},
+		{"unknown validator", func(a *ArchiveDescriptor) { a.Validation.ValidatorVersion = "v999" }},
+		{"unauthenticated", func(a *ArchiveDescriptor) { a.Validation.PayloadAuthenticated = false }},
+		{"invalid structure", func(a *ArchiveDescriptor) { a.Validation.StructureValid = false }},
+		{"changed ciphertext digest", func(a *ArchiveDescriptor) { a.Validation.CiphertextDigest = "sha256:" + strings.Repeat("a", 64) }},
+		{"missing source evidence digest", func(a *ArchiveDescriptor) { a.Validation.SourceEvidenceDigest = "" }},
+		{"changed recovery key identity", func(a *ArchiveDescriptor) { a.Validation.KeyRef.UID = "other" }},
+		{"changed PVC", func(a *ArchiveDescriptor) { a.PVCUID = "other" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &onboardingFake{}
+			x := newRestoreFixture(t, f)
+			ctx := context.Background()
+			if _, err := x.executor.Upload(ctx, x.upload, x.archive, bytes.NewBufferString("archive"), true); err != nil {
+				t.Fatal(err)
+			}
+			archive := x.archive
+			validation := *archive.Validation
+			archive.Validation = &validation
+			tt.mutate(&archive)
+			if _, err := x.executor.Restore(ctx, x.restore, archive, "key", true); err == nil || f.restores != 0 {
+				t.Fatalf("invalid proof allowed restore: calls=%d err=%v", f.restores, err)
+			}
+		})
+	}
+}
+
 func requestForRestoreTest(stage, upload string) ha.MigrationExecutionRequest {
-	r := ha.MigrationExecutionRequest{Version: "v1", Stage: stage, OperationUID: "op-uid", SourceID: "source", ReportID: "report", Target: ha.MigrationTarget{Name: "target", UID: "target-uid"}, ScopeDigest: "sha256:" + strings.Repeat("d", 64), VerificationDigest: "sha256:" + strings.Repeat("e", 64), ArchiveRef: &ha.MigrationObjectReference{Name: "archive", UID: "archive-uid"}, ArchiveDigest: "sha256:" + strings.Repeat("f", 64), ArchivePVCUID: "pvc", UploadRequestID: upload}
+	vd, err := migrationprotocol.VerificationDigest(restoreTestVerification())
+	if err != nil {
+		panic(err)
+	}
+	r := ha.MigrationExecutionRequest{Version: "v1", Stage: stage, OperationUID: "op-uid", SourceID: "source", ReportID: "report", Target: ha.MigrationTarget{Name: "target", UID: "target-uid"}, ScopeDigest: "sha256:" + strings.Repeat("d", 64), VerificationDigest: vd, ArchiveRef: &ha.MigrationObjectReference{Name: "archive", UID: "archive-uid"}, ArchiveDigest: "sha256:" + strings.Repeat("f", 64), ArchivePVCUID: "pvc", UploadRequestID: upload}
 	if stage == "restore" {
 		r.RecoveryKey = &ha.MigrationSecretIdentity{Name: "key", Key: "value", UID: "key-uid", ResourceVersion: "1"}
 	}
@@ -261,4 +501,8 @@ func requestForRestoreTest(stage, upload string) ha.MigrationExecutionRequest {
 	}
 	r.RequestID = id
 	return r
+}
+
+func restoreTestVerification() []ha.MigrationVerificationItem {
+	return []ha.MigrationVerificationItem{{Kind: "TodoItems", ID: "todo.test", ExpectedDigest: "sha256:" + strings.Repeat("e", 64)}}
 }

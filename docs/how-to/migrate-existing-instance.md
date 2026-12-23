@@ -133,7 +133,8 @@ beside the CLI; in a repository checkout use `config/samples/migration/`
 instead of `migration-guide/`:
 
 Before applying the sample RBAC files, replace all `<...>` values in local
-copies. Use the actual namespace, operation name, Secret names and archive PVC;
+copies. Use the actual namespace, operation name, target Home Assistant name,
+Secret names and archive PVC;
 the worker Role allows ConfigMap writes because receipt names are generated.
 It is for the trusted homelab profile, not a shared/untrusted namespace.
 The CLI sample also grants cluster-scoped preflight access to PersistentVolumes,
@@ -202,6 +203,14 @@ kubectl -n home get homeassistantmigration ha-existing-migration -o yaml
 
 This command is read-only. Missing or stale preflight evidence is reported as
 not ready; it never creates a backup, starts a worker, or changes HA.
+Review the individual `controllerChecks` and `freshChecks`, including their
+reason and remediation. Before backup, `archive-profile` can be `Unknown`
+with `ArchivePending`: no archive exists to validate yet. An unconfirmed backup
+creation command is reported separately as `Unknown`; configuration reads do
+not prove that command is available. Other required unknown checks block their
+stage. The current implementation does not yet fully observe target restore
+capability for newer versions; do not treat a preflight result as a guarantee
+that restore will work.
 
 ## 5. Approve and observe each execution stage
 
@@ -238,7 +247,7 @@ status and correct the reported cause; never remove evidence to force a retry.
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
   --stage backup-settings-stable --confirm
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --stage backup --confirm
+  --stage backup --confirm --acknowledge-unconfirmed-backup-command
 
 # Stop the source yourself only when status asks for source-stop, then approve:
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
@@ -252,6 +261,15 @@ The controller performs backup, upload, and restore only after their bound
 approvals. It requires a freshly owned target PVC and final proof that the
 source is stopped before upload/restore. Never delete a Job, receipt, archive,
 or PVC to force progress.
+
+The acknowledgement permits at most one backup dispatch despite the
+unconfirmed command availability; it does not turn that check into `Pass` or
+approve other unknown conditions. If the response is lost, the backup may have
+been created. Do not retry automatically or infer provenance from a backup's
+name, timestamp, or matching settings. The current recovery implementation
+requires the original accepted dispatch receipt before it can validate an
+archive; an indicated ID alone cannot establish that receipt. Retain the
+operation and its evidence and consult an administrator.
 
 ## 6. Verify, resume, and manually cut over
 
@@ -327,7 +345,7 @@ file or edit the accepted operation to replace them.
 
 Do not create execution approvals manually. This guide supports the bounded
 backup/restore flow above, but it does not automate source stopping, traffic
-cutover, rollback, or recovery from unknown external outcomes.
+cutover, rollback, or a new attempt after an unknown external outcome.
 An operator downgrade to a version that predates archive StorageClass
 selection cannot resume an accepted backup request that records an explicit
 class. Keep the compatible operator version until the migration is resolved.
@@ -338,8 +356,8 @@ protocol, use the generated
 [`HomeAssistantMigration` API reference](../reference/api.md#homeassistantmigrationspec).
 
 The packaged CLI E2E runner and diagnostic export are included in local MVP
-validation. The external-backup `observe` resolution and the full acceptance
-matrix remain experimental. The CLI is attached to every tagged release,
+validation. Backup-outcome observation and the full acceptance matrix remain
+experimental. The CLI is attached to every tagged release,
 including prereleases, with signed checksums for both Linux architectures.
 No independent user trial or migration of a user's installation is implied.
 
@@ -367,8 +385,76 @@ start cleanup; its owned resources are then garbage-collected. Setting
 ## Unknown outcome and manual return
 
 If `status` reports `Unknown`, do not rerun backup, upload, or restore. Inspect
-the existing operation and its receipts, then preserve evidence for a later
-resolution or explicitly abort the operation. Before starting the source again,
+the existing operation and preserve its receipts. Prefer checking the original
+attempt (path B) before deciding whether a separate new attempt (path A) is
+necessary.
+
+### Path B: observe the original attempt
+
+The CLI does not search Home Assistant for an ID. If you can read the original
+operation and its worker receipt, extract the candidate recorded in an
+`Accepted` receipt as follows (`jq` is required):
+
+```sh
+REQUEST_ID="$(kubectl --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
+  -n home get homeassistantmigration ha-existing-migration -o json |
+  jq -r '.spec.executionRequests[]? | select(.stage == "backup") | .requestID')"
+test -n "$REQUEST_ID" || { echo "No backup request; stop and inspect status" >&2; exit 1; }
+RECEIPT_SUFFIX="$(printf '%s' "${REQUEST_ID#sha256:}" | cut -c1-40)"
+BACKUP_ID="$(kubectl --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
+  -n home get configmap "migration-receipt-$RECEIPT_SUFFIX" -o json |
+  jq -r '.data["receipt.json"] | fromjson | select(.phase == "Accepted") | .jobID // empty')"
+test -n "$BACKUP_ID" || { echo "No accepted receipt ID; outcome remains Unknown" >&2; exit 1; }
+```
+
+The operator still checks receipt ownership and all bindings: this command
+extracts a candidate, not independent proof. A missing `Accepted` receipt or ID
+cannot be repaired by choosing a similar backup from inventory. If you have a
+candidate, request a read-only observation:
+
+```sh
+./bin/ha-operator-migrate backup-outcome observe \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
+  --namespace home --name ha-existing-migration --backup-id "$BACKUP_ID"
+```
+
+The CLI does not find the ID for you. The indicated ID, backup name, timestamp,
+and matching settings alone do not prove which request created a backup. The
+command requires a matching durable `Accepted` receipt from the original
+dispatch, the original source bindings, and the pinned credentials. Without
+them it reports `Unknown` and does not create an observation request.
+
+If the output says `ConfirmationRequired`, repeat the command with `--confirm`
+to request a read-only observation. `ObservationRequested` is not a verified
+backup or permission to restore: the operator must still re-read the source,
+validate the archive and its evidence, and pass the normal restore checks. A
+lost response can be resolved by repeating the same observation command; it
+does not send another backup.
+
+The older experimental `ObserveExternalResult` mechanism accepts a
+user-supplied hint for observation; the hint or an immutable object created from
+it is not proof of provenance. The `backup-outcome observe` workflow above
+requires the original bound `Accepted` receipt before it records its hint.
+
+### Path A: acknowledge a separate new attempt
+
+A separate new attempt can result in two backups, concurrent work, additional
+storage use, and retention effects. If you accept those risks, first create a
+separate migration operation for the same source and target, with a different
+archive PVC and descriptor. Before approving its backup, review the warning:
+
+```sh
+./bin/ha-operator-migrate backup-outcome retry \
+  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
+  --namespace home --name ha-existing-migration --new-name "$NEW_MIGRATION"
+```
+
+To record the separate risk decision, repeat with `--confirm` and
+`--acknowledge-duplicate-risk`. This records consent only: it does not start a
+backup or replace fresh preflight and backup approvals for the new operation.
+Do not remove the old operation or its evidence to force a retry.
+
+Before starting the source again,
 stop the target and confirm its data remains available. Neither cancel nor
 abort performs automatic rollback, deletes source data, or changes traffic
 routing.

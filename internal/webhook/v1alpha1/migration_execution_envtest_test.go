@@ -80,8 +80,8 @@ func TestMigrationExecutionAdmissionEnvtest(t *testing.T) {
 		t.Fatal(err)
 	}
 	op.Spec.Approvals = []hav1alpha1.MigrationApproval{
-		{ID: "backup-settings-stable", Digest: op.Spec.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: op.Spec.Target.UID, Approved: true},
-		{ID: "backup", Digest: op.Spec.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: op.Spec.Target.UID, VerificationDigest: verification, BackupCommandAcknowledged: true, Approved: true},
+		{ID: "backup-settings-stable", OperationUID: string(op.UID), SourceUID: op.Spec.SourceWorkload.UID, Digest: op.Spec.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: op.Spec.Target.UID, Approved: true},
+		{ID: "backup", OperationUID: string(op.UID), SourceUID: op.Spec.SourceWorkload.UID, Digest: op.Spec.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: op.Spec.Target.UID, VerificationDigest: verification, BackupCommandAcknowledged: true, Approved: true},
 	}
 	op.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
 	op.Spec.ExecutionAttempts = []hav1alpha1.MigrationExecutionAttempt{{Stage: "backup", RequestID: request.RequestID}}

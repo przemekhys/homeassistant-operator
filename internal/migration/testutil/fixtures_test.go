@@ -21,8 +21,8 @@ func TestFixturesDescribeBoundOperationWithoutSecretValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	operation.Spec.Approvals = []hav1alpha1.MigrationApproval{
-		{ID: "backup-settings-stable", Digest: operation.Spec.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: TargetUID, Approved: true},
-		{ID: "backup", Digest: operation.Spec.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: TargetUID, VerificationDigest: verification, BackupCommandAcknowledged: true, Approved: true},
+		{ID: "backup-settings-stable", OperationUID: string(operation.UID), SourceUID: SourceUID, Digest: operation.Spec.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: TargetUID, Approved: true},
+		{ID: "backup", OperationUID: string(operation.UID), SourceUID: SourceUID, Digest: operation.Spec.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: TargetUID, VerificationDigest: verification, BackupCommandAcknowledged: true, Approved: true},
 	}
 	if err := migrationprotocol.ValidateNewRequest(operation, request); err != nil {
 		t.Fatalf("valid operation/request fixture: %v", err)

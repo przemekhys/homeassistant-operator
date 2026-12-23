@@ -94,7 +94,11 @@ func (o *migrationBackupQualification) ObserveExternalResult(
 	if jobID == "" {
 		jobID = e.BackupID
 	}
-	if existing, err := migration.ReadWorkerBackupReceipt(ctx, o.reader, op, r); err == nil && existing.Phase == "Accepted" && jobID != "" && existing.JobID != jobID {
+	existing, err := migration.ReadWorkerBackupReceipt(ctx, o.reader, op, r)
+	if err != nil || existing.Phase != "Accepted" || existing.JobID == "" {
+		return unknown, fmt.Errorf("backup outcome lacks an accepted dispatch receipt")
+	}
+	if jobID != "" && existing.JobID != jobID {
 		return unknown, fmt.Errorf("external result differs from accepted receipt")
 	}
 	jobs, pods, err := o.localWorkers(ctx, op, r)
@@ -148,7 +152,7 @@ func (o *migrationBackupQualification) ObserveExternalResult(
 	}
 	if read == nil {
 		read = func(ctx context.Context, token string, key []byte, r ha.MigrationExecutionRequest, e migrationprotocol.Evidence) (migration.BackupResolutionObservation, error) {
-			return migration.ReadBackupResolution(ctx, haclient.NewClient(r.SourceEndpoint), token, key, r, e)
+			return migration.ReadBackupResolution(ctx, haclient.NewMigrationSourceReadClient(r.SourceEndpoint), token, key, r, e)
 		}
 	}
 	observation, err := read(ctx, string(token), key, r, e)

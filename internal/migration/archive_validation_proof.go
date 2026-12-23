@@ -14,6 +14,8 @@ import (
 // ArchiveValidationProof is the bounded termination message of a successful
 // read-only validation Pod. It binds that execution to the exact descriptor
 // UID; recreating a ConfigMap cannot reuse an earlier Job's success as proof.
+// The descriptor UID binds its profile and validator version indirectly, so
+// older v1 proofs remain readable without rewriting immutable descriptors.
 type ArchiveValidationProof struct {
 	Version        string `json:"version"`
 	OperationUID   string `json:"operationUID"`
