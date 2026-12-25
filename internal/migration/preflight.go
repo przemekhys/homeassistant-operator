@@ -518,17 +518,26 @@ func PreflightCheckRequired(op *hav1alpha1.HomeAssistantMigration, stage string,
 	}
 	for _, request := range op.Spec.ExecutionRequests {
 		if request.Stage == "backup" {
-			if !request.BackupCommandAcknowledged {
-				for _, dispatch := range op.Spec.ExecutionDispatches {
-					if dispatch.Stage == "backup" && dispatch.RequestID == request.RequestID {
-						return false
-					}
-				}
+			if historicalBackupDispatched(op, request) {
+				return false
 			}
 			return !request.BackupCommandAcknowledged || migrationprotocol.ValidateNewRequest(op, request) != nil
 		}
 	}
 	return true
+}
+
+// historicalBackupDispatched only recognises the exact pre-acknowledgement request.
+func historicalBackupDispatched(op *hav1alpha1.HomeAssistantMigration, request hav1alpha1.MigrationExecutionRequest) bool {
+	if request.BackupCommandAcknowledged {
+		return false
+	}
+	for _, dispatch := range op.Spec.ExecutionDispatches {
+		if dispatch.Stage == "backup" && dispatch.RequestID == request.RequestID {
+			return true
+		}
+	}
+	return false
 }
 
 // PreflightInput contains read-only observations used to decide whether a
