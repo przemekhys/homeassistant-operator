@@ -19,11 +19,17 @@ import (
 
 func TestMigrationCLIFixtureAllowsWorkerToReadOnlyTarget(t *testing.T) {
 	_, file, _, ok := runtime.Caller(0)
-	if !ok || !filepath.IsAbs(file) {
-		t.Fatal("cannot resolve repository root from test source path")
+	var fixture string
+	if ok && filepath.IsAbs(file) {
+		root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+		fixture = filepath.Join(root, "hack", "migration-cli-e2e-fixture.sh")
+	} else {
+		fixture = filepath.Join("hack", "migration-cli-e2e-fixture.sh")
+		if _, err := os.Stat(fixture); os.IsNotExist(err) {
+			fixture = filepath.Join("..", "..", fixture)
+		}
 	}
-	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
-	raw, err := os.ReadFile(filepath.Join(root, "hack", "migration-cli-e2e-fixture.sh"))
+	raw, err := os.ReadFile(fixture)
 	if err != nil {
 		t.Fatal(err)
 	}
