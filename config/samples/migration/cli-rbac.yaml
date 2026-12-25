@@ -47,9 +47,11 @@ metadata:
   namespace: home
 subjects:
   # The operator default admits the service account named migration-cli.
-  # For an interactive kubectl user, replace this subject with kind: User and
-  # allow the name via MIGRATION_CLI_USERS (or kind: Group with
-  # MIGRATION_CLI_GROUPS). RBAC alone does not satisfy admission.
+  # For an interactive kubectl identity, replace the subjects in both this
+  # RoleBinding and the ClusterRoleBinding below with kind: User or Group.
+  # Set apiGroup: rbac.authorization.k8s.io and omit namespace for those
+  # subjects. Allow the user via MIGRATION_CLI_USERS or the group via
+  # MIGRATION_CLI_GROUPS; RBAC alone does not satisfy admission.
   - kind: ServiceAccount
     name: migration-cli
     namespace: home

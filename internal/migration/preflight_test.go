@@ -595,3 +595,42 @@ func TestArchiveProvisioningRequiresExplicitClassWhenDefaultsAreAmbiguous(t *tes
 		t.Fatalf("missing class accepted: %#v", checks[2])
 	}
 }
+
+func TestBoundArchiveStorageChecksSelectedClass(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+	selected, other := "longhorn", "local-path"
+	controller := true
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{UID: "operation"},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			Target:         hav1alpha1.MigrationTarget{Name: "target"},
+			ArchiveStorage: &hav1alpha1.MigrationArchiveStorage{},
+		},
+	}
+	for _, tc := range []struct {
+		name, want       string
+		selected, actual *string
+	}{
+		{"mismatch", "ArchivePVCStorageClassMismatch", &selected, &other},
+		{"missing class", "ArchivePVCStorageClassMismatch", &selected, nil},
+		{"matching", "ArchivePVIdentityUnproven", &selected, &selected},
+		{"no selection", "ArchivePVIdentityUnproven", nil, &other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op.Spec.ArchiveStorage.StorageClassName = tc.selected
+			pvc := &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{UID: op.UID, Controller: &controller}}},
+				Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: tc.actual},
+			}
+			archive, _ := observeBoundArchiveStorage(context.Background(), kube, op, "archive", pvc,
+				hav1alpha1.MigrationPreflightCheck{}, hav1alpha1.MigrationPreflightCheck{})
+			if archive.Reason != tc.want {
+				t.Fatalf("archive reason = %q, want %q", archive.Reason, tc.want)
+			}
+		})
+	}
+}

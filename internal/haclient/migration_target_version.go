@@ -43,6 +43,8 @@ func (c *Client) ObserveCoreVersion(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("target version observation unavailable")
 	}
 	defer func() { _ = conn.Close() }()
+	stopCancellation := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancellation()
 	conn.SetReadLimit(4096)
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetReadDeadline(deadline)

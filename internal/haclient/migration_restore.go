@@ -78,7 +78,11 @@ func (c *Client) MigrationOnboardingCoreVersion(ctx context.Context) (string, er
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("target version observation unavailable")
 	}
-	decoder := json.NewDecoder(io.LimitReader(resp.Body, 4097))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	if err != nil || len(data) > 4096 {
+		return "", fmt.Errorf("target version observation unavailable")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var body struct {
 		Version string `json:"version"`
@@ -111,7 +115,11 @@ func (c *Client) ObserveMigrationRestoreRoute(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("restore route observation unavailable")
 	}
-	decoder := json.NewDecoder(io.LimitReader(resp.Body, 4097))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	if err != nil || len(data) > 4096 {
+		return fmt.Errorf("restore route observation unavailable")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var body struct {
 		PostAdvertised *bool `json:"postAdvertised"`

@@ -217,7 +217,7 @@ func (o *migrationBackupQualification) Start(
 	if r.Stage != "backup" || o.options.VerifyIsolation(ctx, op) != nil {
 		return fmt.Errorf("backup qualification isolation unavailable")
 	}
-	storageClass := archiveStorageClass(op)
+	storageClass := archiveStorageClass(r.ArchiveStorage)
 	if storageClass == nil {
 		storageClass = o.options.StorageClass
 	}

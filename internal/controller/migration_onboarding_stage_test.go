@@ -502,6 +502,17 @@ func TestReconcilerPreparesIsolationThenStartsOnlyWhenTargetIsReady(t *testing.T
 	if condition.Reason != "OnboardingStartPreconditionUnmet" {
 		t.Fatalf("reason = %s", condition.Reason)
 	}
+	if !strings.Contains(condition.Message, "upload") || !strings.Contains(condition.Message, "target onboarding proxy is not ready") {
+		t.Fatalf("precondition message = %q", condition.Message)
+	}
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	repeated := reload()
+	repeatedCondition := repeated.Status.Conditions[len(repeated.Status.Conditions)-1]
+	if repeatedCondition.Message != condition.Message || repeatedCondition.LastTransitionTime != condition.LastTransitionTime {
+		t.Fatalf("precondition condition changed on retry: %#v", repeatedCondition)
+	}
 	jobs := &batchv1.JobList{}
 	if err := kube.List(ctx, jobs); err != nil || len(jobs.Items) != 0 {
 		t.Fatalf("worker created before the target was ready: %d %v", len(jobs.Items), err)

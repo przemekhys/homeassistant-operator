@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -258,6 +259,38 @@ func TestApproveStageRejectsChangedEvidenceDuringConflictRetry(t *testing.T) {
 	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup"); err == nil ||
 		!strings.Contains(err.Error(), "evidence changed") {
 		t.Fatalf("changed evidence was silently approved: %v", err)
+	}
+}
+
+func TestApprovalRejectsChangedArchiveStorageDuringConflictRetry(t *testing.T) {
+	for _, savedPreview := range []bool{false, true} {
+		t.Run(fmt.Sprintf("saved-preview-%t", savedPreview), func(t *testing.T) {
+			_, builder := approvalFixture(t)
+			base := builder.Build()
+			preview, err := CreateApprovalPreview(context.Background(), base, "home", "migration", "backup")
+			if err != nil {
+				t.Fatal(err)
+			}
+			kube := &conflictClient{Client: base, remaining: 1, onConflict: func() {
+				current := &hav1alpha1.HomeAssistantMigration{}
+				if err := base.Get(context.Background(), types.NamespacedName{Namespace: "home", Name: "migration"}, current); err != nil {
+					t.Fatal(err)
+				}
+				class := "longhorn"
+				current.Spec.ArchiveStorage = &hav1alpha1.MigrationArchiveStorage{PVCName: "archive", StorageClassName: &class}
+				if err := base.Update(context.Background(), current); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			if savedPreview {
+				err = ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview)
+			} else {
+				_, err = ApproveStage(context.Background(), kube, "home", "migration", "backup")
+			}
+			if err == nil || !strings.Contains(err.Error(), "evidence changed") {
+				t.Fatalf("changed archive storage was accepted: %v", err)
+			}
+		})
 	}
 }
 

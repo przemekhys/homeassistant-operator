@@ -122,12 +122,6 @@ func (h *MigrationExecutionAdmission) Handle(_ context.Context, req admission.Re
 	if !executionHistoryChanged(&old, &current) {
 		return admission.Allowed("execution history unchanged")
 	}
-	if identityAllowedForRequest(h.CLIUsernames, h.CLIGroups, req) {
-		if cliMayAppendOnlyApproval(&old, &current) {
-			return admission.Allowed("migration CLI records an approved lifecycle stage")
-		}
-		return admission.Denied("migration CLI may not mutate controller-owned execution history")
-	}
 	if req.UserInfo.Username == h.OperatorUsername {
 		return admission.Allowed("operator mutates migration execution history")
 	}
@@ -135,6 +129,12 @@ func (h *MigrationExecutionAdmission) Handle(_ context.Context, req admission.Re
 		workerMayAppendOnlyDispatch(&old, &current) &&
 		h.workerOwnsNewDispatch(req.UserInfo.Username, req.Namespace, &old, &current) {
 		return admission.Allowed("migration worker appends an approved dispatch")
+	}
+	if identityAllowedForRequest(h.CLIUsernames, h.CLIGroups, req) {
+		if cliMayAppendOnlyApproval(&old, &current) {
+			return admission.Allowed("migration CLI records an approved lifecycle stage")
+		}
+		return admission.Denied("migration CLI may not mutate controller-owned execution history")
 	}
 	return admission.Denied("migration execution history may only be mutated by the operator or an approved worker dispatch")
 }

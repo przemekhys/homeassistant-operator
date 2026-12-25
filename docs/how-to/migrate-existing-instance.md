@@ -112,7 +112,6 @@ instead of building it, for example `mkdir -p bin` followed by
 
 ```sh
 ./bin/ha-operator-migrate scan \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --source-url https://ha-source.example \
   --source-token-secret ha-source-token \
   --namespace home \
@@ -174,7 +173,6 @@ volumes.
 
 ```sh
 ./bin/ha-operator-migrate import \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --report migration-report.json \
   --report-id sha256:... \
   --namespace home \
@@ -197,7 +195,6 @@ kubectl -n home get homeassistantmigration ha-existing-migration -o yaml
 
 ```sh
 ./bin/ha-operator-migrate preflight \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --output json
@@ -212,7 +209,6 @@ Before each approval, check the current operation:
 
 ```sh
 ./bin/ha-operator-migrate status \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --output json
@@ -240,19 +236,15 @@ status and correct the reported cause; never remove evidence to force a retry.
 # Optionally save and review a preview with --stage ID --out <REVIEW-FILE>.
 # The following commands approve directly:
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage backup-settings-stable --confirm
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage backup --confirm
 
 # Stop the source yourself only when status asks for source-stop, then approve:
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage source-stop --confirm
 
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage restore --confirm
 ```
 
@@ -267,7 +259,6 @@ After the controller reports verification, read the published result:
 
 ```sh
 ./bin/ha-operator-migrate verify \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --output json
@@ -279,7 +270,6 @@ then approve `resume` using the actual result digest bound by the controller:
 
 ```sh
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage resume --confirm
 ```
 
@@ -288,7 +278,6 @@ Then record that human action separately:
 
 ```sh
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage manual-cutover --confirm
 ```
 
@@ -302,7 +291,6 @@ data. The pseudonym mapping exists only while the command runs:
 
 ```sh
 ./bin/ha-operator-migrate diagnostics --namespace home \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --name ha-existing-migration --out diagnostics.json
 ```
 
@@ -340,6 +328,10 @@ file or edit the accepted operation to replace them.
 Do not create execution approvals manually. This guide supports the bounded
 backup/restore flow above, but it does not automate source stopping, traffic
 cutover, rollback, or recovery from unknown external outcomes.
+An operator downgrade to a version that predates archive StorageClass
+selection cannot resume an accepted backup request that records an explicit
+class. Keep the compatible operator version until the migration is resolved.
+Do not remove the class or edit accepted requests to force a downgrade.
 If preflight is blocked, repair the named Kubernetes/credential/isolation
 condition and rerun the read-only command. For field details and the execution
 protocol, use the generated
@@ -357,7 +349,6 @@ Request cancellation through the CLI:
 
 ```sh
 ./bin/ha-operator-migrate cancel \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --confirm

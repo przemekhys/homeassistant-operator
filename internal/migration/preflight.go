@@ -338,6 +338,13 @@ func observeBoundArchiveStorage(ctx context.Context, reader client.Reader, op *h
 		archive.Result, archive.Reason = "Fail", "ArchivePVCOwnershipMismatch"
 		return archive, provisioning
 	}
+	selected := op.Spec.ArchiveStorage.StorageClassName
+	if selected != nil && strings.TrimSpace(*selected) != "" &&
+		(pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != strings.TrimSpace(*selected)) {
+		archive.Result, archive.Reason = "Fail", "ArchivePVCStorageClassMismatch"
+		archive.Remediation = "use an archive PVC with the selected StorageClass"
+		return archive, provisioning
+	}
 	if pvc.Spec.VolumeName == "" {
 		archive.Reason = "ArchivePVIdentityUnproven"
 		return archive, provisioning

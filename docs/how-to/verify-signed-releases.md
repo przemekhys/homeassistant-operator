@@ -146,6 +146,7 @@ it, then confirm the binary identifies the release tag:
 ```bash
 awk '$2=="migration-cli" || $2=="migration-guide" {print substr($1, 8) "  " $3}' checksums.txt \
   | sha256sum -c -
+chmod +x "./ha-operator-migrate_${VERSION#v}_linux_amd64"
 ./ha-operator-migrate_${VERSION#v}_linux_amd64 version --output json
 ```
 

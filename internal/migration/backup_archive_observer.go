@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -246,7 +247,9 @@ func recordBackupObservationError(
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	reason := "BackupObservationUnavailable"
-	if isTerminalObservationReason(cause.Error()) {
+	if errors.Is(cause, errUnsupportedArchiveProfile) {
+		reason = "UnsupportedArchiveProfile"
+	} else if isTerminalObservationReason(cause.Error()) {
 		reason = cause.Error()
 	}
 	if cause.Error() == "evidence publication collision" {

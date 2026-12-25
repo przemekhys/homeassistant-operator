@@ -62,11 +62,21 @@ awk '$2 == "kustomize-manifest" && $3 == "install.yaml" { print substr($1, 8) " 
   "$WORKDIR/checksums.txt" | (cd "$WORKDIR" && sha256sum -c -)
 "$root/hack/test-migration-release.sh" "$WORKDIR/checksums.txt" "$IMAGE_TAG" "$WORKDIR"
 
-AMD64="$WORKDIR/ha-operator-migrate_${IMAGE_TAG}_linux_amd64"
-if [[ -x "$AMD64" ]]; then
-  echo "==> Smoke-testing the published amd64 migration CLI"
-  "$AMD64" version --output json
-  "$AMD64" --help >/dev/null
+ARCH=""
+if [[ "$(uname -s)" == "Linux" ]]; then
+  case "$(uname -m)" in
+    x86_64|amd64) ARCH=amd64 ;;
+    aarch64|arm64) ARCH=arm64 ;;
+  esac
+fi
+if [[ -n "$ARCH" ]]; then
+  CLI="$WORKDIR/ha-operator-migrate_${IMAGE_TAG}_linux_${ARCH}"
+  chmod +x "$CLI"
+  echo "==> Smoke-testing the published ${ARCH} migration CLI"
+  "$CLI" version --output json
+  "$CLI" --help >/dev/null
+else
+  echo "==> Skipping migration CLI execution on unsupported host platform"
 fi
 
 echo "✅ all signatures verified for ${VERSION} (image, chart, checksums bundle, installation manifest, migration CLI assets)."

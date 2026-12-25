@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -42,8 +43,8 @@ func ApproveStage(ctx context.Context, kube client.Client, namespace, name, stag
 			return migrationprotocol.ApprovalPreview{}, err
 		}
 		if baseline == nil {
-			baseline = &approvalBinding{preview: preview, digest: digest}
-		} else if !baseline.matches(preview, digest) {
+			baseline = &approvalBinding{preview: preview, digest: digest, archiveStorage: op.Spec.ArchiveStorage.DeepCopy()}
+		} else if !baseline.matches(preview, digest, op.Spec.ArchiveStorage) {
 			return migrationprotocol.ApprovalPreview{}, fmt.Errorf(
 				"migration evidence changed while recording the approval; review the current state and confirm again",
 			)
@@ -74,6 +75,9 @@ func ApplyApprovalPreview(ctx context.Context, kube client.Client, namespace, na
 			return err
 		}
 		digest := approvalDigest(op, preview)
+		if baseline != nil && !reflect.DeepEqual(baseline.archiveStorage, op.Spec.ArchiveStorage) {
+			return fmt.Errorf("migration evidence changed while recording the approval; review the current state and confirm again")
+		}
 		if approvalRecorded(op, preview, digest) {
 			return nil
 		}
@@ -84,12 +88,12 @@ func ApplyApprovalPreview(ctx context.Context, kube client.Client, namespace, na
 		if baseline == nil {
 			// The first read is the saved preview: resourceVersion is part of
 			// its staleness fence, not of the durable approval identity.
-			saved := approvalBinding{preview: preview, digest: digest}
-			if current.ResourceVersion != preview.ResourceVersion || !saved.matches(current, digest) {
+			saved := approvalBinding{preview: preview, digest: digest, archiveStorage: op.Spec.ArchiveStorage.DeepCopy()}
+			if current.ResourceVersion != preview.ResourceVersion || !saved.matches(current, digest, op.Spec.ArchiveStorage) {
 				return fmt.Errorf("approval preview is stale or does not match authoritative operation")
 			}
 			baseline = &saved
-		} else if !baseline.matches(current, digest) {
+		} else if !baseline.matches(current, digest, op.Spec.ArchiveStorage) {
 			return fmt.Errorf("migration evidence changed while recording the approval; review the current state and confirm again")
 		}
 		op.Spec.Approvals = append(op.Spec.Approvals, approvalFor(current, digest))
@@ -103,11 +107,12 @@ func ApplyApprovalPreview(ctx context.Context, kube client.Client, namespace, na
 }
 
 type approvalBinding struct {
-	preview migrationprotocol.ApprovalPreview
-	digest  string
+	preview        migrationprotocol.ApprovalPreview
+	digest         string
+	archiveStorage *hav1alpha1.MigrationArchiveStorage
 }
 
-func (b approvalBinding) matches(preview migrationprotocol.ApprovalPreview, digest string) bool {
+func (b approvalBinding) matches(preview migrationprotocol.ApprovalPreview, digest string, storage *hav1alpha1.MigrationArchiveStorage) bool {
 	return b.preview.ReviewID == preview.ReviewID &&
 		b.preview.OperationUID == preview.OperationUID &&
 		b.preview.ApprovalID == preview.ApprovalID &&
@@ -117,7 +122,8 @@ func (b approvalBinding) matches(preview migrationprotocol.ApprovalPreview, dige
 		b.preview.ScopeDigest == preview.ScopeDigest &&
 		b.preview.VerificationDigest == preview.VerificationDigest &&
 		b.preview.ResultDigest == preview.ResultDigest &&
-		b.digest == digest
+		b.digest == digest &&
+		reflect.DeepEqual(b.archiveStorage, storage)
 }
 
 func readApprovalBinding(op *hav1alpha1.HomeAssistantMigration, stage string) (migrationprotocol.ApprovalPreview, string, error) {

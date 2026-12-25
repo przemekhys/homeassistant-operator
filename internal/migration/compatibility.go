@@ -93,5 +93,5 @@ func UnsupportedVersionRemediation(detected string) string {
 // UnsupportedVersionError is returned by workers that cannot validate a live
 // source profile. It names the supported versions without including secrets.
 func UnsupportedVersionError(detected string) error {
-	return fmt.Errorf("UnsupportedArchiveProfile: %s", UnsupportedVersionRemediation(detected))
+	return fmt.Errorf("%w: %s", errUnsupportedArchiveProfile, UnsupportedVersionRemediation(detected))
 }

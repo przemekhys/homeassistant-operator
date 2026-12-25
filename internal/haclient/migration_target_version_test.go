@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -46,5 +47,41 @@ func TestObserveCoreVersionReadsOnlyInitialHandshake(t *testing.T) {
 				t.Fatal("version observation sent an authentication or command message")
 			}
 		})
+	}
+}
+
+func TestObserveCoreVersionCancellationInterruptsGreeting(t *testing.T) {
+	connected := make(chan struct{})
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		close(connected)
+		_, _, _ = conn.ReadMessage()
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewClient(server.URL).ObserveCoreVersion(ctx)
+		done <- err
+	}()
+	select {
+	case <-connected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("websocket was not connected")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled observation succeeded")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled observation did not return promptly")
 	}
 }

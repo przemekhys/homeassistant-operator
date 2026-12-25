@@ -257,11 +257,11 @@ func migrationWorkerJobName(requestID string) string {
 
 // archiveStorageClass returns the administrator-selected class for an
 // operator-created archive PVC, or nil to use the cluster default.
-func archiveStorageClass(op *ha.HomeAssistantMigration) *string {
-	if op == nil || op.Spec.ArchiveStorage == nil || op.Spec.ArchiveStorage.StorageClassName == nil {
+func archiveStorageClass(storage *ha.MigrationArchiveStorage) *string {
+	if storage == nil || storage.StorageClassName == nil {
 		return nil
 	}
-	value := strings.TrimSpace(*op.Spec.ArchiveStorage.StorageClassName)
+	value := strings.TrimSpace(*storage.StorageClassName)
 	if value == "" {
 		return nil
 	}

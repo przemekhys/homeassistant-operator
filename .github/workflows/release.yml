@@ -331,8 +331,7 @@ jobs:
     needs: [build-and-push, helm-publish, publish-release-assets]
     runs-on: ubuntu-latest
     permissions:
-      contents: write # annotate the GitHub Release when the smoke test fails
-      issues: write # raise a maintainer alert when the smoke test fails
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -404,14 +403,19 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p cli-smoke
           gh release download "${GITHUB_REF_NAME}" --repo "$REPO" \
-            -p 'ha-operator-migrate_*' -p 'checksums.txt*' --dir cli-smoke --clobber
-          ./hack/test-migration-release.sh cli-smoke/checksums.txt "${VERSION}" cli-smoke
+            -p 'ha-operator-migrate_*' --dir cli-smoke --clobber
+          ./hack/test-migration-release.sh checksums.txt "${VERSION}" cli-smoke
+          chmod +x "cli-smoke/ha-operator-migrate_${VERSION}_linux_amd64" \
+            "cli-smoke/ha-operator-migrate_${VERSION}_linux_arm64"
           amd64="./cli-smoke/ha-operator-migrate_${VERSION}_linux_amd64"
           "$amd64" version --output json
           "$amd64" --help >/dev/null
           # arm64 is checked under QEMU because the runner is amd64. The binary
           # is static (CGO_ENABLED=0), so emulation executes the same artifact.
-          docker run --privileged --rm tonistiigi/binfmt --install arm64 >/dev/null
+          # tonistiigi/binfmt:qemu-v10.2.3-68
+          docker run --privileged --rm \
+            tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 \
+            --install arm64 >/dev/null
           docker run --rm --platform linux/arm64 -v "$PWD/cli-smoke:/cli" -w /cli \
             alpine:3.20 "./ha-operator-migrate_${VERSION}_linux_arm64" version --output json
 
@@ -423,12 +427,18 @@ jobs:
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           HELM_REGISTRY="${{ env.REGISTRY }}/${OWNER}" ./hack/helm-smoke-oci.sh
 
-      # On failure of any step above (signature verification or the install
-      # smoke test): alert the maintainer and mark the release "needs
-      # verification". Deliberately NO automatic yank/delete of the published
-      # artifact — the decision to withdraw a release stays manual.
+  # Keep write permissions outside the job that executes the binfmt installer.
+  alert-smoke-failure:
+    needs: [smoke-oci]
+    if: ${{ always() && needs.smoke-oci.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      # On failure, alert the maintainer and mark the release "needs
+      # verification". Published artifacts are not automatically withdrawn.
       - name: Alert on post-publish verification failure
-        if: failure()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |

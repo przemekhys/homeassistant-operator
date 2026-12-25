@@ -107,6 +107,7 @@ func TestMigrationExecutionAdmissionRestrictsHistoryWriters(t *testing.T) {
 	h := &MigrationExecutionAdmission{
 		OperatorUsername: "system:serviceaccount:operator:manager",
 		CLIUsernames:     map[string]struct{}{"system:serviceaccount:home:migration-cli": {}},
+		CLIGroups:        map[string]struct{}{"migration-approvers": {}},
 		WorkerUsernames:  map[string]struct{}{"system:serviceaccount:home:migration-worker-backup": {}},
 		StageWorkers:     map[string]string{"backup": "system:serviceaccount:home:migration-worker-backup"},
 		decoder:          admission.NewDecoder(scheme),
@@ -121,7 +122,7 @@ func TestMigrationExecutionAdmissionRestrictsHistoryWriters(t *testing.T) {
 		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 			UID: types.UID("test"), Operation: admissionv1.Update,
 			Kind:     metav1.GroupVersionKind{Group: "ha.homeassistant.io", Version: "v1alpha1", Kind: "HomeAssistantMigration"},
-			UserInfo: authenticationv1.UserInfo{Username: user}, OldObject: runtimeRawObject(t, old), Object: runtimeRawObject(t, current),
+			UserInfo: authenticationv1.UserInfo{Username: user, Groups: []string{"migration-approvers"}}, OldObject: runtimeRawObject(t, old), Object: runtimeRawObject(t, current),
 		}}
 	}
 	if response := h.Handle(context.Background(), request("alice", dispatch)); response.Allowed {

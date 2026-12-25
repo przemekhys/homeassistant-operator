@@ -147,6 +147,8 @@ func TestMigrationOnboardingCoreVersionIsBoundedAndReadOnly(t *testing.T) {
 		ok         bool
 	}{
 		{"valid", `{"version":"2027.1.0"}`, http.StatusOK, true},
+		{"at limit", `{"version":"2027.1.0"}` + strings.Repeat(" ", 4096-len(`{"version":"2027.1.0"}`)), http.StatusOK, true},
+		{"over limit with trailing object", `{"version":"2027.1.0"}` + strings.Repeat(" ", 4097-len(`{"version":"2027.1.0"}`)) + `{}`, http.StatusOK, false},
 		{"missing", `{}`, http.StatusOK, false},
 		{"unknown fields", `{"version":"2027.1.0","extra":"private-token"}`, http.StatusOK, false},
 		{"unavailable", `private-token`, http.StatusBadGateway, false},
@@ -176,6 +178,8 @@ func TestMigrationOnboardingRestoreRouteIsNotRestoreProof(t *testing.T) {
 		ok         bool
 	}{
 		{"advertised", `{"postAdvertised":true}`, http.StatusOK, true},
+		{"at limit", `{"postAdvertised":true}` + strings.Repeat(" ", 4096-len(`{"postAdvertised":true}`)), http.StatusOK, true},
+		{"over limit with trailing object", `{"postAdvertised":true}` + strings.Repeat(" ", 4097-len(`{"postAdvertised":true}`)) + `{}`, http.StatusOK, false},
 		{"false", `{"postAdvertised":false}`, http.StatusOK, false},
 		{"missing", `{}`, http.StatusOK, false},
 		{"unknown fields", `{"postAdvertised":true,"other":"private-token"}`, http.StatusOK, false},
