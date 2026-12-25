@@ -71,7 +71,7 @@ disposable k3d cluster on 2026-12-13 (`HA_VERSION=2026.12.2 make
 test-e2e-migration-cli`), including protected-archive backup, upload, restore,
 and verification through the real operator and worker Jobs.
 
-The T037 runs below were performed on the migration branch at commit `161ba04`,
+The runs below were performed on the migration branch at commit `161ba04`,
 before integration with the newer `dev` branch. On 2026-12-23 the 2026.11.0 disposable-cluster run reached
 `BackupReady`, but did not complete restore or data verification: the restore
 worker could not read the target HomeAssistant through the test fixture's
@@ -92,7 +92,8 @@ backup agents, Supervisor Apps, or other untested environments. In particular,
 the integrated `dev` version uses a different source-profile read path and has
 not yet repeated these full E2E runs.
 
-The restore decision compares normalised stable `YYYY.M.P` source and target
+The target version must be listed in the operator's qualified version table.
+The restore decision also compares normalised stable `YYYY.M.P` source and target
 versions and rejects an older target, custom tags and prereleases. Comparison
 alone does not establish archive or restore compatibility. Real backup and
 restore evidence is still required for an additional qualified version.
