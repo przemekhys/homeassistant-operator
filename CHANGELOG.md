@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.8.1] - 2026-12-25
+
 ### Fixed
 
 - **Host device passthrough now opens devices under containerd/k3s:** declaring `spec.alpha.devices` sets `privileged: true` on the main Home Assistant container. Mounting a `hostPath` character device alone left it blocked by the container runtime's device cgroup (`Operation not permitted`) even though the node was present at the declared path.
@@ -700,7 +702,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Primary: k3s on Raspberry Pi 4/5 (ARM64)
 - Also supported: Any Kubernetes cluster (AMD64/ARM64)
 
-[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.1...HEAD
+[v1.8.1]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.0...v1.8.1
 [v1.8.0]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.3...v1.8.0
 [v1.7.3]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.2...v1.7.3
 [v1.7.2]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.1...v1.7.2
