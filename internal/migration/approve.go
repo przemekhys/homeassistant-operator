@@ -130,6 +130,7 @@ func (b approvalBinding) matches(preview migrationprotocol.ApprovalPreview, dige
 		b.preview.ApprovalID == preview.ApprovalID &&
 		b.preview.TargetUID == preview.TargetUID &&
 		b.preview.SourceUID == preview.SourceUID &&
+		b.preview.SourceID == preview.SourceID &&
 		b.preview.ArchiveDigest == preview.ArchiveDigest &&
 		b.preview.ScopeDigest == preview.ScopeDigest &&
 		b.preview.VerificationDigest == preview.VerificationDigest &&

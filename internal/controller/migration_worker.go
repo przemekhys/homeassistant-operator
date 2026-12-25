@@ -138,12 +138,12 @@ func startProductionMigrationWorker(ctx context.Context, kube client.Client, rea
 		return notReady("migration execution gate rejected request")
 	}
 	if request.Stage == "upload" || request.Stage == "restore" {
-		if err := checkRestoreTargetCompatibility(ctx, reader, fresh); err != nil {
-			return notReady("target restore capability is unavailable or unconfirmed")
-		}
 		stopped, err := sourceStopVerified(ctx, reader, fresh)
 		if err != nil || !stopped {
 			return notReady("source stop is not verified")
+		}
+		if err := checkRestoreTargetCompatibility(ctx, reader, fresh, request); err != nil {
+			return notReady("target restore capability is unavailable or unconfirmed")
 		}
 	}
 	jobOp := fresh.DeepCopy()
@@ -156,11 +156,32 @@ func startProductionMigrationWorker(ctx context.Context, kube client.Client, rea
 	return startMigrationWorkerWithJobOperation(ctx, kube, scheme, fresh, jobOp, request, image, serviceAccount, pvcName, true)
 }
 
-// Until live target capability evidence is implemented, preserve the
-// pre-existing version qualification for the destructive continuation.
-func checkRestoreTargetCompatibility(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration) error {
+// The declared target version is only a downgrade fence, not live capability evidence.
+func checkRestoreTargetCompatibility(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest) error {
 	if reader == nil || op == nil || op.Namespace == "" || op.Spec.Target.Name == "" || op.Spec.Target.UID == "" {
 		return fmt.Errorf("target identity unavailable")
+	}
+	var backup *ha.MigrationExecutionRequest
+	accepted := false
+	for i := range op.Spec.ExecutionRequests {
+		candidate := &op.Spec.ExecutionRequests[i]
+		if candidate.Stage == "backup" {
+			backup = candidate
+		}
+		if reflect.DeepEqual(*candidate, request) {
+			accepted = true
+		}
+	}
+	if !accepted || backup == nil || (request.Stage != "upload" && request.Stage != "restore") {
+		return fmt.Errorf("archive request unavailable")
+	}
+	descriptor, cm, err := migrationpkg.ReadValidatedBackupEvidence(ctx, reader, op, *backup)
+	if err != nil {
+		return fmt.Errorf("validated archive unavailable")
+	}
+	source, err := migrationpkg.ReadBackupSourceEvidence(ctx, reader, op, *backup)
+	if err != nil {
+		return fmt.Errorf("archive source evidence unavailable")
 	}
 	target := &hav1.HomeAssistant{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: op.Spec.Target.Name}, target); err != nil ||
@@ -168,7 +189,20 @@ func checkRestoreTargetCompatibility(ctx context.Context, reader client.Reader, 
 		!migrationpkg.SupportedHomeAssistantVersion(target.Spec.Version) {
 		return fmt.Errorf("target restore capability is unavailable or unconfirmed")
 	}
-	return nil
+	return checkArchiveVersionDirection(request, descriptor, cm, source, target.Spec.Version)
+}
+
+func checkArchiveVersionDirection(request ha.MigrationExecutionRequest, descriptor *migrationpkg.ArchiveDescriptor, cm *corev1.ConfigMap, source *migrationpkg.BackupSourceEvidence, targetVersion string) error {
+	if request.ArchiveRef == nil || descriptor == nil || descriptor.Validation == nil || cm == nil || source == nil ||
+		request.ArchiveRef.Name != cm.Name || request.ArchiveRef.UID != string(cm.UID) ||
+		request.ArchiveDigest != descriptor.Digest || request.ArchivePVCUID != descriptor.PVCUID {
+		return fmt.Errorf("archive binding unavailable")
+	}
+	digest, err := migrationprotocol.Digest(*source)
+	if err != nil || digest != descriptor.Validation.SourceEvidenceDigest {
+		return fmt.Errorf("archive source evidence changed")
+	}
+	return migrationpkg.CheckVersionDirection(source.HomeAssistantVersion, targetVersion)
 }
 
 // buildMigrationWorkerJob only constructs a Job. Creating it requires an

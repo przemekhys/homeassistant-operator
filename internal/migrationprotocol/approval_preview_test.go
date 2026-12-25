@@ -144,3 +144,48 @@ func TestApprovalPreviewRequiresEveryStageSpecificBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupApprovalPreviewBindsExternalSource(t *testing.T) {
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{UID: types.UID("operation"), ResourceVersion: "1"},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			SourceID: "https://source.example", SourceEndpoint: "https://source.example",
+			Target: hav1alpha1.MigrationTarget{UID: "target"}, BackupScopeDigest: "sha256:backup",
+			Verification: []hav1alpha1.MigrationVerificationItem{{
+				Kind: "TodoItems", ID: "todo", ExpectedDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			}},
+		},
+	}
+	for _, stage := range []string{"backup", "backup-settings-stable"} {
+		t.Run(stage, func(t *testing.T) {
+			preview, err := NewApprovalPreview(op, stage)
+			if err != nil || preview.SourceUID != "" || preview.SourceID != op.Spec.SourceID {
+				t.Fatalf("external preview = %#v, %v", preview, err)
+			}
+			changed := op.DeepCopy()
+			changed.Spec.SourceID = "https://other.example"
+			changed.Spec.SourceEndpoint = changed.Spec.SourceID
+			other, err := NewApprovalPreview(changed, stage)
+			if err != nil || other.ReviewID == preview.ReviewID {
+				t.Fatalf("source change did not change review: %#v, %v", other, err)
+			}
+			for _, invalid := range []string{"", "https://other.example", "https://user:password@source.example", "https://source.example?token=secret"} {
+				changed = op.DeepCopy()
+				changed.Spec.SourceEndpoint = invalid
+				if _, err := NewApprovalPreview(changed, stage); err == nil {
+					t.Fatalf("invalid or mismatched endpoint accepted: %q", invalid)
+				}
+			}
+			for _, invalid := range []string{"https://user:password@source.example", "https://source.example?token=secret"} {
+				changed = op.DeepCopy()
+				changed.Spec.SourceID, changed.Spec.SourceEndpoint = invalid, invalid
+				if _, err := NewApprovalPreview(changed, stage); err == nil {
+					t.Fatal("sensitive source identity accepted")
+				}
+			}
+		})
+	}
+	if _, err := NewApprovalPreview(op, "source-stop"); err == nil {
+		t.Fatal("external source without workload accepted for source-stop")
+	}
+}

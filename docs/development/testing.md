@@ -285,7 +285,7 @@ user's cluster.
   emitted **0** repeated `Waiting for HomeAssistantConfiguration` messages and
   performed **0** status writes (the resourceVersion stayed `1009`). The old
   5-second loop would have produced about 120 messages in the same window, so
-  the observed reduction was 100% (SC-005 requires at least 80%).
+  the observed reduction was 100%, exceeding the 80% target.
 - Restarting the operator during the wait preserved the
   `WaitingForConfiguration` condition. Creating the configuration changed the
   reason to `StatefulSetNotReady`, proving the controller resumes promptly.

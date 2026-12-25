@@ -17,12 +17,12 @@ func CheckVersionDirection(source, target string) error {
 		var parsed [3]uint64
 		match := stableHAVersionPattern.FindStringSubmatch(version)
 		if match == nil {
-			return parsed, fmt.Errorf("Home Assistant version is not a comparable stable release")
+			return parsed, fmt.Errorf("version of Home Assistant is not a comparable stable release")
 		}
 		for i := range parsed {
 			value, err := strconv.ParseUint(match[i+1], 10, 64)
 			if err != nil {
-				return parsed, fmt.Errorf("Home Assistant version is not a comparable stable release")
+				return parsed, fmt.Errorf("version of Home Assistant is not a comparable stable release")
 			}
 			parsed[i] = value
 		}

@@ -74,6 +74,12 @@ Adding another version requires a new exact entry plus real backup/restore
 evidence; a semver range or a user-supplied allowlist is not accepted as proof
 of compatibility.
 
+A controller older than backup-command acknowledgement cannot resume an
+accepted request that includes that acknowledgement. Older releases also
+cannot validate the 2026.12.2 archive profile. Preserve the migration and its
+evidence and return to a compatible operator release; do not remove accepted
+history or retry a backup to force a downgrade.
+
 The worker binds the accepted request to the exact HA job/backup ID and agent,
 persists final source evidence before downloading, and authenticates the full
 local payload, including its final tag. It checks gzip CRC, TAR structure and
