@@ -1,1 +1,1 @@
-{"schemaVersion":"migration-cli-version/v1","version":"dev","commit":"unknown","protocol":"v1","homeAssistant":"2026.11.0","homeAssistantVersions":"2026.11.0"}
+{"schemaVersion":"migration-cli-version/v1","version":"dev","commit":"unknown","protocol":"v1","homeAssistant":"2026.11.0","homeAssistantVersions":"2026.11.0, 2026.12.2","archiveFormat":"metadata-v2/securetar-v3/gzip-tar"}

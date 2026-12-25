@@ -63,11 +63,22 @@ qualified by this result.
 
 The operator's compatibility policy is an explicit table in
 `internal/migration/compatibility.go`; every stage resolves the same entry.
-It currently accepts the exact version **2026.11.0**, the version covered by the
-end-to-end evidence above. A different version is rejected with the detected
-version and the qualified list. Adding another version requires a new exact
-entry plus real backup/restore evidence; a semver range or a user-supplied
-allowlist is not accepted as proof of compatibility.
+It currently accepts **2026.11.0** and **2026.12.2**, both using the
+securetar-v3 metadata version 2 profile. 2026.11.0 is covered by the manual
+qualification above. 2026.12.2 passed the packaged CLI migration E2E on a
+disposable k3d cluster on 2026-12-13 (`HA_VERSION=2026.12.2 make
+test-e2e-migration-cli`), including protected-archive backup, upload, restore,
+and verification through the real operator and worker Jobs.
+
+Adding another version requires a new exact entry plus real backup/restore
+evidence; a semver range or a user-supplied allowlist is not accepted as proof
+of compatibility.
+
+A controller older than backup-command acknowledgement cannot resume an
+accepted request that includes that acknowledgement. Older releases also
+cannot validate the 2026.12.2 archive profile. Preserve the migration and its
+evidence and return to a compatible operator release; do not remove accepted
+history or retry a backup to force a downgrade.
 
 The worker binds the accepted request to the exact HA job/backup ID and agent,
 persists final source evidence before downloading, and authenticates the full

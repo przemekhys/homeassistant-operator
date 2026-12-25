@@ -58,7 +58,7 @@ func ValidateRequest(r ha.MigrationExecutionRequest) error {
 			return bad
 		}
 	} else {
-		if r.SourceEndpoint != "" || r.SourceToken != nil || r.ArchiveStorage != nil || r.ArchiveRef == nil || len(validation.IsDNS1123Subdomain(r.ArchiveRef.Name)) != 0 || r.ArchiveRef.UID == "" || !ValidDigest(r.ArchiveDigest) || r.ArchivePVCUID == "" {
+		if r.BackupCommandAcknowledged || r.SourceEndpoint != "" || r.SourceToken != nil || r.ArchiveStorage != nil || r.ArchiveRef == nil || len(validation.IsDNS1123Subdomain(r.ArchiveRef.Name)) != 0 || r.ArchiveRef.UID == "" || !ValidDigest(r.ArchiveDigest) || r.ArchivePVCUID == "" {
 			return bad
 		}
 		if r.Stage == "restore" {
@@ -185,6 +185,9 @@ func ValidateNewRequest(op *ha.HomeAssistantMigration, r ha.MigrationExecutionRe
 		return x.Approved && x.TargetUID == r.Target.UID && (!verification || x.VerificationDigest == vd)
 	}
 	if r.Stage == "backup" {
+		if !r.BackupCommandAcknowledged || !a["backup"].BackupCommandAcknowledged {
+			return fmt.Errorf("backup command acknowledgement is required")
+		}
 		for _, id := range []string{"backup", "backup-settings-stable"} {
 			x := a[id]
 			if !bound(id, id == "backup") || x.Digest != r.ReportID || x.ScopeDigest != r.ScopeDigest {

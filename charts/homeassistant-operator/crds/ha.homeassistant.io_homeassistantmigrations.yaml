@@ -65,6 +65,11 @@ spec:
                     archiveDigest:
                       maxLength: 128
                       type: string
+                    backupCommandAcknowledged:
+                      description: |-
+                        BackupCommandAcknowledged records explicit consent to an unconfirmed
+                        backup creation command. It does not confirm command availability.
+                      type: boolean
                     digest:
                       maxLength: 128
                       type: string
@@ -252,6 +257,11 @@ spec:
                       - descriptorName
                       - pvcName
                       type: object
+                    backupCommandAcknowledged:
+                      description: |-
+                        BackupCommandAcknowledged binds a new backup request to the explicit
+                        acknowledgement. Legacy accepted requests may omit this field.
+                      type: boolean
                     operationUID:
                       maxLength: 128
                       minLength: 1
@@ -810,6 +820,21 @@ spec:
                               type: string
                             result:
                               type: string
+                            stage:
+                              description: Stage identifies when this check is relevant;
+                                older observations may omit it.
+                              enum:
+                              - all
+                              - preparation
+                              - backup
+                              - upload
+                              - restore
+                              type: string
+                            subjectUID:
+                              description: SubjectUID is set only when the observed
+                                subject identity was verified.
+                              maxLength: 128
+                              type: string
                           required:
                           - id
                           - result
@@ -933,6 +958,13 @@ spec:
             && a.scopeDigest == r.scopeDigest && has(a.verificationDigest) && a.verificationDigest
             == r.verificationDigest && (r.stage == ''backup'' ? a.digest == r.reportID
             : (has(a.archiveDigest) && a.archiveDigest == r.archiveDigest)))))'
+        - message: new backup requests require explicit backup command acknowledgement
+          rule: '!has(self.spec.executionRequests) || self.spec.executionRequests.all(r,
+            (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o,
+            o == r)) || r.stage != ''backup'' || (has(r.backupCommandAcknowledged)
+            && r.backupCommandAcknowledged && has(self.spec.approvals) && self.spec.approvals.exists(a,
+            a.id == ''backup'' && a.approved && has(a.backupCommandAcknowledged) &&
+            a.backupCommandAcknowledged)))'
         - message: new requests require settings stability or source stop consent
           rule: '!has(self.spec.executionRequests) || self.spec.executionRequests.all(r,
             (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o,

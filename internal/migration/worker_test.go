@@ -34,6 +34,18 @@ type verifyingDispatchSource struct {
 	profileVersion  string
 }
 
+type nilProfileSource struct{}
+
+func (nilProfileSource) GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error) {
+	return nil, nil
+}
+
+func TestWorkerProfileRejectsNilConfig(t *testing.T) {
+	if err := observeWorkerProfile(context.Background(), nilProfileSource{}, "private-token"); err == nil {
+		t.Fatal("missing source configuration accepted")
+	}
+}
+
 func (s *verifyingDispatchSource) GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error) {
 	if s.profileFailures > 0 {
 		s.profileFailures--
@@ -265,6 +277,49 @@ func TestBackupWorkerClaimsOnceAndPinsSecrets(t *testing.T) {
 	if _, _, err := ReadValidatedBackupEvidence(ctx, kube, op, r); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("preflight reads bound archive evidence", func(t *testing.T) {
+		descriptor, cm, err := ReadValidatedBackupEvidence(ctx, kube, op, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		upload := ha.MigrationExecutionRequest{
+			Version: "v1", Stage: "upload", OperationUID: r.OperationUID, SourceID: r.SourceID,
+			ReportID: r.ReportID, Target: r.Target, ScopeDigest: r.ScopeDigest, VerificationDigest: r.VerificationDigest,
+			ArchiveRef:    &ha.MigrationObjectReference{Name: cm.Name, UID: string(cm.UID)},
+			ArchiveDigest: descriptor.Digest, ArchivePVCUID: descriptor.PVCUID,
+		}
+		upload.RequestID, err = migrationprotocol.RequestID(upload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stage := range []string{"upload", "restore"} {
+			t.Run(stage, func(t *testing.T) {
+				current := op.DeepCopy()
+				current.Spec.ExecutionRequests = append(current.Spec.ExecutionRequests, upload)
+				if stage == "restore" {
+					restore := upload
+					restore.Stage, restore.UploadRequestID, restore.RecoveryKey = "restore", upload.RequestID, r.RecoveryKey
+					restore.RequestID, err = migrationprotocol.RequestID(restore)
+					if err != nil {
+						t.Fatal(err)
+					}
+					current.Spec.ExecutionRequests = append(current.Spec.ExecutionRequests, restore)
+				}
+				if check := archiveProfileCheck(ctx, kube, current); check.Result != "Pass" {
+					t.Fatalf("bound archive not verified: %#v", check)
+				}
+				last := &current.Spec.ExecutionRequests[len(current.Spec.ExecutionRequests)-1]
+				last.ArchiveDigest = "sha256:" + strings.Repeat("f", 64)
+				last.RequestID, err = migrationprotocol.RequestID(*last)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if check := archiveProfileCheck(ctx, kube, current); check.Result == "Pass" {
+					t.Fatal("foreign archive evidence accepted")
+				}
+			})
+		}
+	})
 	allEvidence := &corev1.ConfigMapList{}
 	if err := kube.List(ctx, allEvidence, client.InNamespace(op.Namespace)); err != nil {
 		t.Fatal(err)

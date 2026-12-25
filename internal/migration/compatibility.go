@@ -2,9 +2,50 @@ package migration
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
+
+var stableHAVersionPattern = regexp.MustCompile(`^([1-9][0-9]{3})\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)$`)
+
+// CheckVersionDirection rejects versions that cannot be compared reliably and
+// prevents restoring onto an older target. It is not proof of compatibility.
+func CheckVersionDirection(source, target string) error {
+	parse := func(version string) ([3]uint64, error) {
+		var parsed [3]uint64
+		match := stableHAVersionPattern.FindStringSubmatch(version)
+		if match == nil {
+			return parsed, fmt.Errorf("version of Home Assistant is not a comparable stable release")
+		}
+		for i := range parsed {
+			value, err := strconv.ParseUint(match[i+1], 10, 64)
+			if err != nil {
+				return parsed, fmt.Errorf("version of Home Assistant is not a comparable stable release")
+			}
+			parsed[i] = value
+		}
+		return parsed, nil
+	}
+	from, err := parse(source)
+	if err != nil {
+		return fmt.Errorf("source version cannot be compared: %w", err)
+	}
+	to, err := parse(target)
+	if err != nil {
+		return fmt.Errorf("target version cannot be compared: %w", err)
+	}
+	for i := range from {
+		if to[i] < from[i] {
+			return fmt.Errorf("target Home Assistant version is older than source")
+		}
+		if to[i] > from[i] {
+			return nil
+		}
+	}
+	return nil
+}
 
 // Archive profiles are qualified as a pair: the Home Assistant Core version and
 // the backup archive format observed for that version. Adding a version here is
@@ -19,8 +60,7 @@ type archiveProfile struct {
 
 var qualifiedArchiveProfiles = []archiveProfile{
 	{Version: "2026.11.0", Profile: "ha-container-2026.11.0-securetar-v3"},
-	// Adding another version requires an exact entry after a real backup/restore
-	// qualification. See docs/reference/compatibility.md.
+	{Version: "2026.12.2", Profile: "ha-container-2026.12.2-securetar-v3"},
 }
 
 // ArchiveValidationProfile is retained for archive descriptors written before

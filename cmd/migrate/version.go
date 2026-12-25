@@ -29,6 +29,7 @@ func newVersionCommand() *cobra.Command {
 				"protocol":              "v1",
 				"homeAssistant":         migration.SupportedHomeAssistantVersions()[0],
 				"homeAssistantVersions": migration.SupportedHomeAssistantVersionsText(),
+				"archiveFormat":         "metadata-v2/securetar-v3/gzip-tar",
 			})
 		},
 	}

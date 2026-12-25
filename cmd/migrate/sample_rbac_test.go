@@ -109,3 +109,29 @@ func TestSampleWorkerRBACUsesSingleNamedAccountAndScopedSecrets(t *testing.T) {
 	}
 	t.Fatal("worker Secret access is missing")
 }
+
+func TestSampleWorkerRBACCanReadOnlyNamedTarget(t *testing.T) {
+	f, err := os.Open("../../config/samples/migration/worker-rbac.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	decoder := yaml.NewYAMLOrJSONDecoder(f, 4096)
+	var account corev1.ServiceAccount
+	var role rbacv1.Role
+	if err := decoder.Decode(&account); err != nil {
+		t.Fatal(err)
+	}
+	if err := decoder.Decode(&role); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range role.Rules {
+		if len(rule.Resources) == 1 && rule.Resources[0] == "homeassistants" {
+			if len(rule.ResourceNames) != 1 || rule.ResourceNames[0] != "<TARGET-HOME-ASSISTANT>" || len(rule.Verbs) != 1 || rule.Verbs[0] != "get" {
+				t.Fatalf("target read is not scoped: %#v", rule)
+			}
+			return
+		}
+	}
+	t.Fatal("worker sample cannot re-read the named target")
+}
