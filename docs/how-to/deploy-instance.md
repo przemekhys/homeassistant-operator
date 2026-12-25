@@ -401,7 +401,7 @@ spec:
     [say how it went](https://github.com/przemekhys/homeassistant-operator/discussions/new/choose)
     — whether it worked is the evidence that decides whether it stays.
 
-Mounts one or more host device nodes (e.g. `/dev/ttyACM0` for a Zigbee/Z-Wave USB coordinator such as a Conbee2 or SkyConnect) into the Home Assistant container, so integrations like Zigbee2MQTT, Z-Wave JS, or ZHA can open the serial port. Each entry is mounted as a `hostPath` volume typed as a character device — the operator never sets `privileged: true` on the pod for this.
+Mounts one or more host device nodes (e.g. `/dev/ttyACM0` for a Zigbee/Z-Wave USB coordinator such as a Conbee2 or SkyConnect) into the Home Assistant container, so integrations like Zigbee2MQTT, Z-Wave JS, or ZHA can open the serial port. Each entry is mounted as a `hostPath` volume typed as a character device. Declaring at least one entry sets `privileged: true` on the `home-assistant` container: Kubernetes does not add arbitrary `hostPath` devices to the container's device cgroup, so without it opening the mounted device fails with `Operation not permitted` (`EPERM`) even for root. Only the main container is changed; sidecars keep their own security contexts.
 
 ```yaml
 spec:
@@ -418,6 +418,9 @@ Fields per entry:
 
 !!! warning
     This does **not** by itself pin the pod to the node the device is physically attached to. A USB coordinator only exists on one specific node, so declaring it here is only useful once you've separately pinned the pod there via [`spec.scheduling.nodeSelector`](#control-where-the-pod-runs) (label the node, then match that label). If the declared device isn't present on whichever node the pod lands on, the pod fails to start and the `HomeAssistant` resource's `DevicesReady` status condition names the missing path.
+
+!!! warning
+    Access to host devices is an explicit security trade-off: the `home-assistant` container runs with `privileged: true` while any device is declared. It is intended for dedicated Home Assistant instances and the field stays under `spec.alpha` because of this.
 
 ## Use a ready-made secrets Secret
 

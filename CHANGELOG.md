@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Host device passthrough now opens devices under containerd/k3s:** declaring `spec.alpha.devices` sets `privileged: true` on the main Home Assistant container. Mounting a `hostPath` character device alone left it blocked by the container runtime's device cgroup (`Operation not permitted`) even though the node was present at the declared path.
+
 ## [v1.8.0] - 2026-12-12
 
 ### Added

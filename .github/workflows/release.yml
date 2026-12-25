@@ -161,12 +161,28 @@ jobs:
       - name: Package and push Helm chart
         id: chart
         run: |
+          set -euo pipefail
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           mkdir -p dist
           helm package charts/homeassistant-operator --destination dist/
           CHART_REF="oci://${{ env.REGISTRY }}/${OWNER}/charts/homeassistant-operator"
-          PUSH_OUTPUT=$(helm push dist/homeassistant-operator-${{ steps.version.outputs.VERSION }}.tgz "${CHART_REF%/*}" 2>&1 | tee /dev/stderr)
+          PUSH_OUTPUT=""
+          for attempt in 1 2 3 4 5; do
+            echo "helm push attempt ${attempt}/5"
+            if PUSH_OUTPUT=$(helm push dist/homeassistant-operator-${{ steps.version.outputs.VERSION }}.tgz "${CHART_REF%/*}" 2>&1 | tee /dev/stderr); then
+              break
+            fi
+            if [ "${attempt}" -eq 5 ]; then
+              echo "helm push failed after 5 attempts" >&2
+              exit 1
+            fi
+            sleep $((attempt * 3))
+          done
           CHART_DIGEST=$(echo "$PUSH_OUTPUT" | grep -oE '^Digest: sha256:[0-9a-f]{64}$' | awk '{print $2}')
+          if [ -z "${CHART_DIGEST}" ]; then
+            echo "could not parse chart digest from helm push output" >&2
+            exit 1
+          fi
           echo "digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
           echo "ref=${CHART_REF}" >> "$GITHUB_OUTPUT"
 
@@ -180,7 +196,9 @@ jobs:
         env:
           CHART_REF: ${{ steps.chart.outputs.ref }}
           CHART_DIGEST: ${{ steps.chart.outputs.digest }}
-        run: cosign sign --yes "${CHART_REF#oci://}@${CHART_DIGEST}"
+        run: |
+          set -euo pipefail
+          cosign sign --yes "${CHART_REF#oci://}@${CHART_DIGEST}"
 
   publish-release-assets:
     needs: [build-and-push, helm-publish]

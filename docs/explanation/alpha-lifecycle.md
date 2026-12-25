@@ -68,10 +68,10 @@ is exactly what `alpha` reserves the right to do.
 | `spec.alpha.migrationRestore.enabled` | Opts a new instance into guarded preparation for an experimental migration restore |
 
 These features can change the workload or its lifecycle, which is why they are
-here. `devices` in
-particular mounts host paths and alters the container's security context — but
-deliberately never grants `privileged: true`, because that would be a far larger
-concession than the feature needs.
+here. `devices` in particular mounts host paths and makes the main Home Assistant
+container privileged (`privileged: true`) — container runtimes block arbitrary
+`hostPath` character devices through the device cgroup otherwise — which is a
+broad security concession and part of why the field stays under `spec.alpha`.
 
 `migrationRestore` defaults to disabled. When enabled, it keeps the target
 workload stopped until the matching migration has a bound restore approval,

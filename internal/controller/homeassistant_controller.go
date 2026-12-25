@@ -937,10 +937,15 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 	// Device passthrough (spec.alpha.devices): mount declared host device
 	// nodes (e.g. /dev/ttyACM0 for a Zigbee/Z-Wave USB coordinator) into the
 	// home-assistant container. Volumes are named by index rather than
-	// content, since nothing needs name stability across reorders. Never
-	// sets `privileged: true` — the container already runs as root with the
-	// runtime's default capabilities (which include DAC_OVERRIDE), enough to
-	// open a root-owned device node without broader escalation.
+	// content, since nothing needs name stability across reorders.
+	//
+	// Mounting a hostPath character device is not sufficient on its own:
+	// Kubernetes does not add arbitrary host devices to the container's device
+	// cgroup, so containerd/runc rejects open(2) with EPERM even for root with
+	// DAC_OVERRIDE. Declaring devices therefore explicitly opts the main
+	// Home Assistant container into privileged: true (which allows the runtime
+	// to grant access to the declared device nodes). Only the main container is
+	// changed; sidecars keep their own restrictive security contexts.
 	var homeAssistantSecurityContext *corev1.SecurityContext
 	if ha.Spec.Alpha != nil && len(ha.Spec.Alpha.Devices) > 0 {
 		for i, dev := range ha.Spec.Alpha.Devices {
@@ -962,7 +967,7 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 				MountPath: containerPath,
 			})
 		}
-		homeAssistantSecurityContext = &corev1.SecurityContext{Privileged: ptr.To(false)}
+		homeAssistantSecurityContext = &corev1.SecurityContext{Privileged: ptr.To(true)}
 	}
 
 	currentSts := &appsv1.StatefulSet{}
