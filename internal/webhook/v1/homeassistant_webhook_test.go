@@ -387,6 +387,25 @@ func TestValidateAdditionalVolumes(t *testing.T) {
 			wantErr: "volumes[0] must define exactly one volume source, got 0",
 		},
 		{
+			name: "ephemeral volume without a claim template is rejected",
+			spec: &hav1.HomeAssistantSpec{AdditionalVolumes: &hav1.AdditionalVolumesSpec{
+				Volumes: []corev1.Volume{{Name: "extra", VolumeSource: corev1.VolumeSource{
+					Ephemeral: &corev1.EphemeralVolumeSource{},
+				}}},
+			}},
+			wantErr: "volumes[0].ephemeral.volumeClaimTemplate is required",
+		},
+		{
+			name: "ephemeral volume with a claim template is accepted",
+			spec: &hav1.HomeAssistantSpec{AdditionalVolumes: &hav1.AdditionalVolumesSpec{
+				Volumes: []corev1.Volume{{Name: "extra", VolumeSource: corev1.VolumeSource{
+					Ephemeral: &corev1.EphemeralVolumeSource{
+						VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{},
+					},
+				}}},
+			}},
+		},
+		{
 			name: "volume with multiple sources is rejected",
 			spec: &hav1.HomeAssistantSpec{AdditionalVolumes: &hav1.AdditionalVolumesSpec{
 				Volumes: []corev1.Volume{{Name: "extra", VolumeSource: corev1.VolumeSource{
