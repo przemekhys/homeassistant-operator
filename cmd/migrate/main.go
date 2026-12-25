@@ -41,7 +41,7 @@ func newRootCommand() *cobra.Command {
 	root.AddCommand(
 		newVersionCommand(), newScanCommand(), newImportCommand(), newPreflightCommand(),
 		newStatusCommand(), newVerifyCommand(), newCancelCommand(), newApproveCommand(),
-		newDiagnosticsCommand(),
+		newDiagnosticsCommand(), newBackupOutcomeProductionCommand(),
 	)
 	return root
 }

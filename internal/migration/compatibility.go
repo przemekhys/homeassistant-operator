@@ -109,6 +109,9 @@ func SupportedArchiveProfile(profile string) bool {
 	if profile == "" {
 		return false
 	}
+	if profile == detectedArchiveProfile {
+		return true
+	}
 	for _, qualified := range qualifiedArchiveProfiles {
 		if qualified.Profile == profile {
 			return true

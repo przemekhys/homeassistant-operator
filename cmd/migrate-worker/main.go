@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
 	"github.com/przemekhys/homeassistant-operator/internal/migration"
@@ -63,6 +64,9 @@ func run() error {
 	if err := ha.AddToScheme(scheme); err != nil {
 		return fmt.Errorf("worker scheme unavailable")
 	}
+	if err := hav1.AddToScheme(scheme); err != nil {
+		return fmt.Errorf("worker scheme unavailable")
+	}
 	if err := corev1.AddToScheme(scheme); err != nil {
 		return fmt.Errorf("worker scheme unavailable")
 	}
@@ -100,7 +104,7 @@ func run() error {
 	if request.Stage != "backup" {
 		return fmt.Errorf("stage executor is not yet available")
 	}
-	source := haclient.NewClient(request.SourceEndpoint)
+	source := haclient.NewMigrationSourceReadClient(request.SourceEndpoint)
 	if *mode == "dispatch-backup" {
 		if err := migration.RunBackupWorker(ctx, kube, scheme, *namespace, *name, *id, source); err != nil {
 			return fmt.Errorf("backup dispatch blocked or outcome unknown: %w", err)

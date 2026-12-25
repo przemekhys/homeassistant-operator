@@ -19,6 +19,11 @@ type MigrationTarget struct {
 type MigrationApproval struct {
 	// +kubebuilder:validation:MaxLength=64
 	ID string `json:"id"`
+	// OperationUID binds new execution approvals to the operation reviewed.
+	// Historical approvals without it remain readable but cannot authorise a
+	// new backup dispatch without an explicit renewed approval.
+	// +kubebuilder:validation:MaxLength=128
+	OperationUID string `json:"operationUID,omitempty"`
 	// +kubebuilder:validation:MaxLength=128
 	Digest string `json:"digest"`
 	// +kubebuilder:validation:MaxLength=128
@@ -106,6 +111,20 @@ type MigrationResolution struct {
 	EvidenceRef *MigrationEvidenceReference `json:"evidenceRef,omitempty"`
 }
 
+// MigrationRetryOrigin identifies the original backup attempt; it never
+// authorises a repeated dispatch on the original operation.
+type MigrationRetryOrigin struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	UID string `json:"uid"`
+	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
+	// +kubebuilder:validation:MaxLength=71
+	RequestID string `json:"requestID"`
+}
+
 // HomeAssistantMigrationSpec is durable intent for one migration. It never stores
 // tokens, recovery keys, archive contents, or a decision only in status.
 type HomeAssistantMigrationSpec struct {
@@ -125,6 +144,10 @@ type HomeAssistantMigrationSpec struct {
 	// +listMapKey=stage
 	// +kubebuilder:validation:MaxItems=3
 	ExecutionDispatches []MigrationExecutionAttempt `json:"executionDispatches,omitempty"`
+	// RetryOf binds an explicitly acknowledged new operation to its original
+	// attempt. The original operation and its evidence remain untouched.
+	// +optional
+	RetryOf *MigrationRetryOrigin `json:"retryOf,omitempty"`
 	// ProxyCredentialBinding pins operational TLS material without its values.
 	// +optional
 	ProxyCredentialBinding *MigrationProxyCredentialBinding `json:"proxyCredentialBinding,omitempty"`
@@ -255,6 +278,8 @@ type MigrationNextAction struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.executionRequests) || (has(self.spec.executionRequests) && oldSelf.spec.executionRequests.all(r, self.spec.executionRequests.exists(n, n == r)))",message="execution requests are append-only"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.executionAttempts) || (has(self.spec.executionAttempts) && oldSelf.spec.executionAttempts.all(r, self.spec.executionAttempts.exists(n, n == r)))",message="execution attempts are append-only"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.executionDispatches) || (has(self.spec.executionDispatches) && oldSelf.spec.executionDispatches.all(r, self.spec.executionDispatches.exists(n, n == r)))",message="execution dispatches are append-only"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.retryOf) || (has(self.spec.retryOf) && self.spec.retryOf == oldSelf.spec.retryOf)",message="retry origin is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.retryOf) || has(oldSelf.spec.retryOf) || ((!has(oldSelf.spec.executionRequests) || size(oldSelf.spec.executionRequests) == 0) && (!has(oldSelf.spec.executionAttempts) || size(oldSelf.spec.executionAttempts) == 0) && (!has(oldSelf.spec.executionDispatches) || size(oldSelf.spec.executionDispatches) == 0))",message="retry origin must be bound before execution"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec.proxyCredentialBinding) || (has(self.spec.proxyCredentialBinding) && self.spec.proxyCredentialBinding == oldSelf.spec.proxyCredentialBinding)",message="proxy credential binding is immutable"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.proxyCredentialBinding) || (has(self.spec.executionRequests) && self.spec.executionRequests.exists(r, r.stage == 'upload' && r.requestID == self.spec.proxyCredentialBinding.requestID))",message="proxy credential binding requires accepted upload"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.proxyCredentialBinding) || has(oldSelf.spec.proxyCredentialBinding) || !has(self.spec.cancelRequested) || !self.spec.cancelRequested",message="proxy credential binding cannot be added after cancellation"
@@ -267,6 +292,7 @@ type MigrationNextAction struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionDispatches) || self.spec.executionDispatches.all(d, (has(oldSelf.spec.executionDispatches) && oldSelf.spec.executionDispatches.exists(o, o == d)) || !has(self.spec.resolutions) || !self.spec.resolutions.exists(r, r.decision == 'Abort'))",message="new dispatches cannot be claimed after abort"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o, o == r)) || ((!has(self.spec.cancelRequested) || !self.spec.cancelRequested) && r.sourceID == self.spec.sourceID && r.target.name == self.spec.target.name && r.target.uid == self.spec.target.uid && has(self.spec.reportID) && r.reportID == self.spec.reportID && has(self.spec.approvals) && self.spec.approvals.exists(a, a.id == (r.stage == 'backup' ? 'backup' : 'restore') && a.approved && has(a.targetUID) && a.targetUID == r.target.uid && has(a.scopeDigest) && a.scopeDigest == r.scopeDigest && has(a.verificationDigest) && a.verificationDigest == r.verificationDigest && (r.stage == 'backup' ? a.digest == r.reportID : (has(a.archiveDigest) && a.archiveDigest == r.archiveDigest)))))",message="new requests require current bound approval and must not be cancelled"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o, o == r)) || r.stage != 'backup' || (has(r.backupCommandAcknowledged) && r.backupCommandAcknowledged && has(self.spec.approvals) && self.spec.approvals.exists(a, a.id == 'backup' && a.approved && has(a.backupCommandAcknowledged) && a.backupCommandAcknowledged)))",message="new backup requests require explicit backup command acknowledgement"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o, o == r)) || r.stage != 'backup' || (has(self.spec.approvals) && self.spec.approvals.exists(a, a.id == 'backup' && a.approved && has(a.operationUID) && a.operationUID == r.operationUID) && self.spec.approvals.exists(a, a.id == 'backup-settings-stable' && a.approved && has(a.operationUID) && a.operationUID == r.operationUID)))",message="new backup approvals must bind the request operation"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o, o == r)) || (has(self.spec.approvals) && (r.stage == 'backup' ? self.spec.approvals.exists(a, a.id == 'backup-settings-stable' && a.approved && a.digest == r.reportID && has(a.scopeDigest) && a.scopeDigest == r.scopeDigest && has(a.targetUID) && a.targetUID == r.target.uid) : self.spec.approvals.exists(a, a.id == 'source-stop' && a.approved && a.digest == r.reportID && has(a.targetUID) && a.targetUID == r.target.uid))))",message="new requests require settings stability or source stop consent"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, r.stage != 'restore' || self.spec.executionRequests.exists(u, u.stage == 'upload' && u.requestID == r.uploadRequestID && u.archiveRef == r.archiveRef && u.archiveDigest == r.archiveDigest && u.archivePVCUID == r.archivePVCUID && u.scopeDigest == r.scopeDigest && has(u.sourceWorkload) == has(r.sourceWorkload) && (!has(u.sourceWorkload) || u.sourceWorkload == r.sourceWorkload)))",message="restore must bind accepted upload"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o, o == r)) || (r.stage == 'backup' ? (has(self.spec.sourceEndpoint) && r.sourceEndpoint == self.spec.sourceEndpoint && has(self.spec.backupScopeDigest) && r.scopeDigest == self.spec.backupScopeDigest && has(self.spec.archiveStorage) && r.archiveStorage.pvcName == self.spec.archiveStorage.pvcName && r.archiveStorage.descriptorName == self.spec.archiveStorage.descriptorName) : (has(self.spec.archive) && r.archiveDigest == self.spec.archive.digest && has(self.spec.restoreScopeDigest) && r.scopeDigest == self.spec.restoreScopeDigest)))",message="new request must bind current scope and archive inputs"

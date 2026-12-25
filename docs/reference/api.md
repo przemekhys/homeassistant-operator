@@ -2302,6 +2302,7 @@ _Appears in:_
 | `executionRequests` _[MigrationExecutionRequest](#migrationexecutionrequest) array_ |  |  | MaxItems: 3 <br /> |
 | `executionAttempts` _[MigrationExecutionAttempt](#migrationexecutionattempt) array_ |  |  | MaxItems: 3 <br /> |
 | `executionDispatches` _[MigrationExecutionAttempt](#migrationexecutionattempt) array_ | ExecutionDispatches prevents a lost receipt from reopening a POST permit. |  | MaxItems: 3 <br /> |
+| `retryOf` _[MigrationRetryOrigin](#migrationretryorigin)_ | RetryOf binds an explicitly acknowledged new operation to its original<br />attempt. The original operation and its evidence remain untouched. |  | Optional: \{\} <br /> |
 | `proxyCredentialBinding` _[MigrationProxyCredentialBinding](#migrationproxycredentialbinding)_ | ProxyCredentialBinding pins operational TLS material without its values. |  | Optional: \{\} <br /> |
 | `sourceID` _string_ |  |  | MaxLength: 2048 <br /> |
 | `sourceEndpoint` _string_ | SourceEndpoint is the endpoint observed in the approved scan, without credentials. |  |  |
@@ -2369,6 +2370,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `id` _string_ |  |  | MaxLength: 64 <br /> |
+| `operationUID` _string_ | OperationUID binds new execution approvals to the operation reviewed.<br />Historical approvals without it remain readable but cannot authorise a<br />new backup dispatch without an explicit renewed approval. |  | MaxLength: 128 <br /> |
 | `digest` _string_ |  |  | MaxLength: 128 <br /> |
 | `targetUID` _string_ |  |  | MaxLength: 128 <br /> |
 | `archiveDigest` _string_ |  |  | MaxLength: 128 <br /> |
@@ -2623,6 +2625,25 @@ _Appears in:_
 | `stage` _string_ |  |  | Enum: [backup upload restore] <br /> |
 | `decision` _string_ |  |  | Enum: [ObserveExternalResult Abort] <br /> |
 | `evidenceRef` _[MigrationEvidenceReference](#migrationevidencereference)_ |  |  |  |
+
+
+#### MigrationRetryOrigin
+
+
+
+MigrationRetryOrigin identifies the original backup attempt; it never
+authorises a repeated dispatch on the original operation.
+
+
+
+_Appears in:_
+- [HomeAssistantMigrationSpec](#homeassistantmigrationspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `uid` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `requestID` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
 
 
 #### MigrationSecretIdentity

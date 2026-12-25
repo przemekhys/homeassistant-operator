@@ -77,7 +77,7 @@ func TestArchiveProfileSynthetic(t *testing.T) {
 	foreign := profileMetadata()
 	foreign["slug"] = "foreign"
 	unsupported := profileMetadata()
-	unsupported["homeassistant"] = map[string]any{"version": "2026.10.4", "exclude_database": false}
+	unsupported["homeassistant"] = map[string]any{"version": "custom", "exclude_database": false}
 	unknown := profileMetadata()
 	unknown["unexpected"] = true
 	crc := append([]byte(nil), plain...)
@@ -118,6 +118,59 @@ func TestArchiveProfileSynthetic(t *testing.T) {
 			_, _, err := validateArchiveProfile(context.Background(), bytes.NewReader(tc.data), tc.key, expected)
 			if (err == nil) != tc.valid {
 				t.Fatalf("valid=%v error=%v", tc.valid, err)
+			}
+		})
+	}
+}
+
+func TestArchiveProfileStableVersionAndSourceBinding(t *testing.T) {
+	key := []byte("fixture-key")
+	plain := payloadFixture(t, tar.Header{Name: "data", Mode: 0600, Size: 4})
+	for _, tt := range []struct {
+		name, metadataVersion, sourceVersion string
+		valid                                bool
+	}{
+		{"new stable matching", "2027.1.0", "2027.1.0", true},
+		{"old stable matching", "2026.11.0", "2026.11.0", true},
+		{"different source", "2027.1.0", "2026.12.2", false},
+		{"prerelease", "2027.1.0-rc.1", "2027.1.0-rc.1", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			metadata := profileMetadata()
+			metadata["homeassistant"] = map[string]any{"version": tt.metadataVersion, "exclude_database": false}
+			archive := profileFixture(t, key, plain, metadata)
+			expected := archiveMetadataExpectation{Slug: "backup-id", IncludeDatabase: true, SourceVersion: tt.sourceVersion}
+			_, _, err := validateArchiveProfile(context.Background(), bytes.NewReader(archive), key, expected)
+			if (err == nil) != tt.valid {
+				t.Fatalf("valid=%v err=%v", tt.valid, err)
+			}
+		})
+	}
+}
+
+func TestDetectedArchiveFormatRequiresCompleteValidation(t *testing.T) {
+	key := []byte("fixture-key")
+	plain := payloadFixture(t, tar.Header{Name: "data", Mode: 0600, Size: 4})
+	metadata := profileMetadata()
+	metadata["homeassistant"] = map[string]any{"version": "2027.1.0", "exclude_database": false}
+	archive := profileFixture(t, key, plain, metadata)
+	expected := archiveMetadataExpectation{Slug: "backup-id", IncludeDatabase: true, SourceVersion: "2027.1.0"}
+	profile, digest, size, err := detectArchiveProfile(context.Background(), bytes.NewReader(archive), key, expected)
+	if err != nil || profile != "ha-metadata-v2-securetar-v3-gzip-tar-v1" || digest == "" || size != int64(len(archive)) {
+		t.Fatalf("profile=%q digest=%q size=%d err=%v", profile, digest, size, err)
+	}
+	for _, invalid := range []struct {
+		name string
+		data []byte
+		key  []byte
+	}{
+		{"wrong key", archive, []byte("wrong")},
+		{"truncated", archive[:len(archive)/2], key},
+	} {
+		t.Run(invalid.name, func(t *testing.T) {
+			profile, _, _, err := detectArchiveProfile(context.Background(), bytes.NewReader(invalid.data), invalid.key, expected)
+			if err == nil || profile != "" {
+				t.Fatal("invalid archive yielded a format profile")
 			}
 		})
 	}
@@ -280,7 +333,10 @@ func TestArchiveMetadataAcceptsEveryQualifiedVersionProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateArchiveMetadata(raw, archiveMetadataExpectation{Slug: "backup-id", IncludeDatabase: true}); err == nil {
-		t.Fatal("unqualified archive version accepted")
+	if err := validateArchiveMetadata(raw, archiveMetadataExpectation{Slug: "backup-id", IncludeDatabase: true}); err != nil {
+		t.Fatal("stable metadata was rejected solely by version", err)
+	}
+	if _, ok := ArchiveProfileForVersion("2026.10.4"); ok {
+		t.Fatal("metadata parsing must not qualify an untested version")
 	}
 }

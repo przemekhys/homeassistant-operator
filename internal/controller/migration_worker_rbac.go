@@ -7,10 +7,12 @@ import (
 
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/migration"
+	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
@@ -54,6 +56,11 @@ func BuildBackupWorkerRBAC(scheme *runtime.Scheme, op *ha.HomeAssistantMigration
 	if scheme == nil || op == nil || request.Stage != "backup" || request.OperationUID != string(op.UID) || request.SourceToken == nil || request.RecoveryKey == nil || op.Namespace == "" || op.Spec.CancelRequested {
 		return nil, nil, nil, fmt.Errorf("backup worker RBAC inputs invalid")
 	}
+	if op.Spec.RetryOf != nil && (len(validation.IsDNS1123Subdomain(op.Spec.RetryOf.Name)) != 0 ||
+		op.Spec.RetryOf.Name == op.Name || op.Spec.RetryOf.UID == "" || op.Spec.RetryOf.UID == string(op.UID) ||
+		!migrationprotocol.ValidDigest(op.Spec.RetryOf.RequestID)) {
+		return nil, nil, nil, fmt.Errorf("backup worker retry identity invalid")
+	}
 	sa := &corev1.ServiceAccount{}
 	role := &rbacv1.Role{}
 	binding := &rbacv1.RoleBinding{}
@@ -70,6 +77,9 @@ func BuildBackupWorkerRBAC(scheme *runtime.Scheme, op *ha.HomeAssistantMigration
 		{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, ResourceNames: []string{op.Spec.ArchiveStorage.PVCName}, Verbs: []string{"get"}},
 		{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create"}},
 		{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{migration.WorkerReceiptName(request.RequestID)}, Verbs: []string{"get", "update"}},
+	}
+	if op.Spec.RetryOf != nil {
+		role.Rules = append(role.Rules, rbacv1.PolicyRule{APIGroups: []string{ha.GroupVersion.Group}, Resources: []string{"homeassistantmigrations"}, ResourceNames: []string{op.Spec.RetryOf.Name}, Verbs: []string{"get"}})
 	}
 	binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}
 	binding.Subjects = []rbacv1.Subject{{Kind: "ServiceAccount", Name: name, Namespace: op.Namespace}}

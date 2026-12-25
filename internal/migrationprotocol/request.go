@@ -87,6 +87,9 @@ func ValidateAccepted(op *ha.HomeAssistantMigration) error {
 	if op.Spec.ExecutionProtocol != "" && op.Spec.ExecutionProtocol != "v1" {
 		return fmt.Errorf("unsupported execution protocol")
 	}
+	if op.Spec.RetryOf != nil && !validRetryOrigin(op) {
+		return fmt.Errorf("invalid retry origin")
+	}
 	if len(op.Spec.ExecutionRequests) > 3 || len(op.Spec.ExecutionAttempts) > 3 || len(op.Spec.ExecutionDispatches) > 3 {
 		return fmt.Errorf("too many execution records")
 	}
@@ -188,10 +191,21 @@ func ValidateNewRequest(op *ha.HomeAssistantMigration, r ha.MigrationExecutionRe
 		if !r.BackupCommandAcknowledged || !a["backup"].BackupCommandAcknowledged {
 			return fmt.Errorf("backup command acknowledgement is required")
 		}
+		if op.Spec.SourceWorkload == nil || op.Spec.SourceWorkload.UID == "" {
+			return fmt.Errorf("backup source identity is unavailable")
+		}
 		for _, id := range []string{"backup", "backup-settings-stable"} {
 			x := a[id]
-			if !bound(id, id == "backup") || x.Digest != r.ReportID || x.ScopeDigest != r.ScopeDigest {
+			if !bound(id, id == "backup") || x.OperationUID != string(op.UID) || x.Digest != r.ReportID || x.ScopeDigest != r.ScopeDigest || x.SourceUID != op.Spec.SourceWorkload.UID {
 				return fmt.Errorf("backup approval is not bound")
+			}
+		}
+		if op.Spec.RetryOf != nil {
+			risk := a["retry-risk"]
+			if !validRetryOrigin(op) || !risk.Approved || risk.OperationUID != string(op.UID) ||
+				risk.Digest != op.Spec.RetryOf.RequestID || risk.SourceUID != op.Spec.SourceWorkload.UID ||
+				risk.TargetUID != r.Target.UID || risk.ScopeDigest != r.ScopeDigest || risk.VerificationDigest != vd {
+				return fmt.Errorf("retry risk approval is not bound")
 			}
 		}
 		if r.SourceEndpoint != op.Spec.SourceEndpoint || r.ScopeDigest != op.Spec.BackupScopeDigest || !reflect.DeepEqual(r.ArchiveStorage, op.Spec.ArchiveStorage) || !secretRefMatches(op.Spec.SourceTokenSecretRef, r.SourceToken) || !secretRefMatches(op.Spec.RecoveryKeySecretRef, r.RecoveryKey) {
@@ -202,8 +216,8 @@ func ValidateNewRequest(op *ha.HomeAssistantMigration, r ha.MigrationExecutionRe
 		if !bound("restore", true) || strings.TrimSpace(x.Digest) == "" || x.ArchiveDigest != r.ArchiveDigest || x.ScopeDigest != r.ScopeDigest || !bound("source-stop", false) || a["source-stop"].Digest != op.Spec.ReportID || op.Spec.Archive == nil || op.Spec.Archive.BackupID == "" || op.Spec.Archive.AgentID == "" || op.Spec.Archive.Digest != r.ArchiveDigest || op.Spec.RestoreScopeDigest != r.ScopeDigest || !reflect.DeepEqual(r.SourceWorkload, op.Spec.SourceWorkload) {
 			return fmt.Errorf("restore approval is not bound")
 		}
-		if w := r.SourceWorkload; w != nil && a["source-stop"].SourceUID != w.UID {
-			return fmt.Errorf("source stop approval is not bound")
+		if w := r.SourceWorkload; w != nil && (a["source-stop"].SourceUID != w.UID || x.SourceUID != w.UID) {
+			return fmt.Errorf("restore or source stop approval is not bound to source")
 		}
 		if r.Stage == "restore" {
 			found := false
@@ -218,6 +232,15 @@ func ValidateNewRequest(op *ha.HomeAssistantMigration, r ha.MigrationExecutionRe
 		}
 	}
 	return nil
+}
+
+func validRetryOrigin(op *ha.HomeAssistantMigration) bool {
+	if op == nil || op.Spec.RetryOf == nil {
+		return false
+	}
+	origin := op.Spec.RetryOf
+	return len(validation.IsDNS1123Subdomain(origin.Name)) == 0 && origin.Name != op.Name &&
+		origin.UID != "" && origin.UID != string(op.UID) && ValidDigest(origin.RequestID)
 }
 
 // AbortRequested blocks future local work. It does not assert that a prior
