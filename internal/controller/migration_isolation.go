@@ -16,7 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -163,8 +162,8 @@ func observeTargetPolicySnapshot(ctx context.Context, reader client.Reader, sche
 // it. Pod label control and node/host-network access remain trust assumptions.
 func MigrationTargetIsolationPolicy(namespace, name, targetID, workerID string) *networkingv1.NetworkPolicy {
 	if len(validation.IsDNS1123Label(namespace)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 ||
-		targetID == "" || workerID == "" || len(content.IsLabelValue(targetID)) != 0 ||
-		len(content.IsLabelValue(workerID)) != 0 {
+		targetID == "" || workerID == "" || len(validation.IsValidLabelValue(targetID)) != 0 ||
+		len(validation.IsValidLabelValue(workerID)) != 0 {
 		return nil
 	}
 	tcp := corev1.ProtocolTCP

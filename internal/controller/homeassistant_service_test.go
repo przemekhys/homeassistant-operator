@@ -29,7 +29,7 @@ func TestReconcileServiceReconcilesOnboardingPortByName(t *testing.T) {
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: ha.Name, Namespace: ha.Namespace},
 		Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeNodePort, Ports: []corev1.ServicePort{{
-			Name: "http", Port: defaultPort, TargetPort: intstr.FromInt32(defaultPort), Protocol: corev1.ProtocolTCP, NodePort: 30123,
+			Name: "http", Port: defaultPort, TargetPort: intstr.FromInt(defaultPort), Protocol: corev1.ProtocolTCP, NodePort: 30123,
 		}}},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(svc).Build()

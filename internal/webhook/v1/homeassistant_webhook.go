@@ -27,8 +27,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/validate/content"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -374,11 +374,11 @@ func validateNodeSelector(spec *hav1.HomeAssistantSpec) []string {
 	}
 	var errs []string
 	for key, value := range spec.Scheduling.NodeSelector {
-		if msgs := content.IsLabelKey(key); len(msgs) > 0 {
+		if msgs := validation.IsQualifiedName(key); len(msgs) > 0 {
 			errs = append(errs, fmt.Sprintf(
 				"spec.scheduling.nodeSelector key %q is not a valid label key: %s", key, strings.Join(msgs, "; ")))
 		}
-		if msgs := content.IsLabelValue(value); len(msgs) > 0 {
+		if msgs := validation.IsValidLabelValue(value); len(msgs) > 0 {
 			errs = append(errs, fmt.Sprintf(
 				"spec.scheduling.nodeSelector[%q] value %q is not a valid label value: %s",
 				key, value, strings.Join(msgs, "; ")))
@@ -392,18 +392,18 @@ func validateNodeSelector(spec *hav1.HomeAssistantSpec) []string {
 func validateMetadataSyntax(spec *hav1.HomeAssistantSpec) []string {
 	var errs []string
 	for key, value := range spec.Labels {
-		if msgs := content.IsLabelKey(key); len(msgs) > 0 {
+		if msgs := validation.IsQualifiedName(key); len(msgs) > 0 {
 			errs = append(errs, fmt.Sprintf(
 				"spec.labels key %q is not a valid label key: %s", key, strings.Join(msgs, "; ")))
 		}
-		if msgs := content.IsLabelValue(value); len(msgs) > 0 {
+		if msgs := validation.IsValidLabelValue(value); len(msgs) > 0 {
 			errs = append(errs, fmt.Sprintf(
 				"spec.labels[%q] value %q is not a valid label value: %s",
 				key, value, strings.Join(msgs, "; ")))
 		}
 	}
 	for key := range spec.Annotations {
-		if msgs := content.IsLabelKey(key); len(msgs) > 0 {
+		if msgs := validation.IsQualifiedName(key); len(msgs) > 0 {
 			errs = append(errs, fmt.Sprintf(
 				"spec.annotations key %q is not a valid annotation key: %s", key, strings.Join(msgs, "; ")))
 		}

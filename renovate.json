@@ -22,11 +22,6 @@
       "groupName": "all dependencies"
     },
     {
-      "description": "controller-runtime tags from release-0.25 (v0.25.x) still use structured-merge-diff/v6 and do not compile against k8s.io v0.38 (v7). Keep the main-branch pseudo-version (v0.25.1-0.*); v0.26+ is allowed automatically once released.",
-      "matchPackageNames": ["sigs.k8s.io/controller-runtime"],
-      "allowedVersions": "/^v?(0\\.25\\.1-0\\.|0\\.(2[6-9]|[3-9][0-9])\\.|[1-9]\\.)/"
-    },
-    {
       "description": "Indirect Go deps float with their parents. Renovate's default (indirect updates disabled) avoids standalone bumps across module renames / replace directives. Real CVEs in indirect deps are still raised via osvVulnerabilityAlerts.",
       "matchManagers": ["gomod"],
       "matchDepTypes": ["indirect"],
