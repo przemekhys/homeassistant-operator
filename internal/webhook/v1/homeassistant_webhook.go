@@ -145,6 +145,13 @@ func validateAdditionalVolumes(spec *hav1.HomeAssistantSpec) []string {
 		if count := volumeSourceCount(volume.VolumeSource); count != 1 {
 			errs = append(errs, fmt.Sprintf("%s must define exactly one volume source, got %d", path, count))
 		}
+		// Kubernetes rejects pods whose ephemeral volume has no claim template
+		// ("Required, must not be nil"), so the operator must not forward one:
+		// the generated StatefulSet would be refused and the desired state could
+		// never be realized.
+		if volume.Ephemeral != nil && volume.Ephemeral.VolumeClaimTemplate == nil {
+			errs = append(errs, fmt.Sprintf("%s.ephemeral.volumeClaimTemplate is required for ephemeral volumes", path))
+		}
 	}
 
 	seenMountPaths := make(map[string]int, len(spec.AdditionalVolumes.VolumeMounts))
