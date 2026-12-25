@@ -81,7 +81,7 @@ func TestExplainPreflightChecksPreservesHistoricalIdentityAndVerdict(t *testing.
 	}
 }
 
-func TestObserveTargetReadinessDoesNotRejectUnlistedStableVersionByNumber(t *testing.T) {
+func TestObserveTargetReadinessRejectsUnlistedStableVersion(t *testing.T) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, hav1.AddToScheme} {
 		if err := add(scheme); err != nil {
@@ -100,8 +100,8 @@ func TestObserveTargetReadinessDoesNotRejectUnlistedStableVersionByNumber(t *tes
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(target).Build()
 	got := observeTargetReadiness(context.Background(), kube, op)
-	if got.Result != "Pass" {
-		t.Fatalf("unlisted stable version incorrectly rejected as a target layout: %#v", got)
+	if got.Result != "Fail" || got.Reason != "UnsupportedTargetVersion" {
+		t.Fatalf("unlisted target version accepted: %#v", got)
 	}
 	capability := observeTargetCapability()
 	if capability.Result != "Unknown" || capability.Stage != "restore" {
@@ -715,6 +715,54 @@ func TestBackupCommandWarningIsNotRequiredAfterAcceptedBackup(t *testing.T) {
 	}
 }
 
+func TestReadPreflightHistoricalDispatchedBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dispatched  bool
+		foreign     bool
+		wantBlocked bool
+	}{
+		{"dispatched", true, false, false},
+		{"not dispatched", false, false, true},
+		{"foreign dispatch", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := testutil.ValidOperation()
+			request := testutil.AcceptedBackupRequest(op)
+			op.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
+			marker := hav1alpha1.MigrationExecutionAttempt{Stage: "backup", RequestID: request.RequestID}
+			op.Spec.ExecutionAttempts = []hav1alpha1.MigrationExecutionAttempt{marker}
+			if tc.dispatched {
+				if tc.foreign {
+					marker.RequestID = "sha256:" + strings.Repeat("f", 64)
+				}
+				op.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{marker}
+			}
+			op.Status.Execution = &hav1alpha1.MigrationExecutionStatus{
+				ObservedGeneration: op.Generation,
+				Preflight: &hav1alpha1.MigrationPreflightStatus{Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{
+					{ID: "execution-readiness", Result: "Pass"},
+				}},
+			}
+			scheme := runtime.NewScheme()
+			if err := hav1alpha1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+			result, err := ReadPreflight(context.Background(), kube, op.Namespace, op.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if blocked := slices.Contains(result.Reasons, "CommandAvailabilityUnconfirmed"); blocked != tc.wantBlocked {
+				t.Fatalf("command warning blocked = %v, reasons = %#v", blocked, result.Reasons)
+			}
+			if err := migrationprotocol.ValidateNewRequest(op, request); err == nil {
+				t.Fatal("new backup without acknowledgement was accepted")
+			}
+		})
+	}
+}
+
 func TestReadPreflightRejectsStaleOrEmptyChecks(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := hav1alpha1.AddToScheme(scheme); err != nil {
@@ -770,13 +818,20 @@ func TestObserveTargetReadinessAcceptsQualifiedVersionAndExplainsRejection(t *te
 	if got := observeTargetReadiness(context.Background(), kube, op); got.Result != "Pass" {
 		t.Fatalf("qualified target rejected: %#v", got)
 	}
+	target.Spec.Version = "2026.12.2"
+	if err := kube.Update(context.Background(), target); err != nil {
+		t.Fatal(err)
+	}
+	if got := observeTargetReadiness(context.Background(), kube, op); got.Result != "Pass" {
+		t.Fatalf("second qualified target rejected: %#v", got)
+	}
 	target.Spec.Version = "2026.10.4"
 	if err := kube.Update(context.Background(), target); err != nil {
 		t.Fatal(err)
 	}
 	got := observeTargetReadiness(context.Background(), kube, op)
-	if got.Result != "Pass" {
-		t.Fatalf("unlisted stable version rejected solely by number: %#v", got)
+	if got.Result != "Fail" || got.Reason != "UnsupportedTargetVersion" || got.Remediation == "" {
+		t.Fatalf("unlisted target version lacks an actionable rejection: %#v", got)
 	}
 	capability := observeTargetCapability()
 	if capability.Result != "Unknown" || capability.Remediation == "" {

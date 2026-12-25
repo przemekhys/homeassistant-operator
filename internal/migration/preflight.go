@@ -36,6 +36,11 @@ func observeTargetReadiness(ctx context.Context, reader client.Reader, op *hav1a
 		check.Remediation = "configure a comparable stable Home Assistant version"
 		return check
 	}
+	if !SupportedHomeAssistantVersion(target.Spec.Version) {
+		check.Result, check.Reason = "Fail", "UnsupportedTargetVersion"
+		check.Remediation = UnsupportedVersionRemediation(target.Spec.Version)
+		return check
+	}
 	if target.Spec.Alpha == nil || target.Spec.Alpha.MigrationRestore == nil || !target.Spec.Alpha.MigrationRestore.Enabled ||
 		(target.Spec.Bootstrap != nil && target.Spec.Bootstrap.Enabled) ||
 		(target.Spec.HostNetwork != nil && *target.Spec.HostNetwork) || target.Spec.AdditionalVolumes != nil {
@@ -513,6 +518,13 @@ func PreflightCheckRequired(op *hav1alpha1.HomeAssistantMigration, stage string,
 	}
 	for _, request := range op.Spec.ExecutionRequests {
 		if request.Stage == "backup" {
+			if !request.BackupCommandAcknowledged {
+				for _, dispatch := range op.Spec.ExecutionDispatches {
+					if dispatch.Stage == "backup" && dispatch.RequestID == request.RequestID {
+						return false
+					}
+				}
+			}
 			return !request.BackupCommandAcknowledged || migrationprotocol.ValidateNewRequest(op, request) != nil
 		}
 	}

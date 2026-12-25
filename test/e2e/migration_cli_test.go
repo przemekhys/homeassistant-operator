@@ -10,11 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/przemekhys/homeassistant-operator/internal/migration"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"sigs.k8s.io/yaml"
 )
 
 func TestMigrationCLIFixtureAllowsWorkerToReadOnlyTarget(t *testing.T) {
@@ -38,10 +41,43 @@ func TestMigrationCLIFixtureAllowsWorkerToReadOnlyTarget(t *testing.T) {
 		t.Fatal("worker role unavailable")
 	}
 	role := strings.SplitN(parts[1], "\n---", 2)[0]
-	if !strings.Contains(role, `resources: ["homeassistants"]`) ||
-		!strings.Contains(role, `resourceNames: ["migration-target"]`) ||
-		!strings.Contains(role, `verbs: ["get"]`) {
-		t.Fatal("worker role must allow get on the named target")
+	allowed, err := workerRoleCanGetTarget("rules:" + role)
+	if err != nil || !allowed {
+		t.Fatalf("worker role must allow get on the named target: %v", err)
+	}
+}
+
+func workerRoleCanGetTarget(raw string) (bool, error) {
+	var role rbacv1.Role
+	if err := yaml.Unmarshal([]byte(raw), &role); err != nil {
+		return false, err
+	}
+	for _, rule := range role.Rules {
+		if slices.Contains(rule.APIGroups, "ha.homeassistant.io") &&
+			slices.Contains(rule.Resources, "homeassistants") &&
+			slices.Contains(rule.ResourceNames, "migration-target") &&
+			slices.Contains(rule.Verbs, "get") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func TestWorkerRoleCanGetTargetRequiresOneRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, role string
+		want       bool
+	}{
+		{"one matching rule", "rules:\n- apiGroups: [ha.homeassistant.io]\n  resources: [homeassistants]\n  resourceNames: [migration-target]\n  verbs: [get]\n", true},
+		{"split rules", "rules:\n- apiGroups: [ha.homeassistant.io]\n  resources: [homeassistants]\n  verbs: [list]\n- apiGroups: [ha.homeassistant.io]\n  resources: [other]\n  resourceNames: [migration-target]\n  verbs: [get]\n", false},
+		{"wrong group", "rules:\n- apiGroups: [other]\n  resources: [homeassistants]\n  resourceNames: [migration-target]\n  verbs: [get]\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := workerRoleCanGetTarget(tc.role)
+			if err != nil || got != tc.want {
+				t.Fatalf("allowed = %t, error = %v; want %t", got, err, tc.want)
+			}
+		})
 	}
 }
 
