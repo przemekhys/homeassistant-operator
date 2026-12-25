@@ -322,9 +322,9 @@ func TestApprovalRejectsChangedArchiveStorageDuringConflictRetry(t *testing.T) {
 				}
 			}}
 			if savedPreview {
-				err = ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview)
+				err = ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview, true)
 			} else {
-				_, err = ApproveStage(context.Background(), kube, "home", "migration", "backup")
+				_, err = ApproveStage(context.Background(), kube, "home", "migration", "backup", true)
 			}
 			if err == nil || !strings.Contains(err.Error(), "evidence changed") {
 				t.Fatalf("changed archive storage was accepted: %v", err)
