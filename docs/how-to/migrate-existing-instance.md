@@ -20,7 +20,14 @@ migration in a trusted homelab.*
 
 - Create a **new**, empty `HomeAssistant` target in the destination namespace
   with `spec.alpha.migrationRestore.enabled: true` from its first apply. Record
-  its name and UID; do not reuse or share the source PVC.
+  its name and UID; do not reuse or share the source PVC. Apply the target
+  together with its required `HomeAssistantConfiguration` (the
+  `migration-guide/target.yaml` sample contains both). Without it the target
+  stays in the named `WaitingForConfiguration` state.
+- When `watchNamespaces` restricts the operator, **create the namespace and
+  apply the chart upgrade that adds it before creating migration resources in
+  that namespace**. Resources created before the operator watches the namespace
+  are invisible until a later upgrade.
 - Do not let the ordinary controller create `<target>-data`. The migration owns
   the fresh PVC used for restore. If an empty PVC already exists, delete it and
   wait for deletion before proceeding; if it contains data, create a new target
@@ -28,11 +35,15 @@ migration in a trusted homelab.*
 - Store the source token, target verification token and recovery key in separate Kubernetes Secrets. Do
   not put either value in a URL, manifest, status, report, or log. The source
   Secret key is `token`; the recovery-key Secret key is `key`.
-- Create a separate long-lived target verification token in the source HA
-  before backup, so that it remains valid after restoration. Store it in
-  `ha-target-verification-token` under key `token`, and refer to it in
-  `targetVerificationSecret` in the input. It must not be the source-token
-  Secret. Create the Secrets from protected local files, not command arguments:
+- Create the long-lived tokens (`source` and `target verification`) through the
+  Home Assistant **WebSocket** command
+  `auth/long_lived_access_token`. The REST endpoint
+  `/auth/long_lived_access_token` does not exist. Create the target
+  verification token in the **source** instance before the backup so it
+  survives restoration. Store it in `ha-target-verification-token` under key
+  `token`, and refer to it in `targetVerificationSecret` in the input. It must
+  not be the source-token Secret. Create the Secrets from protected local
+  files, not command arguments:
 
   ```sh
   SOURCE_TOKEN_FILE=path/to/source-token
@@ -42,6 +53,20 @@ migration in a trusted homelab.*
   kubectl -n home create secret generic ha-recovery-key --from-file="key=$RECOVERY_KEY_FILE"
   kubectl -n home create secret generic ha-target-verification-token --from-file="token=$TARGET_TOKEN_FILE"
   ```
+- Configure the source backup before approval. The operator requires a protected
+  backup agent, a non-empty agent list, and a backup password equal to the
+  recovery key. A plain `backup/config/update` with a password alone can return
+  `agents: {}`; set the agent protection explicitly through the WebSocket
+  command:
+
+  ```text
+  backup/config/update:
+    {"password": "<recovery-key>", "agent_ids": ["backup.local"],
+     "agents": {"backup.local": {"protected": true}}}
+  ```
+
+  Verify with `backup/config/info` that the selected agent reports
+  `protected: true` before approving `backup`.
 - Plan manual traffic cutover and rollback. Keep the source stopped while
   validating a restored target.
 - Install the operator and CRDs in the intended cluster. In the Helm values,
@@ -51,12 +76,26 @@ migration in a trusted homelab.*
   `migration.execution.serviceAccount=migration-worker`. The chart's default
   `migration-worker-backup` instead also selects `migration-worker-upload` and
   `migration-worker-restore`, which must each exist and have suitable access.
+- The operator needs only read access to a `Deployment` source; the chart adds
+  that permission with the migration storage-reader role when execution is
+  enabled. No manual Role is required.
+- Approval identity is checked by the admission webhook. A ServiceAccount named
+  `migration-cli` is allowed by default. To approve with a normal kubectl
+  user or group, the administrator must explicitly set
+  `migration.execution.cliUsers` or `migration.execution.cliGroups` (equivalent
+  to `MIGRATION_CLI_USERS` / `MIGRATION_CLI_GROUPS`). Kubernetes RBAC **and**
+  this admission opt-in are both required; RBAC alone is not sufficient.
 
-Use the packaged Linux CLI when available; it needs no Go installation. Set
-`MIGRATION_KUBECONFIG` to the intended kubeconfig path and `MIGRATION_CONTEXT`
-to the trusted cluster context before running the examples. Each cluster-reading
-CLI invocation needs its own `--kubeconfig` and `--context` flags; selections do
-not carry over between commands. Ensure `kubectl` also targets that cluster.
+Use the packaged Linux CLI from the **same release tag** as the operator; it
+needs no Go installation. Download the asset for your architecture
+(`ha-operator-migrate_<version>_linux_amd64` or `..._arm64`), verify it against
+the signed `checksums.txt` as described in
+[Verify signed releases](verify-signed-releases.md), and place it on `PATH`.
+Set the standard `KUBECONFIG` environment variable (or rely on the active
+kubectl context) so the CLI, `kubectl`, and the examples target the same
+cluster. Each cluster-reading CLI invocation also accepts its own
+`--kubeconfig` and `--context` flags; explicit flags win over the active
+context, and selections do not carry over between commands.
 For a local development build:
 
 ```sh
@@ -73,7 +112,6 @@ instead of building it, for example `mkdir -p bin` followed by
 
 ```sh
 ./bin/ha-operator-migrate scan \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --source-url https://ha-source.example \
   --source-token-secret ha-source-token \
   --namespace home \
@@ -116,12 +154,25 @@ Ensure the operator can read the specified source workload and its Pods.
 Review source workload, archive PVC, and
 verification selectors. The CLI reads workload UID and verification digests
 from authoritative sources; it does not create verification data in HA.
+Verification selectors must exist in the right registry: `EntityRegistryIdentity`
+and `TodoItems` select entity-registry entries, while `IntegrationEntryIdentity`
+selects a config-entry ID. `zone.home` is a state, not a registry entity, and is
+rejected. If a selector is not found, the CLI names the failing value and, when
+the registry is readable, lists available identifiers of the correct type.
+Re-run `scan` after any source change: the report ID and verification digests
+change, and `import --report-id` must match the new report exactly.
+
+If the cluster has zero or multiple default StorageClasses, set
+`archiveStorage.storageClassName` in `migration-input.yaml` (the shipped sample
+contains a commented example) or pre-create the archive PVC with the intended
+class and owner reference. Preflight never guesses between multiple defaults,
+and a bound PVC still must prove ownership, capacity and separation from source
+volumes.
 
 ## 3. Create the paused migration operation
 
 ```sh
 ./bin/ha-operator-migrate import \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --report migration-report.json \
   --report-id sha256:... \
   --namespace home \
@@ -144,7 +195,6 @@ kubectl -n home get homeassistantmigration ha-existing-migration -o yaml
 
 ```sh
 ./bin/ha-operator-migrate preflight \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --output json
@@ -159,7 +209,6 @@ Before each approval, check the current operation:
 
 ```sh
 ./bin/ha-operator-migrate status \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --output json
@@ -187,19 +236,15 @@ status and correct the reported cause; never remove evidence to force a retry.
 # Optionally save and review a preview with --stage ID --out <REVIEW-FILE>.
 # The following commands approve directly:
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage backup-settings-stable --confirm
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage backup --confirm
 
 # Stop the source yourself only when status asks for source-stop, then approve:
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage source-stop --confirm
 
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage restore --confirm
 ```
 
@@ -214,7 +259,6 @@ After the controller reports verification, read the published result:
 
 ```sh
 ./bin/ha-operator-migrate verify \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --output json
@@ -226,7 +270,6 @@ then approve `resume` using the actual result digest bound by the controller:
 
 ```sh
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage resume --confirm
 ```
 
@@ -235,7 +278,6 @@ Then record that human action separately:
 
 ```sh
 ./bin/ha-operator-migrate approve --namespace home --name ha-existing-migration \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --stage manual-cutover --confirm
 ```
 
@@ -249,7 +291,6 @@ data. The pseudonym mapping exists only while the command runs:
 
 ```sh
 ./bin/ha-operator-migrate diagnostics --namespace home \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --name ha-existing-migration --out diagnostics.json
 ```
 
@@ -287,14 +328,19 @@ file or edit the accepted operation to replace them.
 Do not create execution approvals manually. This guide supports the bounded
 backup/restore flow above, but it does not automate source stopping, traffic
 cutover, rollback, or recovery from unknown external outcomes.
+An operator downgrade to a version that predates archive StorageClass
+selection cannot resume an accepted backup request that records an explicit
+class. Keep the compatible operator version until the migration is resolved.
+Do not remove the class or edit accepted requests to force a downgrade.
 If preflight is blocked, repair the named Kubernetes/credential/isolation
 condition and rerun the read-only command. For field details and the execution
 protocol, use the generated
 [`HomeAssistantMigration` API reference](../reference/api.md#homeassistantmigrationspec).
 
 The packaged CLI E2E runner and diagnostic export are included in local MVP
-validation. The external-backup `observe` resolution, the release-signature
-workflow, and the full acceptance matrix are deferred to a public release.
+validation. The external-backup `observe` resolution and the full acceptance
+matrix remain experimental. The CLI is attached to every tagged release,
+including prereleases, with signed checksums for both Linux architectures.
 No independent user trial or migration of a user's installation is implied.
 
 ## Cancel safely
@@ -303,7 +349,6 @@ Request cancellation through the CLI:
 
 ```sh
 ./bin/ha-operator-migrate cancel \
-  --kubeconfig "$MIGRATION_KUBECONFIG" --context "$MIGRATION_CONTEXT" \
   --namespace home \
   --name ha-existing-migration \
   --confirm

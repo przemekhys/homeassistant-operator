@@ -221,6 +221,18 @@ jobs:
           IMAGE="$(echo "$IMAGE_REF" | tr '[:upper:]' '[:lower:]')"
           make build-installer IMG="${IMAGE}:${GITHUB_REF_NAME#v}"
 
+      - name: Build and package migration CLI
+        env:
+          VERSION: ${{ github.ref_name }}
+          GIT_COMMIT: ${{ github.sha }}
+        run: |
+          VERSION="${VERSION#v}"
+          make package-migrate VERSION="${VERSION}" GIT_COMMIT="${GIT_COMMIT}"
+          test -x "dist/ha-operator-migrate_${VERSION}_linux_amd64"
+          test -x "dist/ha-operator-migrate_${VERSION}_linux_arm64"
+          test -s "dist/ha-operator-migrate_${VERSION}_guide.tar.gz"
+          ./hack/test-migration-package.sh "${VERSION}" dist
+
       # One line per artifact: <sha256-digest>  <artifact-type>  <artifact-reference>.
       # Keep this format stable: docs and hack/verify-signatures.sh select entries
       # by their artifact type and reference.
@@ -233,11 +245,21 @@ jobs:
         run: |
           IMAGE="$(echo "$IMAGE_REF" | tr '[:upper:]' '[:lower:]')"
           MANIFEST_SHA256="$(sha256sum dist/install.yaml | awk '{print $1}')"
+          VERSION="${GITHUB_REF_NAME#v}"
           cat > checksums.txt <<EOF
           ${IMAGE_DIGEST}  container-image  ${IMAGE}
           ${CHART_DIGEST}  helm-chart       ${CHART_REF}
           sha256:${MANIFEST_SHA256}  kustomize-manifest  install.yaml
           EOF
+          for arch in amd64 arm64; do
+            file="dist/ha-operator-migrate_${VERSION}_linux_${arch}"
+            digest="$(sha256sum "$file" | awk '{print $1}')"
+            printf 'sha256:%s  migration-cli  %s\n' "$digest" "$(basename "$file")" >> checksums.txt
+          done
+          guide="dist/ha-operator-migrate_${VERSION}_guide.tar.gz"
+          digest="$(sha256sum "$guide" | awk '{print $1}')"
+          printf 'sha256:%s  migration-guide  %s\n' "$digest" "$(basename "$guide")" >> checksums.txt
+          ./hack/test-migration-release.sh checksums.txt "${VERSION}" dist
 
       # cosign >=3.0 dropped --output-signature/--output-certificate for
       # sign-blob in favor of a single --bundle file (signature + certificate +
@@ -270,7 +292,7 @@ jobs:
             if [ "$IS_DRAFT" = "true" ]; then
               # Expected path: draft created via the UI, nothing else to do
               # but attach assets and publish.
-              gh release upload "$TAG" dist/install.yaml checksums.txt checksums.txt.sigstore.json --repo "$REPO"
+              gh release upload "$TAG" dist/install.yaml dist/ha-operator-migrate_* checksums.txt checksums.txt.sigstore.json --repo "$REPO"
               gh release edit "$TAG" --repo "$REPO" --draft=false
             else
               # Published directly instead of left as a draft. Do NOT try to
@@ -302,15 +324,14 @@ jobs:
               --title "$TAG" \
               --generate-notes \
               "${PRERELEASE_ARGS[@]}" \
-              dist/install.yaml checksums.txt checksums.txt.sigstore.json
+              dist/install.yaml dist/ha-operator-migrate_* checksums.txt checksums.txt.sigstore.json
           fi
 
   smoke-oci:
     needs: [build-and-push, helm-publish, publish-release-assets]
     runs-on: ubuntu-latest
     permissions:
-      contents: write # annotate the GitHub Release when the smoke test fails
-      issues: write # raise a maintainer alert when the smoke test fails
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -374,6 +395,30 @@ jobs:
             checksums.txt
           awk '$2 == "kustomize-manifest" && $3 == "install.yaml" { print substr($1, 8) "  install.yaml"; found = 1 } END { exit !found }' checksums.txt | sha256sum -c -
 
+      - name: Smoke test published migration CLI assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REPO="${{ github.repository }}"
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p cli-smoke
+          gh release download "${GITHUB_REF_NAME}" --repo "$REPO" \
+            -p 'ha-operator-migrate_*' --dir cli-smoke --clobber
+          ./hack/test-migration-release.sh checksums.txt "${VERSION}" cli-smoke
+          chmod +x "cli-smoke/ha-operator-migrate_${VERSION}_linux_amd64" \
+            "cli-smoke/ha-operator-migrate_${VERSION}_linux_arm64"
+          amd64="./cli-smoke/ha-operator-migrate_${VERSION}_linux_amd64"
+          "$amd64" version --output json
+          "$amd64" --help >/dev/null
+          # arm64 is checked under QEMU because the runner is amd64. The binary
+          # is static (CGO_ENABLED=0), so emulation executes the same artifact.
+          # tonistiigi/binfmt:qemu-v10.2.3-68
+          docker run --privileged --rm \
+            tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 \
+            --install arm64 >/dev/null
+          docker run --rm --platform linux/arm64 -v "$PWD/cli-smoke:/cli" -w /cli \
+            alpine:3.20 "./ha-operator-migrate_${VERSION}_linux_arm64" version --output json
+
       - name: Smoke test the published OCI chart
         id: smoke
         env:
@@ -382,12 +427,18 @@ jobs:
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           HELM_REGISTRY="${{ env.REGISTRY }}/${OWNER}" ./hack/helm-smoke-oci.sh
 
-      # On failure of any step above (signature verification or the install
-      # smoke test): alert the maintainer and mark the release "needs
-      # verification". Deliberately NO automatic yank/delete of the published
-      # artifact — the decision to withdraw a release stays manual.
+  # Keep write permissions outside the job that executes the binfmt installer.
+  alert-smoke-failure:
+    needs: [smoke-oci]
+    if: ${{ always() && needs.smoke-oci.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      # On failure, alert the maintainer and mark the release "needs
+      # verification". Published artifacts are not automatically withdrawn.
       - name: Alert on post-publish verification failure
-        if: failure()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |

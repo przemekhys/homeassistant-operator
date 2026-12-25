@@ -52,16 +52,13 @@ func (r *HomeAssistantReconciler) reconcileBackupObservation(
 	}
 	applyKeyStatus()
 	now := metav1.Now()
-	agents, err := c.ListBackupAgents(ctx, token)
-	if err != nil {
-		setBackupCondition(ha, conditionTypeBackupObservation, metav1.ConditionFalse,
-			"ObservationUnavailable", "cannot read backup information")
-		_ = r.Status().Update(ctx, ha)
-		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
-	}
-	ha.Status.Backup.Agents = make([]hav1.BackupAgentStatus, 0, len(agents))
-	for _, agent := range agents {
-		ha.Status.Backup.Agents = append(ha.Status.Backup.Agents, hav1.BackupAgentStatus{ID: agent.ID, Name: agent.Name})
+	agents, agentsErr := c.ListBackupAgents(ctx, token)
+	agentStatus := ha.Status.Backup.Agents
+	if agentsErr == nil {
+		agentStatus = make([]hav1.BackupAgentStatus, 0, len(agents))
+		for _, agent := range agents {
+			agentStatus = append(agentStatus, hav1.BackupAgentStatus{ID: agent.ID, Name: agent.Name})
+		}
 	}
 	info, err := c.GetBackupInfo(ctx, token)
 	var finalizeErr error
@@ -70,12 +67,11 @@ func (r *HomeAssistantReconciler) reconcileBackupObservation(
 		if ha.Status.Backup == nil {
 			ha.Status.Backup = &hav1.BackupStatus{}
 		}
-		ha.Status.Backup.Agents = make([]hav1.BackupAgentStatus, 0, len(agents))
-		for _, agent := range agents {
-			ha.Status.Backup.Agents = append(ha.Status.Backup.Agents, hav1.BackupAgentStatus{ID: agent.ID, Name: agent.Name})
-		}
 		ha.Status.Backup.ObservedAt = &now
-		if len(info.AgentErrors) > 0 {
+		if agentsErr != nil {
+			setBackupCondition(ha, conditionTypeBackupObservation, metav1.ConditionFalse,
+				"ObservationUnavailable", "cannot read backup information")
+		} else if len(info.AgentErrors) > 0 {
 			setBackupCondition(ha, conditionTypeBackupObservation, metav1.ConditionFalse,
 				"AgentReadError", "one or more backup destinations could not be read")
 		} else {
@@ -87,6 +83,7 @@ func (r *HomeAssistantReconciler) reconcileBackupObservation(
 		setBackupCondition(ha, conditionTypeBackupObservation, metav1.ConditionFalse,
 			"ObservationUnavailable", "cannot read backup information")
 	}
+	ha.Status.Backup.Agents = agentStatus
 	// A receipt metadata update may refresh the object and replace its status.
 	applyKeyStatus()
 	if err := r.Status().Update(ctx, ha); err != nil {
@@ -94,6 +91,9 @@ func (r *HomeAssistantReconciler) reconcileBackupObservation(
 	}
 	if finalizeErr != nil {
 		return ctrl.Result{}, finalizeErr
+	}
+	if agentsErr != nil {
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	return ctrl.Result{RequeueAfter: 120 * time.Second}, nil
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/przemekhys/homeassistant-operator/internal/migration"
 	"github.com/przemekhys/homeassistant-operator/internal/version"
 )
 
@@ -20,13 +21,14 @@ func newVersionCommand() *cobra.Command {
 				return fmt.Errorf("version output must be json")
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{
-				"schemaVersion": "migration-cli-version/v1",
-				"version":       version.Version,
-				"commit":        version.GitCommit,
-				"goos":          goruntime.GOOS,
-				"goarch":        goruntime.GOARCH,
-				"protocol":      "v1",
-				"homeAssistant": "2026.11.0",
+				"schemaVersion":         "migration-cli-version/v1",
+				"version":               version.Version,
+				"commit":                version.GitCommit,
+				"goos":                  goruntime.GOOS,
+				"goarch":                goruntime.GOARCH,
+				"protocol":              "v1",
+				"homeAssistant":         migration.SupportedHomeAssistantVersions()[0],
+				"homeAssistantVersions": migration.SupportedHomeAssistantVersionsText(),
 			})
 		},
 	}

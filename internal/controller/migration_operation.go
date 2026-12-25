@@ -497,6 +497,7 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 				}
 			}
 		}
+		startPreconditionMessage := ""
 		if reason == "ExecutionAttemptNotStarted" {
 			// Publish the current observation before the starter performs its
 			// authoritative gate read. A prior source-stop failure must not
@@ -534,9 +535,10 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 							}
 							if err := starter.Start(ctx, migration, request); err != nil {
 								if errors.Is(err, errMigrationStartPrecondition) {
-									ctrl.LoggerFrom(ctx).Info("migration worker start precondition not met", "stage", stage, "reason", err.Error())
+									startPreconditionMessage = fmt.Sprintf("%s: %v", stage, err)
 									// Refused before the attempt marker: nothing was
-									// started and it will be evaluated again.
+									// started and it will be evaluated again. The
+									// transition log below fires only on change.
 									phase, reason = "Blocked", "OnboardingStartPreconditionUnmet"
 									break attemptStages
 								}
@@ -585,6 +587,9 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 			changed = true
 		}
 		message := "migration progress is derived from execution observations"
+		if startPreconditionMessage != "" {
+			message = startPreconditionMessage
+		}
 		// Include result digest in message when awaiting resume approval
 		if reason == "ResumeApprovalRequired" {
 			// Try to get the result digest from observation
@@ -609,6 +614,7 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 			changed = true
 		}
 		if changed {
+			ctrl.LoggerFrom(ctx).Info("migration phase changed", "phase", phase, "reason", reason)
 			if err := r.Status().Update(ctx, migration); err != nil {
 				return ctrl.Result{}, err
 			}

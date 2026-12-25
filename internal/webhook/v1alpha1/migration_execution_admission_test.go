@@ -107,6 +107,7 @@ func TestMigrationExecutionAdmissionRestrictsHistoryWriters(t *testing.T) {
 	h := &MigrationExecutionAdmission{
 		OperatorUsername: "system:serviceaccount:operator:manager",
 		CLIUsernames:     map[string]struct{}{"system:serviceaccount:home:migration-cli": {}},
+		CLIGroups:        map[string]struct{}{"migration-approvers": {}},
 		WorkerUsernames:  map[string]struct{}{"system:serviceaccount:home:migration-worker-backup": {}},
 		StageWorkers:     map[string]string{"backup": "system:serviceaccount:home:migration-worker-backup"},
 		decoder:          admission.NewDecoder(scheme),
@@ -121,7 +122,7 @@ func TestMigrationExecutionAdmissionRestrictsHistoryWriters(t *testing.T) {
 		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 			UID: types.UID("test"), Operation: admissionv1.Update,
 			Kind:     metav1.GroupVersionKind{Group: "ha.homeassistant.io", Version: "v1alpha1", Kind: "HomeAssistantMigration"},
-			UserInfo: authenticationv1.UserInfo{Username: user}, OldObject: runtimeRawObject(t, old), Object: runtimeRawObject(t, current),
+			UserInfo: authenticationv1.UserInfo{Username: user, Groups: []string{"migration-approvers"}}, OldObject: runtimeRawObject(t, old), Object: runtimeRawObject(t, current),
 		}}
 	}
 	if response := h.Handle(context.Background(), request("alice", dispatch)); response.Allowed {
@@ -276,4 +277,49 @@ func runtimeRawObject(t *testing.T, object runtime.Object) runtime.RawExtension 
 		t.Fatal(err)
 	}
 	return runtime.RawExtension{Raw: raw}
+}
+
+func TestMigrationExecutionAdmissionAllowsConfiguredUserAndGroup(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	h := &MigrationExecutionAdmission{
+		OperatorUsername: "system:serviceaccount:operator:manager",
+		CLIUsernames:     map[string]struct{}{"alice": {}},
+		CLIGroups:        map[string]struct{}{"migration-approvers": {}},
+		decoder:          admission.NewDecoder(scheme),
+	}
+	old := &hav1alpha1.HomeAssistantMigration{}
+	current := old.DeepCopy()
+	current.Spec.Approvals = []hav1alpha1.MigrationApproval{{ID: "backup", Digest: "report", Approved: true}}
+	request := func(username string, groups []string, object *hav1alpha1.HomeAssistantMigration) admission.Request {
+		return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			UID: types.UID("test"), Operation: admissionv1.Update,
+			Kind:      metav1.GroupVersionKind{Group: "ha.homeassistant.io", Version: "v1alpha1", Kind: "HomeAssistantMigration"},
+			UserInfo:  authenticationv1.UserInfo{Username: username, Groups: groups},
+			OldObject: runtimeRawObject(t, old), Object: runtimeRawObject(t, object),
+		}}
+	}
+	for _, tc := range []struct {
+		name   string
+		user   string
+		groups []string
+		allow  bool
+	}{
+		{name: "explicit user", user: "alice", allow: true},
+		{name: "group member", user: "carol", groups: []string{"developers", "migration-approvers"}, allow: true},
+		{name: "unknown user", user: "bob"},
+		{name: "wrong group", user: "dave", groups: []string{"developers"}},
+		{name: "empty groups", user: "alice-other"},
+	} {
+		if response := h.Handle(context.Background(), request(tc.user, tc.groups, current)); response.Allowed != tc.allow {
+			t.Errorf("%s: allowed = %v, want %v (%s)", tc.name, response.Allowed, tc.allow, response.Result.Message)
+		}
+	}
+	historyMutation := current.DeepCopy()
+	historyMutation.Spec.ExecutionAttempts = []hav1alpha1.MigrationExecutionAttempt{{Stage: "backup", RequestID: "sha256:attempt"}}
+	if response := h.Handle(context.Background(), request("alice", nil, historyMutation)); response.Allowed {
+		t.Fatal("configured user mutated controller-owned execution history")
+	}
 }

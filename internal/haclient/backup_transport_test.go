@@ -2,12 +2,34 @@ package haclient
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+func TestGenerateBackupReportsExplicitUnknownCommandWithoutSensitiveResponse(t *testing.T) {
+	server := newBackupWebSocketServer(t, func(command map[string]any, conn *websocket.Conn) {
+		if command["type"] != "backup/generate_with_automatic_settings" {
+			t.Errorf("unexpected command: %v", command["type"])
+		}
+		_ = conn.WriteJSON(map[string]any{
+			"id": 1, "type": "result", "success": false,
+			"error": map[string]any{"code": "unknown_command", "message": "private-response"},
+		})
+	})
+	defer server.Close()
+	_, err := NewClient(server.URL).GenerateBackupWithAutomaticSettings(context.Background(), "private-token")
+	var haErr *Error
+	if !errors.As(err, &haErr) || haErr.Code != "unknown_command" {
+		t.Fatalf("explicit HA rejection not distinguishable: %v", err)
+	}
+	if strings.Contains(err.Error(), "private-response") || strings.Contains(err.Error(), "private-token") {
+		t.Fatal("rejection exposed sensitive information")
+	}
+}
 
 func TestBackupTransportValidatesResultEnvelopeAndSanitizesFailures(t *testing.T) {
 	server := newBackupWebSocketServer(t, func(command map[string]any, conn *websocket.Conn) {

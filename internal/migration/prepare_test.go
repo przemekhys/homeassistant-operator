@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -252,5 +253,61 @@ func TestResolveExecutionInputReturnsFrozenAuthoritativeVerification(t *testing.
 	input.Verification[0].ID = "mutated"
 	if resolved[0].ID != "todo" || resolved[0].ExpectedDigest == "" {
 		t.Fatalf("resolved verification was not frozen: %#v", resolved)
+	}
+}
+
+type rejectingVerificationSource struct{}
+
+func (rejectingVerificationSource) ReadMigrationVerification(context.Context, string, string, string) ([]byte, error) {
+	return nil, errors.New("entity verification unavailable")
+}
+
+func (rejectingVerificationSource) ListMigrationVerificationCandidates(_ context.Context, _ string, kind string) ([]string, error) {
+	if kind != "EntityRegistryIdentity" {
+		return nil, errors.New("unsupported kind")
+	}
+	return []string{"person.admin", "sun.sun"}, nil
+}
+
+func TestResolveExecutionInputSuggestsAvailableRegistryIdentifiers(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "home", UID: types.UID("workload-uid")},
+	}).Build()
+	input := ExecutionInput{
+		SchemaVersion:  "migration-input/v1",
+		SourceWorkload: SourceWorkloadInput{Kind: "Deployment", Name: "source"},
+		ArchiveStorage: ArchiveStorageInput{PVCName: "archive", DescriptorName: "descriptor"},
+		Verification:   []hav1alpha1.MigrationVerificationItem{{Kind: "EntityRegistryIdentity", ID: "zone.home"}},
+	}
+	_, _, err := ResolveExecutionInput(context.Background(), kube, rejectingVerificationSource{}, "token", "home", input)
+	if err == nil || !strings.Contains(err.Error(), "person.admin") || !strings.Contains(err.Error(), "sun.sun") {
+		t.Fatalf("rejected selector lacks registry suggestions: %v", err)
+	}
+}
+
+func TestExecutionInputAcceptsOptionalArchiveStorageClass(t *testing.T) {
+	input, err := DecodeExecutionInputBytes([]byte(`{
+		"schemaVersion":"migration-input/v1",
+		"sourceWorkload":{"kind":"Deployment","name":"source"},
+		"archiveStorage":{"pvcName":"archive","descriptorName":"descriptor","storageClassName":"longhorn"},
+		"verification":[{"kind":"TodoItems","id":"todo"}]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input.ArchiveStorage.StorageClassName == nil || *input.ArchiveStorage.StorageClassName != "longhorn" {
+		t.Fatalf("archive storage class = %v", input.ArchiveStorage.StorageClassName)
+	}
+	if _, err := DecodeExecutionInputBytes([]byte(`{
+		"schemaVersion":"migration-input/v1",
+		"sourceWorkload":{"kind":"Deployment","name":"source"},
+		"archiveStorage":{"pvcName":"archive","descriptorName":"descriptor","storageClassName":" "},
+		"verification":[{"kind":"TodoItems","id":"todo"}]
+	}`)); err == nil {
+		t.Fatal("blank archive storage class accepted")
 	}
 }

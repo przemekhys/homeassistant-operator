@@ -41,6 +41,9 @@ func (c *Client) ListBackupAgents(ctx context.Context, token string) ([]BackupAg
 	if err := json.Unmarshal(raw, &response); err != nil {
 		return nil, &Error{Type: ErrorTypeInvalidResponse, Message: "invalid backup agents response", Err: err}
 	}
+	if response.Agents == nil {
+		return nil, &Error{Type: ErrorTypeInvalidResponse, Message: "invalid backup agents response"}
+	}
 	return response.Agents, nil
 }
 

@@ -2,11 +2,17 @@ package migration
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
@@ -36,8 +42,8 @@ func TestApprovalPreviewRejectsStaleAndIsIdempotent(t *testing.T) {
 	}
 	tampered := preview
 	tampered.TargetUID = "other-target"
-	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", tampered); err != nil {
-		t.Fatal(err)
+	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", tampered); err == nil {
+		t.Fatal("tampered preview was accepted")
 	}
 	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview); err != nil {
 		t.Fatalf("idempotent apply: %v", err)
@@ -171,5 +177,160 @@ func TestSourceStopApprovalDigestBindsReport(t *testing.T) {
 	preview := migrationprotocol.ApprovalPreview{ApprovalID: "source-stop", ReviewID: "sha256:review"}
 	if got := approvalDigest(op, preview); got != op.Spec.ReportID {
 		t.Fatalf("source-stop digest = %q, want report ID", got)
+	}
+}
+
+// conflictClient injects a bounded number of optimistic-concurrency conflicts
+// and can change the authoritative object between attempts.
+type conflictClient struct {
+	client.Client
+	remaining  int
+	onConflict func()
+}
+
+func (c *conflictClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if c.remaining > 0 {
+		c.remaining--
+		if c.onConflict != nil {
+			c.onConflict()
+		}
+		return apierrors.NewConflict(schema.GroupResource{Group: "ha.homeassistant.io", Resource: "homeassistantmigrations"}, obj.GetName(), errors.New("object has been modified"))
+	}
+	return c.Client.Update(ctx, obj, opts...)
+}
+
+func approvalFixture(t *testing.T) (*hav1alpha1.HomeAssistantMigration, *fake.ClientBuilder) {
+	t.Helper()
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", UID: types.UID("operation")},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			Target:            hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
+			ReportID:          "sha256:report",
+			BackupScopeDigest: "sha256:backup",
+			SourceWorkload:    &hav1alpha1.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
+			Verification: []hav1alpha1.MigrationVerificationItem{{
+				Kind: "TodoItems", ID: "todo", ExpectedDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			}},
+		},
+	}
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	return op, fake.NewClientBuilder().WithScheme(scheme).WithObjects(op)
+}
+
+func TestApproveStageRetriesTransientConflictAndStaysIdempotent(t *testing.T) {
+	op, builder := approvalFixture(t)
+	base := builder.Build()
+	kube := &conflictClient{Client: base, remaining: 1}
+	preview, err := ApproveStage(context.Background(), kube, "home", "migration", "backup")
+	if err != nil {
+		t.Fatalf("transient conflict was not retried: %v", err)
+	}
+	stored := &hav1alpha1.HomeAssistantMigration{}
+	if err := base.Get(context.Background(), types.NamespacedName{Namespace: "home", Name: "migration"}, stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Spec.Approvals) != 1 || stored.Spec.Approvals[0].Digest != op.Spec.ReportID {
+		t.Fatalf("approvals = %#v", stored.Spec.Approvals)
+	}
+	if _, err := ApproveStage(context.Background(), base, "home", "migration", "backup"); err != nil {
+		t.Fatalf("repeated approval must be idempotent: %v", err)
+	}
+	if preview.ApprovalID != "backup" {
+		t.Fatalf("preview = %#v", preview)
+	}
+}
+
+func TestApproveStageRejectsChangedEvidenceDuringConflictRetry(t *testing.T) {
+	_, builder := approvalFixture(t)
+	base := builder.Build()
+	kube := &conflictClient{Client: base, remaining: 1, onConflict: func() {
+		current := &hav1alpha1.HomeAssistantMigration{}
+		if err := base.Get(context.Background(), types.NamespacedName{Namespace: "home", Name: "migration"}, current); err != nil {
+			t.Fatal(err)
+		}
+		current.Spec.ReportID = "sha256:changed"
+		if err := base.Update(context.Background(), current); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup"); err == nil ||
+		!strings.Contains(err.Error(), "evidence changed") {
+		t.Fatalf("changed evidence was silently approved: %v", err)
+	}
+}
+
+func TestApprovalRejectsChangedArchiveStorageDuringConflictRetry(t *testing.T) {
+	for _, savedPreview := range []bool{false, true} {
+		t.Run(fmt.Sprintf("saved-preview-%t", savedPreview), func(t *testing.T) {
+			_, builder := approvalFixture(t)
+			base := builder.Build()
+			preview, err := CreateApprovalPreview(context.Background(), base, "home", "migration", "backup")
+			if err != nil {
+				t.Fatal(err)
+			}
+			kube := &conflictClient{Client: base, remaining: 1, onConflict: func() {
+				current := &hav1alpha1.HomeAssistantMigration{}
+				if err := base.Get(context.Background(), types.NamespacedName{Namespace: "home", Name: "migration"}, current); err != nil {
+					t.Fatal(err)
+				}
+				class := "longhorn"
+				current.Spec.ArchiveStorage = &hav1alpha1.MigrationArchiveStorage{PVCName: "archive", StorageClassName: &class}
+				if err := base.Update(context.Background(), current); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			if savedPreview {
+				err = ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview)
+			} else {
+				_, err = ApproveStage(context.Background(), kube, "home", "migration", "backup")
+			}
+			if err == nil || !strings.Contains(err.Error(), "evidence changed") {
+				t.Fatalf("changed archive storage was accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestApproveStageBoundsPersistentConflicts(t *testing.T) {
+	_, builder := approvalFixture(t)
+	kube := &conflictClient{Client: builder.Build(), remaining: approvalRetryAttempts + 1}
+	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup"); err == nil ||
+		!strings.Contains(err.Error(), "did not settle") {
+		t.Fatalf("unbounded conflict handling: %v", err)
+	}
+}
+
+func TestApplyApprovalPreviewRetriesStatusConflictButRejectsChangedIdentity(t *testing.T) {
+	_, builder := approvalFixture(t)
+	base := builder.Build()
+	preview, err := CreateApprovalPreview(context.Background(), base, "home", "migration", "backup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflict := &conflictClient{Client: base, remaining: 1}
+	if err := ApplyApprovalPreview(context.Background(), conflict, "home", "migration", preview); err != nil {
+		t.Fatalf("status-only conflict was not retried: %v", err)
+	}
+
+	secondPreview, err := CreateApprovalPreview(context.Background(), base, "home", "migration", "source-stop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := &conflictClient{Client: base, remaining: 1, onConflict: func() {
+		current := &hav1alpha1.HomeAssistantMigration{}
+		if err := base.Get(context.Background(), types.NamespacedName{Namespace: "home", Name: "migration"}, current); err != nil {
+			t.Fatal(err)
+		}
+		current.Spec.SourceWorkload.UID = "other-source"
+		if err := base.Update(context.Background(), current); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := ApplyApprovalPreview(context.Background(), changed, "home", "migration", secondPreview); err == nil ||
+		!strings.Contains(err.Error(), "evidence changed") {
+		t.Fatalf("changed review identity was accepted: %v", err)
 	}
 }
