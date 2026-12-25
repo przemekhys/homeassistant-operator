@@ -387,7 +387,7 @@ func ObservePreflight(ctx context.Context, reader client.Reader, op *hav1alpha1.
 	checks := ObservePreparationResources(ctx, reader, op)
 	checks = append(checks, observeTargetReadiness(ctx, reader, op))
 	checks = append(checks, observeTargetCapability())
-	checks = append(checks, backupCommandCheck(), archiveProfileCheck(op))
+	checks = append(checks, backupCommandCheck(), archiveProfileCheck(ctx, reader, op))
 	return checks
 }
 
@@ -398,7 +398,7 @@ func backupCommandCheck() hav1alpha1.MigrationPreflightCheck {
 	}
 }
 
-func archiveProfileCheck(op *hav1alpha1.HomeAssistantMigration) hav1alpha1.MigrationPreflightCheck {
+func archiveProfileCheck(ctx context.Context, reader client.Reader, op *hav1alpha1.HomeAssistantMigration) hav1alpha1.MigrationPreflightCheck {
 	check := hav1alpha1.MigrationPreflightCheck{
 		ID: "archive-profile", Stage: "restore", Result: "Unknown", Reason: "ArchivePending",
 		Remediation: "complete the backup and validate the resulting archive before restore",
@@ -407,6 +407,30 @@ func archiveProfileCheck(op *hav1alpha1.HomeAssistantMigration) hav1alpha1.Migra
 		check.Reason = "ArchiveVerificationNotObserved"
 		check.Remediation = "verify the archive and its bound evidence before restore"
 	}
+	stage := preflightStage(op)
+	if reader == nil || op == nil || (stage != "upload" && stage != "restore") {
+		return check
+	}
+	var backup, next *hav1alpha1.MigrationExecutionRequest
+	for i := range op.Spec.ExecutionRequests {
+		request := &op.Spec.ExecutionRequests[i]
+		if request.Stage == "backup" {
+			backup = request
+		}
+		if request.Stage == stage {
+			next = request
+		}
+	}
+	if backup == nil || next == nil || next.ArchiveRef == nil {
+		return check
+	}
+	descriptor, cm, err := ReadValidatedBackupEvidence(ctx, reader, op, *backup)
+	if err != nil || descriptor == nil || cm == nil ||
+		next.ArchiveRef.Name != cm.Name || next.ArchiveRef.UID != string(cm.UID) ||
+		next.ArchiveDigest != descriptor.Digest || next.ArchivePVCUID != descriptor.PVCUID {
+		return check
+	}
+	check.Result, check.Reason, check.Remediation = "Pass", "ArchiveEvidenceVerified", ""
 	return check
 }
 

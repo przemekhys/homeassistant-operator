@@ -2,10 +2,14 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	migrationpkg "github.com/przemekhys/homeassistant-operator/internal/migration"
+	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -13,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func TestRestoreTargetRetainsLegacyQualificationUntilRuntimeEvidence(t *testing.T) {
+func TestRestoreTargetRequiresBoundArchiveEvidence(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := hav1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -22,25 +26,75 @@ func TestRestoreTargetRetainsLegacyQualificationUntilRuntimeEvidence(t *testing.
 		ObjectMeta: metav1.ObjectMeta{Namespace: "home"},
 		Spec:       ha.HomeAssistantMigrationSpec{Target: ha.MigrationTarget{Name: "target", UID: "target-uid"}},
 	}
-	for _, tc := range []struct {
-		name, version, uid string
-		wantErr            bool
-	}{
-		{"qualified legacy", "2026.11.0", "target-uid", false},
-		{"unconfirmed newer", "2027.1.0", "target-uid", true},
-		{"changed identity", "2026.11.0", "other", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			target := &hav1.HomeAssistant{
-				ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "home", UID: types.UID(tc.uid)},
-				Spec:       hav1.HomeAssistantSpec{Version: tc.version},
-			}
-			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(target).Build()
-			err := checkRestoreTargetCompatibility(context.Background(), reader, op)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("compatibility error = %v, wantErr %v", err, tc.wantErr)
-			}
-		})
+	target := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "home", UID: types.UID("target-uid")},
+		Spec:       hav1.HomeAssistantSpec{Version: "2026.11.0"},
+	}
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(target).Build()
+	for _, stage := range []string{"upload", "restore"} {
+		if err := checkRestoreTargetCompatibility(context.Background(), reader, op, ha.MigrationExecutionRequest{Stage: stage}); err == nil {
+			t.Fatalf("%s without a bound archive was accepted", stage)
+		}
+	}
+}
+
+func TestArchiveVersionDirectionRequiresBoundEvidence(t *testing.T) {
+	source := &migrationpkg.BackupSourceEvidence{HomeAssistantVersion: "2026.11.0"}
+	digest, err := migrationprotocol.Digest(*source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor := &migrationpkg.ArchiveDescriptor{
+		Digest: "archive-digest", PVCUID: "pvc-uid",
+		Validation: &migrationpkg.ArchiveValidation{SourceEvidenceDigest: digest},
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "descriptor", UID: "descriptor-uid"}}
+	for _, stage := range []string{"upload", "restore"} {
+		for _, tc := range []struct {
+			name, source, target string
+			wantErr              bool
+		}{
+			{"equal", "2026.11.0", "2026.11.0", false},
+			{"upgrade", "2026.11.0", "2026.12.2", false},
+			{"downgrade", "2026.12.2", "2026.11.0", true},
+			{"uncomparable target", "2026.11.0", "latest", true},
+			{"uncomparable source", "latest", "2026.12.2", true},
+		} {
+			t.Run(stage+"/"+tc.name, func(t *testing.T) {
+				evidence := *source
+				evidence.HomeAssistantVersion = tc.source
+				bound := *descriptor
+				validation := *descriptor.Validation
+				validation.SourceEvidenceDigest, err = migrationprotocol.Digest(evidence)
+				if err != nil {
+					t.Fatal(err)
+				}
+				bound.Validation = &validation
+				request := ha.MigrationExecutionRequest{Stage: stage, ArchiveRef: &ha.MigrationObjectReference{Name: cm.Name, UID: string(cm.UID)}, ArchiveDigest: bound.Digest, ArchivePVCUID: bound.PVCUID}
+				if err := checkArchiveVersionDirection(request, &bound, cm, &evidence, tc.target); (err != nil) != tc.wantErr {
+					t.Fatalf("version check = %v, want error %t", err, tc.wantErr)
+				}
+				request.ArchiveRef.UID = "foreign"
+				if err := checkArchiveVersionDirection(request, &bound, cm, &evidence, tc.target); err == nil {
+					t.Fatal("foreign descriptor accepted")
+				}
+				request.ArchiveRef.UID = string(cm.UID)
+				request.ArchiveDigest = "foreign"
+				if err := checkArchiveVersionDirection(request, &bound, cm, &evidence, tc.target); err == nil {
+					t.Fatal("foreign archive digest accepted")
+				}
+				request.ArchiveDigest = bound.Digest
+				request.ArchivePVCUID = "foreign"
+				if err := checkArchiveVersionDirection(request, &bound, cm, &evidence, tc.target); err == nil {
+					t.Fatal("foreign archive PVC accepted")
+				}
+				request.ArchivePVCUID = bound.PVCUID
+				validation.SourceEvidenceDigest = "sha256:" + strings.Repeat("a", 64)
+				if err := checkArchiveVersionDirection(request, &bound, cm, &evidence, tc.target); err == nil {
+					t.Fatal("changed source evidence accepted")
+				}
+			})
+		}
 	}
 }
 

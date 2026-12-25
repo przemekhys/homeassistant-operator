@@ -252,6 +252,36 @@ func TestApproveStageRetriesTransientConflictAndStaysIdempotent(t *testing.T) {
 	}
 }
 
+func TestApproveExternalSourceBackupStages(t *testing.T) {
+	for _, stage := range []string{"backup", "backup-settings-stable"} {
+		for _, saved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/saved-%t", stage, saved), func(t *testing.T) {
+				op, _ := approvalFixture(t)
+				op.Spec.SourceWorkload = nil
+				op.Spec.SourceID = "https://source.example"
+				op.Spec.SourceEndpoint = op.Spec.SourceID
+				scheme := runtime.NewScheme()
+				if err := hav1alpha1.AddToScheme(scheme); err != nil {
+					t.Fatal(err)
+				}
+				base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+				preview, err := CreateApprovalPreview(context.Background(), base, "home", "migration", stage)
+				if err != nil || preview.SourceID != op.Spec.SourceID {
+					t.Fatalf("external preview = %#v, %v", preview, err)
+				}
+				if saved {
+					err = ApplyApprovalPreview(context.Background(), base, "home", "migration", preview, true)
+				} else {
+					_, err = ApproveStage(context.Background(), base, "home", "migration", stage, true)
+				}
+				if err != nil {
+					t.Fatalf("external source approval failed: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestApproveStageRejectsChangedEvidenceDuringConflictRetry(t *testing.T) {
 	_, builder := approvalFixture(t)
 	base := builder.Build()

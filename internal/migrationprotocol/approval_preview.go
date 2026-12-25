@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
+	"strings"
 
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 )
@@ -17,6 +19,7 @@ type ApprovalPreview struct {
 	ApprovalID          string `json:"approvalID"`
 	TargetUID           string `json:"targetUID"`
 	SourceUID           string `json:"sourceUID,omitempty"`
+	SourceID            string `json:"sourceID,omitempty"`
 	ArchiveDigest       string `json:"archiveDigest,omitempty"`
 	ScopeDigest         string `json:"scopeDigest,omitempty"`
 	VerificationDigest  string `json:"verificationDigest,omitempty"`
@@ -47,6 +50,16 @@ func NewApprovalPreview(op *hav1alpha1.HomeAssistantMigration, approvalID string
 	switch approvalID {
 	case "backup-settings-stable", "backup":
 		p.ScopeDigest = op.Spec.BackupScopeDigest
+		if op.Spec.SourceWorkload == nil {
+			source := op.Spec.SourceID
+			u, err := url.Parse(source)
+			if err != nil || source == "" || strings.TrimSpace(source) != source ||
+				source != op.Spec.SourceEndpoint || (u.Scheme != "http" && u.Scheme != "https") ||
+				u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+				return ApprovalPreview{}, fmt.Errorf("backup approval requires a valid external source identity")
+			}
+			p.SourceID = source
+		}
 		if approvalID == "backup" {
 			p.BackupCommandNotice = "Backup command availability is unconfirmed; only one dispatch will be attempted."
 		}
@@ -63,9 +76,13 @@ func NewApprovalPreview(op *hav1alpha1.HomeAssistantMigration, approvalID string
 	// ResourceVersion fences a saved preview at apply time. It is intentionally
 	// not part of the durable approval identity because recording an approval
 	// changes it and must not make a repeated --confirm duplicate the record.
-	sum := sha256.Sum256([]byte(p.SchemaVersion + "\x00" + p.OperationUID + "\x00" + p.ApprovalID + "\x00" +
+	identity := p.SchemaVersion + "\x00" + p.OperationUID + "\x00" + p.ApprovalID + "\x00" +
 		p.TargetUID + "\x00" + p.SourceUID + "\x00" + p.ArchiveDigest + "\x00" + p.ScopeDigest + "\x00" +
-		p.VerificationDigest + "\x00" + p.ResultDigest))
+		p.VerificationDigest + "\x00" + p.ResultDigest
+	if p.SourceID != "" {
+		identity += "\x00" + p.SourceID
+	}
+	sum := sha256.Sum256([]byte(identity))
 	p.ReviewID = "sha256:" + hex.EncodeToString(sum[:])
 	return p, nil
 }
@@ -73,7 +90,7 @@ func NewApprovalPreview(op *hav1alpha1.HomeAssistantMigration, approvalID string
 func validateApprovalBindings(p ApprovalPreview) error {
 	switch p.ApprovalID {
 	case "backup-settings-stable", "backup":
-		if p.SourceUID == "" || p.ScopeDigest == "" {
+		if (p.SourceUID == "" && p.SourceID == "") || p.ScopeDigest == "" {
 			return fmt.Errorf("%s approval requires source and backup scope bindings", p.ApprovalID)
 		}
 	case "source-stop":
