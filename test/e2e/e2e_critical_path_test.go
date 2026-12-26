@@ -1550,7 +1550,9 @@ spec:
 
 		By("Verifying CR is fully deleted")
 		Eventually(func(g Gomega) {
-			output := utils.Kubectl("get", "haint", intName, "-n", namespace, "--ignore-not-found")
+			cmd := exec.Command("kubectl", "get", "haint", intName, "-n", namespace, "--ignore-not-found")
+			output, err := utils.Run(cmd)
+			g.Expect(err).NotTo(HaveOccurred(), "kubectl get must succeed")
 			g.Expect(output).To(BeEmpty())
 		}, utils.ResourceTimeout, reconcileInterval).Should(Succeed())
 
