@@ -1087,8 +1087,9 @@ _Appears in:_
 
 HomeAssistantIntegration manages a Home Assistant integration (config entry) via the Config Flow API.
 It supports create, adopt, reconfigure (delete+re-create on spec change), and cleanup via finalizer.
-It also supports the explicit Generic Camera user_confirm step; other multi-step
-Config Flows are not supported (e.g. ZHA, Zigbee2MQTT).
+Multi-step Config Flows are answered through spec.steps; the Generic Camera
+user_confirm step is confirmed automatically. Flows that need physical device
+interaction are not supported (e.g. ZHA, Zigbee2MQTT).
 
 
 
@@ -1137,7 +1138,8 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `homeAssistantRef` _[HomeAssistantReference](#homeassistantreference)_ | HomeAssistantRef references the HomeAssistant instance to configure |  | Required: \{\} <br /> |
 | `domain` _string_ | Domain is the integration name in Home Assistant (e.g. "mqtt", "esphome", "recorder") |  | MinLength: 1 <br />Required: \{\} <br /> |
-| `configuration` _object (keys:string, values:[IntegrationValue](#integrationvalue))_ | Configuration contains fields submitted to the initial Config Flow form.<br />Keys are field names from the data_schema; values are plain text or Secret references. |  | Optional: \{\} <br /> |
+| `configuration` _object (keys:string, values:[IntegrationValue](#integrationvalue))_ | Configuration contains fields submitted to the initial Config Flow form, whatever its step_id.<br />Keys are field names from the data_schema; values are plain text or Secret references.<br />It cannot be combined with a steps entry for the same step. |  | Optional: \{\} <br /> |
+| `steps` _[IntegrationFlowStep](#integrationflowstep) array_ | Steps answers Config Flow steps by their step_id: a menu with menuOption, a<br />form with configuration. The first step can be answered here or by<br />spec.configuration, not by both. Each entry is submitted at most once per flow.<br />With steps set, the operator only replaces or deletes a config entry it created<br />itself, and does not retry a flow whose outcome is unknown. |  | MaxItems: 10 <br />Optional: \{\} <br /> |
 
 
 #### HomeAssistantIntegrationStatus
@@ -1154,6 +1156,8 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `entryID` _string_ | EntryID is the Home Assistant config entry ID created or adopted by the Config Flow |  | Optional: \{\} <br /> |
+| `entryOrigin` _[IntegrationEntryOrigin](#integrationentryorigin)_ | EntryOrigin records whether the operator created the config entry or adopted an<br />existing one. Empty means unknown (recorded by an older operator version) and is<br />treated as Adopted. |  | Enum: [Created Adopted] <br />Optional: \{\} <br /> |
+| `flowAttempt` _[IntegrationFlowAttempt](#integrationflowattempt)_ | FlowAttempt describes the last unfinished Config Flow of a resource with spec.steps.<br />It is cleared once a config entry is configured. |  | Optional: \{\} <br /> |
 | `configHash` _string_ | ConfigHash is the SHA256 hash of the resolved configuration values.<br />Used to detect spec changes and trigger reconfiguration (delete + re-create). |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions represent the latest available observations of the integration state |  | Optional: \{\} <br /> |
 | `lastError` _string_ | LastError contains the error message from the last failed operation<br />Cleared when operation succeeds |  | Optional: \{\} <br /> |
@@ -1660,6 +1664,24 @@ _Appears in:_
 | `tag` _string_ | Tag is the container image tag (e.g. "1.36", "latest") | 1.36 | Optional: \{\} <br /> |
 
 
+#### IntegrationEntryOrigin
+
+_Underlying type:_ _string_
+
+IntegrationEntryOrigin tells where the config entry of an integration comes from.
+
+_Validation:_
+- Enum: [Created Adopted]
+
+_Appears in:_
+- [HomeAssistantIntegrationStatus](#homeassistantintegrationstatus)
+
+| Field | Description |
+| --- | --- |
+| `Created` | IntegrationEntryCreated marks a config entry created by this resource's Config Flow.<br /> |
+| `Adopted` | IntegrationEntryAdopted marks a config entry that already existed in Home Assistant.<br /> |
+
+
 #### IntegrationFileSecretKeyRef
 
 
@@ -1676,6 +1698,51 @@ _Appears in:_
 | `name` _string_ | Name of the Secret. |  | MinLength: 1 <br /> |
 | `key` _string_ | Key within the Secret containing the file bytes. |  | MinLength: 1 <br /> |
 | `fileName` _string_ | FileName is the name presented to Home Assistant. Defaults to Key when omitted. |  | Optional: \{\} <br /> |
+
+
+#### IntegrationFlowAttempt
+
+
+
+IntegrationFlowAttempt records a Config Flow that did not produce a usable config
+entry, so that neither an operator restart nor an unrelated event repeats it early.
+It only applies while both ConfigHash and ObservedGeneration still match.
+
+
+
+_Appears in:_
+- [HomeAssistantIntegrationStatus](#homeassistantintegrationstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `configHash` _string_ | ConfigHash identifies the configuration, including Secret versions, that was attempted. |  |  |
+| `observedGeneration` _integer_ | ObservedGeneration is the generation of the resource that was attempted. |  |  |
+| `outcomeUnknown` _boolean_ | OutcomeUnknown is true when Home Assistant may have created a config entry without<br />the operator learning its ID. The flow is then neither retried nor is an entry<br />adopted until the spec or a referenced Secret changes. |  | Optional: \{\} <br /> |
+| `failures` _integer_ | Failures counts the failed flows for this configuration. |  | Optional: \{\} <br /> |
+| `nextAttemptTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | NextAttemptTime is the earliest time of the next flow. |  | Optional: \{\} <br /> |
+| `previousEntryRemoved` _boolean_ | PreviousEntryRemoved is true when the config entry this flow is meant to replace no<br />longer exists, whether the operator or someone else deleted it. |  | Optional: \{\} <br /> |
+| `reason` _string_ | Reason is the Ready condition reason of the failure. |  | Optional: \{\} <br /> |
+| `message` _string_ | Message is the Ready condition message of the failure. |  | Optional: \{\} <br /> |
+
+
+#### IntegrationFlowStep
+
+
+
+IntegrationFlowStep answers one Config Flow step, identified by its step_id.
+A step with menuOption answers a menu; any other step answers a form with its
+configuration, and a step with neither field submits a form that has no fields.
+
+
+
+_Appears in:_
+- [HomeAssistantIntegrationSpec](#homeassistantintegrationspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `stepId` _string_ | StepID is the Config Flow step_id this entry answers (e.g. "user", "setup_tcp"). |  | MaxLength: 255 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `menuOption` _string_ | MenuOption is the menu option to choose when the step is a menu (sent as next_step_id). |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `configuration` _object (keys:string, values:[IntegrationValue](#integrationvalue))_ | Configuration contains the fields submitted when the step is a form.<br />Omit it to submit a form that has no fields. |  | Optional: \{\} <br /> |
 
 
 #### IntegrationObservation
@@ -1728,6 +1795,7 @@ Exactly one source must be set.
 
 _Appears in:_
 - [HomeAssistantIntegrationSpec](#homeassistantintegrationspec)
+- [IntegrationFlowStep](#integrationflowstep)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |

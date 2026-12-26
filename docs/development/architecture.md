@@ -155,6 +155,21 @@ flowchart TD
     J -->|no| L[StartConfigFlow → SubmitConfigFlow → save entryID]
 ```
 
+A resource with `spec.steps` takes a separate path (`homeassistantintegration_steps.go`)
+that answers every step of the flow and follows stricter rules:
+
+- `status.entryOrigin` decides whether an entry may be deleted: only one that the
+  operator created. Every resource records it, only this path acts on it.
+- `status.flowAttempt` holds the failure count, the time of the next flow and whether
+  the outcome is unknown. Status writes and `HomeAssistant` updates also trigger
+  reconciles, so the delay is checked against the status, not left to `RequeueAfter`.
+- Before the first step is submitted, the attempt is stored as having an unknown
+  outcome. A restart in the middle of a flow therefore does not repeat it.
+- A submit may take two minutes instead of the usual 20 seconds, because Home Assistant
+  sets up the new entry before it answers the last step.
+- The entries that other resources hold are read from the API server, not the cache, so
+  two resources created together do not adopt the same entry.
+
 ### HomeAssistantFloor / Label / Area
 
 These CRDs manage the HA room structure via the WebSocket registry API (no REST equivalent).
@@ -319,7 +334,7 @@ The `haclient.Client` wraps all communication with Home Assistant:
 | `DeleteAutomation/Scene/Script` | REST | Delete single entity (finalizer) |
 | `IsComponentLoaded` | REST | Pre-reload integration check |
 | `ListConfigEntries` / `IsIntegrationConfigured` | REST | Integration state |
-| `StartConfigFlow` / `SubmitConfigFlow` | REST | Config Flow registration |
+| `StartConfigFlow` / `SubmitConfigFlow` / `AbortConfigFlow` | REST | Config Flow registration |
 | `RemoveConfigEntry` | REST | Integration removal (finalizer) |
 | `GetBackupConfig` / `ConfigureBackup` | WebSocket | Backup schedule management |
 | `SendWebSocketCommand` | WebSocket | Generic one-shot WS helper |

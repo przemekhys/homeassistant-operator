@@ -21,6 +21,7 @@ import (
 )
 
 // HomeAssistantIntegrationSpec defines the desired state of HomeAssistantIntegration
+// +kubebuilder:validation:XValidation:rule="!has(self.configuration) || size(self.configuration) == 0 || !has(self.steps) || !self.steps.exists(s, s.stepId == 'user')",message="configuration and the steps entry 'user' both answer the first Config Flow step; use only one of them"
 type HomeAssistantIntegrationSpec struct {
 	// HomeAssistantRef references the HomeAssistant instance to configure
 	// +kubebuilder:validation:Required
@@ -31,8 +32,42 @@ type HomeAssistantIntegrationSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	Domain string `json:"domain"`
 
-	// Configuration contains fields submitted to the initial Config Flow form.
+	// Configuration contains fields submitted to the initial Config Flow form, whatever its step_id.
 	// Keys are field names from the data_schema; values are plain text or Secret references.
+	// It cannot be combined with a steps entry for the same step.
+	// +optional
+	Configuration map[string]IntegrationValue `json:"configuration,omitempty"`
+
+	// Steps answers Config Flow steps by their step_id: a menu with menuOption, a
+	// form with configuration. The first step can be answered here or by
+	// spec.configuration, not by both. Each entry is submitted at most once per flow.
+	// With steps set, the operator only replaces or deletes a config entry it created
+	// itself, and does not retry a flow whose outcome is unknown.
+	// +optional
+	// +listType=map
+	// +listMapKey=stepId
+	// +kubebuilder:validation:MaxItems=10
+	Steps []IntegrationFlowStep `json:"steps,omitempty"`
+}
+
+// IntegrationFlowStep answers one Config Flow step, identified by its step_id.
+// A step with menuOption answers a menu; any other step answers a form with its
+// configuration, and a step with neither field submits a form that has no fields.
+// +kubebuilder:validation:XValidation:rule="!has(self.menuOption) || !has(self.configuration)",message="menuOption and configuration are mutually exclusive"
+type IntegrationFlowStep struct {
+	// StepID is the Config Flow step_id this entry answers (e.g. "user", "setup_tcp").
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=255
+	StepID string `json:"stepId"`
+
+	// MenuOption is the menu option to choose when the step is a menu (sent as next_step_id).
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	MenuOption *string `json:"menuOption,omitempty"`
+
+	// Configuration contains the fields submitted when the step is a form.
+	// Omit it to submit a form that has no fields.
 	// +optional
 	Configuration map[string]IntegrationValue `json:"configuration,omitempty"`
 }
@@ -85,11 +120,71 @@ type IntegrationFileSecretKeyRef struct {
 	FileName string `json:"fileName,omitempty"`
 }
 
+// IntegrationEntryOrigin tells where the config entry of an integration comes from.
+// +kubebuilder:validation:Enum=Created;Adopted
+type IntegrationEntryOrigin string
+
+const (
+	// IntegrationEntryCreated marks a config entry created by this resource's Config Flow.
+	IntegrationEntryCreated IntegrationEntryOrigin = "Created"
+	// IntegrationEntryAdopted marks a config entry that already existed in Home Assistant.
+	IntegrationEntryAdopted IntegrationEntryOrigin = "Adopted"
+)
+
+// IntegrationFlowAttempt records a Config Flow that did not produce a usable config
+// entry, so that neither an operator restart nor an unrelated event repeats it early.
+// It only applies while both ConfigHash and ObservedGeneration still match.
+type IntegrationFlowAttempt struct {
+	// ConfigHash identifies the configuration, including Secret versions, that was attempted.
+	ConfigHash string `json:"configHash"`
+
+	// ObservedGeneration is the generation of the resource that was attempted.
+	ObservedGeneration int64 `json:"observedGeneration"`
+
+	// OutcomeUnknown is true when Home Assistant may have created a config entry without
+	// the operator learning its ID. The flow is then neither retried nor is an entry
+	// adopted until the spec or a referenced Secret changes.
+	// +optional
+	OutcomeUnknown bool `json:"outcomeUnknown,omitempty"`
+
+	// Failures counts the failed flows for this configuration.
+	// +optional
+	Failures int32 `json:"failures,omitempty"`
+
+	// NextAttemptTime is the earliest time of the next flow.
+	// +optional
+	NextAttemptTime *metav1.Time `json:"nextAttemptTime,omitempty"`
+
+	// PreviousEntryRemoved is true when the config entry this flow is meant to replace no
+	// longer exists, whether the operator or someone else deleted it.
+	// +optional
+	PreviousEntryRemoved bool `json:"previousEntryRemoved,omitempty"`
+
+	// Reason is the Ready condition reason of the failure.
+	// +optional
+	Reason string `json:"reason,omitempty"`
+
+	// Message is the Ready condition message of the failure.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
 // HomeAssistantIntegrationStatus defines the observed state of HomeAssistantIntegration
 type HomeAssistantIntegrationStatus struct {
 	// EntryID is the Home Assistant config entry ID created or adopted by the Config Flow
 	// +optional
 	EntryID string `json:"entryID,omitempty"`
+
+	// EntryOrigin records whether the operator created the config entry or adopted an
+	// existing one. Empty means unknown (recorded by an older operator version) and is
+	// treated as Adopted.
+	// +optional
+	EntryOrigin IntegrationEntryOrigin `json:"entryOrigin,omitempty"`
+
+	// FlowAttempt describes the last unfinished Config Flow of a resource with spec.steps.
+	// It is cleared once a config entry is configured.
+	// +optional
+	FlowAttempt *IntegrationFlowAttempt `json:"flowAttempt,omitempty"`
 
 	// ConfigHash is the SHA256 hash of the resolved configuration values.
 	// Used to detect spec changes and trigger reconfiguration (delete + re-create).
@@ -124,8 +219,9 @@ type HomeAssistantIntegrationStatus struct {
 
 // HomeAssistantIntegration manages a Home Assistant integration (config entry) via the Config Flow API.
 // It supports create, adopt, reconfigure (delete+re-create on spec change), and cleanup via finalizer.
-// It also supports the explicit Generic Camera user_confirm step; other multi-step
-// Config Flows are not supported (e.g. ZHA, Zigbee2MQTT).
+// Multi-step Config Flows are answered through spec.steps; the Generic Camera
+// user_confirm step is confirmed automatically. Flows that need physical device
+// interaction are not supported (e.g. ZHA, Zigbee2MQTT).
 type HomeAssistantIntegration struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

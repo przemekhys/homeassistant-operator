@@ -56,6 +56,9 @@ const (
 	reasonSecretResolutionFailed       = "SecretResolutionFailed"
 	reasonFileFieldInvalid             = "FileFieldInvalid"
 	reasonFileUploadFailed             = "FileUploadFailed"
+	reasonConfigFlowOutcomeUnknown     = "ConfigFlowOutcomeUnknown"
+	reasonAdoptionAmbiguous            = "AdoptionAmbiguous"
+	reasonAdoptedEntryKept             = "AdoptedEntryKept"
 
 	// Event reasons
 	eventIntegrationConfigured   = "IntegrationConfigured"
@@ -63,14 +66,20 @@ const (
 	eventIntegrationRemoved      = "IntegrationRemoved"
 	eventIntegrationAdopted      = "IntegrationAdopted"
 	eventIntegrationReconfigured = "IntegrationReconfigured"
+	eventIntegrationKept         = "IntegrationKept"
 )
 
 // HomeAssistantIntegrationReconciler reconciles a HomeAssistantIntegration object
 type HomeAssistantIntegrationReconciler struct {
 	client.Client
+	// APIReader bypasses the informer cache where an outdated list would let two
+	// resources hold the same config entry. Falls back to Client if nil (e.g. in tests).
+	APIReader   client.Reader
 	Scheme      *runtime.Scheme
 	Recorder    events.EventRecorder
 	NewHAClient func(baseURL string) *haclient.Client // overridable for testing
+	// FlowSubmitTimeout limits the submit of one spec.steps step. Zero means flowSubmitTimeout.
+	FlowSubmitTimeout time.Duration
 }
 
 // haClientFor returns a HA API client for the given HomeAssistant instance.
@@ -158,7 +167,8 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 	haClient := r.haClientFor(ha)
 
 	// --- RESOLVE CONFIGURATION ---
-	resolvedConfig, pendingFiles, fp, err := r.resolveConfiguration(ctx, integration)
+	resolvedConfig, pendingFiles, fp, err := r.resolveConfiguration(
+		ctx, integration.Namespace, integration.Spec.Configuration)
 	if err != nil {
 		log.Error(err, "Failed to resolve configuration values")
 		return r.setFailedCondition(ctx, integration, reasonSecretResolutionFailed,
@@ -166,7 +176,21 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 	}
 
 	// --- CONFIG HASH ---
+	fp.domain = integration.Spec.Domain
 	configHash := r.calculateConfigHash(fp)
+
+	// --- MULTI-STEP CONFIG FLOW ---
+	if len(integration.Spec.Steps) > 0 {
+		answers, stepsErr := r.resolveSteps(ctx, integration)
+		if stepsErr != nil {
+			log.Error(stepsErr, "Failed to resolve step configuration values")
+			return r.setFailedCondition(ctx, integration, reasonSecretResolutionFailed,
+				fmt.Sprintf("Failed to resolve configuration: %v", stepsErr), 30*time.Second)
+		}
+		answers.first = flowAnswer{values: resolvedConfig, files: pendingFiles, fingerprint: fp}
+		return r.reconcileSteps(ctx, integration, haClient, token, answers)
+	}
+	integration.Status.FlowAttempt = nil
 
 	// --- RECONFIGURATION ---
 	// If config changed and we already have an entry, delete it and start fresh
@@ -183,6 +207,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 				fmt.Sprintf("Failed to remove old config entry: %v", delErr), 30*time.Second)
 		}
 		integration.Status.EntryID = ""
+		integration.Status.EntryOrigin = ""
 		r.emitEvent(integration, corev1.EventTypeNormal, eventIntegrationReconfigured,
 			"Configuration changed, re-creating config entry")
 	}
@@ -197,6 +222,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 		} else if !exists {
 			log.Info("Config entry no longer exists in HA, will re-create", "entryID", integration.Status.EntryID)
 			integration.Status.EntryID = ""
+			integration.Status.EntryOrigin = ""
 		} else {
 			// Entry exists and config hasn't changed — idempotent, update status
 			return r.setReadyCondition(ctx, integration, reasonIntegrationConfigured,
@@ -225,6 +251,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 		r.emitEvent(integration, corev1.EventTypeNormal, eventIntegrationAdopted,
 			fmt.Sprintf("Adopted existing %s integration (entryID: %s)", integration.Spec.Domain, entryID))
 		integration.Status.EntryID = entryID
+		integration.Status.EntryOrigin = hav1.IntegrationEntryAdopted
 		return r.setReadyCondition(ctx, integration, reasonAlreadyConfigured,
 			fmt.Sprintf("Adopted existing %s integration", integration.Spec.Domain), configHash)
 	}
@@ -256,9 +283,9 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 		}
 		if flowResp.Reason != "already_configured" {
 			r.emitEvent(integration, corev1.EventTypeWarning, eventIntegrationFailed,
-				fmt.Sprintf("Config flow for %s aborted: %s", integration.Spec.Domain, flowResp.Reason))
+				fmt.Sprintf("Config flow for %s aborted: %s", integration.Spec.Domain, safeFlowKey(flowResp.Reason)))
 			return r.setFailedCondition(ctx, integration, reasonConfigFlowFailed,
-				fmt.Sprintf("Config flow aborted: %s", flowResp.Reason), 30*time.Second)
+				fmt.Sprintf("Config flow aborted: %s", safeFlowKey(flowResp.Reason)), 30*time.Second)
 		}
 		log.Info("Config flow aborted (already_configured), adopting", "domain", integration.Spec.Domain)
 		entryID, adoptErr := r.findEntryID(ctx, haClient, token, integration.Spec.Domain)
@@ -269,6 +296,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 		r.emitEvent(integration, corev1.EventTypeNormal, eventIntegrationAdopted,
 			fmt.Sprintf("Adopted existing %s integration (entryID: %s)", integration.Spec.Domain, entryID))
 		integration.Status.EntryID = entryID
+		integration.Status.EntryOrigin = hav1.IntegrationEntryAdopted
 		return r.setReadyCondition(ctx, integration, reasonAlreadyConfigured,
 			fmt.Sprintf("Adopted existing %s integration", integration.Spec.Domain), configHash)
 	}
@@ -332,7 +360,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 			),
 		)
 		return r.setFailedCondition(ctx, integration, reasonConfigFlowFailed,
-			fmt.Sprintf("Config flow did not complete: type=%s", submitResp.Type), 30*time.Second)
+			fmt.Sprintf("Config flow did not complete: type=%s%s", submitResp.Type, describeStep(submitResp)), 30*time.Second)
 	}
 
 	// No configuration and flow returned a form — we can't proceed without data_schema fields
@@ -361,6 +389,12 @@ func (r *HomeAssistantIntegrationReconciler) handleDeletion(
 ) {
 	log := logf.FromContext(ctx)
 	if integration.Status.EntryID == "" {
+		return
+	}
+	if len(integration.Spec.Steps) > 0 && integration.Status.EntryOrigin != hav1.IntegrationEntryCreated {
+		log.Info("Config entry was not created by the operator, leaving it in place", "entryID", integration.Status.EntryID)
+		r.emitEvent(integration, corev1.EventTypeNormal, eventIntegrationKept,
+			fmt.Sprintf("Config entry %s was not created by the operator and stays in Home Assistant", integration.Status.EntryID))
 		return
 	}
 
@@ -412,6 +446,7 @@ func (r *HomeAssistantIntegrationReconciler) handleCreateEntry(
 	r.emitEvent(integration, corev1.EventTypeNormal, eventIntegrationConfigured,
 		fmt.Sprintf("Integration %s configured (entryID: %s)", integration.Spec.Domain, entryResult.EntryID))
 	integration.Status.EntryID = entryResult.EntryID
+	integration.Status.EntryOrigin = hav1.IntegrationEntryCreated
 	return r.setReadyCondition(ctx, integration, reasonIntegrationConfigured,
 		fmt.Sprintf("Integration %s configured via config flow", integration.Spec.Domain), configHash)
 }
@@ -446,16 +481,16 @@ func (e *fileFieldError) Error() string {
 // non-sensitive identifiers for stable hashing.
 func (r *HomeAssistantIntegrationReconciler) resolveConfiguration(
 	ctx context.Context,
-	integration *hav1.HomeAssistantIntegration,
+	namespace string,
+	configuration map[string]hav1.IntegrationValue,
 ) (map[string]interface{}, []pendingFile, configFingerprint, error) {
 	resolved := make(map[string]interface{})
 	files := make([]pendingFile, 0)
 	fp := configFingerprint{
-		domain:      integration.Spec.Domain,
 		plainValues: make(map[string]string),
 		secretRefs:  make(map[string]string),
 	}
-	for key, val := range integration.Spec.Configuration {
+	for key, val := range configuration {
 		if val.Value != nil {
 			resolved[key] = *val.Value
 			fp.plainValues[key] = *val.Value
@@ -465,7 +500,7 @@ func (r *HomeAssistantIntegrationReconciler) resolveConfiguration(
 			var parsed interface{}
 			if err := json.Unmarshal([]byte(*val.JSONValue), &parsed); err != nil {
 				return nil, nil, configFingerprint{}, fmt.Errorf(
-					"field %q: jsonValue is not valid JSON: %w", key, err)
+					"field %q: jsonValue is not valid JSON", key)
 			}
 			canonical, err := json.Marshal(parsed)
 			if err != nil {
@@ -480,7 +515,7 @@ func (r *HomeAssistantIntegrationReconciler) resolveConfiguration(
 			secret := &corev1.Secret{}
 			secretRef := types.NamespacedName{
 				Name:      val.SecretKeyRef.Name,
-				Namespace: integration.Namespace,
+				Namespace: namespace,
 			}
 			if err := r.Get(ctx, secretRef, secret); err != nil {
 				return nil, nil, configFingerprint{}, fmt.Errorf(
@@ -514,7 +549,7 @@ func (r *HomeAssistantIntegrationReconciler) resolveConfiguration(
 				return nil, nil, configFingerprint{}, fmt.Errorf("field %q: invalid fileName %q", key, fileName)
 			}
 			secret := &corev1.Secret{}
-			secretRef := types.NamespacedName{Name: fileRef.Name, Namespace: integration.Namespace}
+			secretRef := types.NamespacedName{Name: fileRef.Name, Namespace: namespace}
 			if err := r.Get(ctx, secretRef, secret); err != nil {
 				return nil, nil, configFingerprint{}, fmt.Errorf("failed to get file Secret %s: %w", fileRef.Name, err)
 			}
@@ -727,7 +762,7 @@ func (r *HomeAssistantIntegrationReconciler) SetupWithManager(mgr ctrl.Manager) 
 		Complete(r)
 }
 
-// findIntegrationsForSecret returns reconcile requests for integrations that reference a Secret in their configuration
+// findIntegrationsForSecret returns reconcile requests for integrations that reference a Secret in their configuration or steps
 func (r *HomeAssistantIntegrationReconciler) findIntegrationsForSecret(
 	ctx context.Context,
 	obj client.Object,
@@ -739,17 +774,31 @@ func (r *HomeAssistantIntegrationReconciler) findIntegrationsForSecret(
 	}
 	var requests []reconcile.Request
 	for _, item := range list.Items {
-		for _, val := range item.Spec.Configuration {
-			if (val.SecretKeyRef != nil && val.SecretKeyRef.Name == secret.Name) ||
-				(val.FileSecretKeyRef != nil && val.FileSecretKeyRef.Name == secret.Name) {
-				requests = append(requests, reconcile.Request{
-					NamespacedName: types.NamespacedName{Name: item.Name, Namespace: item.Namespace},
-				})
-				break
-			}
+		if integrationReferencesSecret(&item, secret.Name) {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: types.NamespacedName{Name: item.Name, Namespace: item.Namespace},
+			})
 		}
 	}
 	return requests
+}
+
+// integrationReferencesSecret reports whether spec.configuration or any spec.steps entry references the Secret.
+func integrationReferencesSecret(integration *hav1.HomeAssistantIntegration, secretName string) bool {
+	configurations := make([]map[string]hav1.IntegrationValue, 0, 1+len(integration.Spec.Steps))
+	configurations = append(configurations, integration.Spec.Configuration)
+	for _, step := range integration.Spec.Steps {
+		configurations = append(configurations, step.Configuration)
+	}
+	for _, configuration := range configurations {
+		for _, val := range configuration {
+			if (val.SecretKeyRef != nil && val.SecretKeyRef.Name == secretName) ||
+				(val.FileSecretKeyRef != nil && val.FileSecretKeyRef.Name == secretName) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // findIntegrationsForHomeAssistant returns reconcile requests for all integrations referencing the HA

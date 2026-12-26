@@ -3,12 +3,14 @@ package haclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestUploadFile(t *testing.T) {
@@ -347,4 +349,162 @@ func TestParseConfigEntryResult(t *testing.T) {
 			t.Fatal("expected error for nil result")
 		}
 	})
+}
+
+func TestAbortConfigFlow(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNotFound} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodDelete || r.URL.Path != "/api/config/config_entries/flow/flow-123" {
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			w.WriteHeader(status)
+		}))
+		if err := NewClient(server.URL).AbortConfigFlow(context.Background(), "token", "flow-123"); err != nil {
+			t.Errorf("status %d: unexpected error: %v", status, err)
+		}
+		server.Close()
+	}
+}
+
+func TestAbortConfigFlow_Error(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	if err := NewClient(server.URL).AbortConfigFlow(context.Background(), "token", "flow-123"); err == nil {
+		t.Fatal("expected an error")
+	}
+}
+
+func TestFlowResponseMenuOptionNames(t *testing.T) {
+	tests := map[string]struct {
+		body string
+		want []string
+	}{
+		"list":    {`{"type":"menu","menu_options":["full","api_key"]}`, []string{"full", "api_key"}},
+		"labeled": {`{"type":"menu","menu_options":{"full":"Full","api_key":"API key"}}`, []string{"api_key", "full"}},
+		"absent":  {`{"type":"form"}`, nil},
+	}
+	for name, tt := range tests {
+		var resp FlowResponse
+		if err := json.Unmarshal([]byte(tt.body), &resp); err != nil {
+			t.Fatalf("%s: unmarshal: %v", name, err)
+		}
+		got := resp.MenuOptionNames()
+		if strings.Join(got, ",") != strings.Join(tt.want, ",") {
+			t.Errorf("%s: MenuOptionNames() = %v, want %v", name, got, tt.want)
+		}
+	}
+}
+
+func TestFlowResponseFormErrors(t *testing.T) {
+	var resp FlowResponse
+	body := `{"type":"form","step_id":"user","errors":{"base":"cannot_connect"}}`
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.FormErrors()["base"] != "cannot_connect" {
+		t.Errorf("FormErrors() = %v, want base=cannot_connect", resp.FormErrors())
+	}
+}
+
+// The body of a rejected request can echo submitted values.
+func TestConfigEntryErrorsOmitResponseBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"errors":{"port":"expected int, got hunter2","base":["hunter2"]},"message":"hunter2"}`))
+	}))
+	defer server.Close()
+	client, ctx := NewClient(server.URL), context.Background()
+	calls := map[string]func() error{
+		"start":       func() error { _, err := client.StartConfigFlow(ctx, "token", "mqtt"); return err },
+		"submit":      func() error { _, err := client.SubmitConfigFlow(ctx, "token", "flow", nil); return err },
+		"abort":       func() error { return client.AbortConfigFlow(ctx, "token", "flow") },
+		"upload":      func() error { _, err := client.UploadFile(ctx, "token", "file", []byte("x")); return err },
+		"delete file": func() error { return client.DeleteUploadedFile(ctx, "token", "file") },
+		"list":        func() error { _, err := client.ListConfigEntries(ctx, "token"); return err },
+		"remove":      func() error { return client.RemoveConfigEntry(ctx, "token", "entry") },
+	}
+	for name, call := range calls {
+		err := call()
+		if err == nil || !strings.Contains(err.Error(), "HTTP 400") || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: error = %v, want the status without the response body", name, err)
+		}
+	}
+	if err := calls["submit"](); !strings.Contains(err.Error(), "rejected fields: base, port") {
+		t.Errorf("submit: error = %v, want the rejected field names", err)
+	}
+}
+
+func TestSubmitConfigFlowOutcome(t *testing.T) {
+	tests := map[string]struct {
+		handler http.HandlerFunc
+		want    ErrorType
+	}{
+		"clear rejection": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }, ErrorTypeHTTP},
+		"server error":    {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }, ErrorTypeOutcomeUnknown},
+		"unreadable":      {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }, ErrorTypeOutcomeUnknown},
+		"no type":         {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{}")) }, ErrorTypeOutcomeUnknown},
+		"lost connection": {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, ErrorTypeOutcomeUnknown},
+		"never sent":      {nil, ErrorTypeNotReady},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(tt.handler)
+			if tt.handler == nil {
+				server.Close()
+			} else {
+				defer server.Close()
+			}
+			_, err := NewClient(server.URL).SubmitConfigFlow(context.Background(), "token", "flow", nil)
+			haErr, ok := err.(*Error)
+			if !ok || haErr.Type != tt.want {
+				t.Fatalf("error = %#v, want type %s", err, tt.want)
+			}
+			if IsOutcomeUnknown(err) != (tt.want == ErrorTypeOutcomeUnknown) {
+				t.Errorf("IsOutcomeUnknown(%v) is wrong", err)
+			}
+		})
+	}
+}
+
+func TestForSlowRequests(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/config/config_entries/flow/hangs" {
+			<-release
+			return
+		}
+		_, _ = w.Write([]byte(`{"type":"create_entry"}`))
+	}))
+	defer server.Close()
+	defer close(release)
+
+	client := NewClient(server.URL)
+	slow := client.ForSlowRequests(200 * time.Millisecond)
+	if client.httpClient.Timeout != defaultTimeout {
+		t.Errorf("the original client's timeout changed to %s", client.httpClient.Timeout)
+	}
+	// The shorter of the two limits ends the request, so both have to be raised.
+	longer := client.ForSlowRequests(2 * time.Minute).httpClient
+	transport := longer.Transport.(*instrumentedTransport).base.(*http.Transport)
+	if longer.Timeout != 2*time.Minute || transport.ResponseHeaderTimeout != 2*time.Minute {
+		t.Errorf("limits = %s and %s, want 2m", longer.Timeout, transport.ResponseHeaderTimeout)
+	}
+	if transport.TLSHandshakeTimeout != 10*time.Second || transport.DialContext == nil {
+		t.Error("connecting is not limited separately")
+	}
+
+	if _, err := slow.SubmitConfigFlow(context.Background(), "token", "flow", nil); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if _, err := slow.SubmitConfigFlow(context.Background(), "token", "hangs", nil); !IsOutcomeUnknown(err) {
+		t.Errorf("error after the limit = %v, want an unknown outcome", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	_, err := client.ForSlowRequests(time.Minute).SubmitConfigFlow(ctx, "token", "hangs", nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error after cancellation = %v, want context.Canceled", err)
+	}
 }

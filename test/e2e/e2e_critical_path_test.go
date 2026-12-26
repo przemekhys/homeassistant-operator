@@ -1481,6 +1481,88 @@ spec:
 	})
 
 	// -------------------------------------------------------------------------
+	// 7b. HomeAssistantIntegration — menu and form answered by spec.steps
+	// -------------------------------------------------------------------------
+	It("HomeAssistantIntegration — menu and form config flow with spec.steps", func() {
+		intName := "cp-integration-steps"
+		entryTitle := "Critical Path Group"
+
+		By("Creating HomeAssistantIntegration CR for group (menu, then form)")
+		intYAML := fmt.Sprintf(`apiVersion: ha.homeassistant.io/v1
+kind: HomeAssistantIntegration
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  homeAssistantRef:
+    name: %s
+  domain: group
+  steps:
+    - stepId: user
+      menuOption: binary_sensor
+    - stepId: binary_sensor
+      configuration:
+        name:
+          value: "%s"
+        entities:
+          jsonValue: '["binary_sensor.critical_path"]'
+        hide_members:
+          jsonValue: "false"
+        all:
+          jsonValue: "true"
+`, intName, namespace, haName, entryTitle)
+		Expect(utils.ApplyYAML(intYAML, namespace)).To(Succeed())
+
+		By("Verifying Ready=True, entryOrigin and entryID")
+		var entryID string
+		Eventually(func(g Gomega) {
+			status := utils.Kubectl("get", "haint", intName, "-n", namespace,
+				"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
+			g.Expect(status).To(Equal("True"))
+
+			origin := utils.Kubectl("get", "haint", intName, "-n", namespace,
+				"-o", "jsonpath={.status.entryOrigin}")
+			g.Expect(origin).To(Equal("Created"))
+
+			entryID = utils.Kubectl("get", "haint", intName, "-n", namespace,
+				"-o", "jsonpath={.status.entryID}")
+			g.Expect(entryID).NotTo(BeEmpty())
+		}, utils.HotReloadTimeout, reconcileInterval).Should(Succeed())
+
+		By("Verifying the config entry exists in Home Assistant")
+		apiClient, cleanup := criticalPathHAClient(namespace, haName)
+		defer cleanup()
+		token := criticalPathOperatorToken(namespace, haName+"-homeassistant-api-token")
+		Eventually(func(g Gomega) {
+			entries, err := apiClient.ListConfigEntries(context.Background(), token)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(entries).To(ContainElement(And(
+				HaveField("EntryID", entryID),
+				HaveField("Domain", "group"),
+				HaveField("Title", entryTitle),
+			)))
+		}, utils.StatusUpdateTimeout, reconcileInterval).Should(Succeed())
+
+		By("Deleting HomeAssistantIntegration CR")
+		cmd := exec.Command("kubectl", "delete", "haint", intName, "-n", namespace, "--wait=false")
+		_, err := utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("Verifying CR is fully deleted")
+		Eventually(func(g Gomega) {
+			output := utils.Kubectl("get", "haint", intName, "-n", namespace, "--ignore-not-found")
+			g.Expect(output).To(BeEmpty())
+		}, utils.ResourceTimeout, reconcileInterval).Should(Succeed())
+
+		By("Verifying the config entry is gone from Home Assistant")
+		Eventually(func(g Gomega) {
+			entries, err := apiClient.ListConfigEntries(context.Background(), token)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(entries).NotTo(ContainElement(HaveField("EntryID", entryID)))
+		}, utils.StatusUpdateTimeout, reconcileInterval).Should(Succeed())
+	})
+
+	// -------------------------------------------------------------------------
 	// 8. HomeAssistantFloor — create via API and delete
 	// -------------------------------------------------------------------------
 	It("HomeAssistantFloor — create via API and delete", func() {

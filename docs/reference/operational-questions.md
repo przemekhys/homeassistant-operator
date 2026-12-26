@@ -227,11 +227,11 @@ successful reload is deliberately not a Kubernetes Event; see [Events](events.md
 ### `homeassistantintegration`
 
 *Metric label:* `homeassistantintegration`. *Condition:* `Ready`. *Status:*
-`entryID`, `configHash`, `lastError`.
+`entryID`, `entryOrigin`, `configHash`, `flowAttempt`, `lastError`.
 
 | Question | Status | How to answer | Limits |
 |----------|--------|---------------|--------|
-| REC-1 | available | Shared method. `Ready=True` with `IntegrationConfigured` or `AlreadyConfigured` means the entry exists. | Adoption and reconfiguration are both successes; the reason distinguishes them. |
+| REC-1 | available | Shared method. `Ready=True` with `IntegrationConfigured` or `AlreadyConfigured` means the entry exists. | Adoption and reconfiguration are both successes; the reason distinguishes them. With `spec.steps`, `flowAttempt` shows the failure count, the next attempt, or that the outcome is unknown and nothing is retried. |
 | REC-2 | available | Shared method. | A Config Flow call can dominate the value. |
 | API-1 | available | Shared method; flows are `operation="config_flow"`, entry reads `config_read`, writes `config_write`, removals `config_delete`. | Each reconcile may list entries before deciding, so a steady read rate is expected. |
 | API-2 | available | Shared method plus the condition reasons. `4xx` separates a rejected flow from `5xx`/`network`/`timeout`. | The flow step and the response body are not labels. |
@@ -356,7 +356,7 @@ of them.
 | `HomeAssistantSecrets` | The generated `secrets.yaml` ConfigMap was written | The running pod has restarted with it |
 | `HomeAssistantConfiguration` | `configuration.yaml` was generated and applied, or a restart was requested | The running pod has loaded the new file when a restart is still pending |
 | `HomeAssistantAutomation` / `Scene` / `Script` | Home Assistant accepted the REST write | A reload ran, or the automation fired |
-| `HomeAssistantIntegration` | A config entry exists and is owned by this resource | The integration is functioning or its devices are available |
+| `HomeAssistantIntegration` | A config entry exists and is held by this resource; `entryOrigin` tells whether it was created or adopted | The integration is functioning or its devices are available |
 | `HomeAssistantFloor` / `Label` / `Area` | The registry entry was created or updated | Entities reference the area, floor or label |
 | `HomeAssistantCommunityRepository` | The exact ref is installed and activation was confirmed | The extension behaves correctly at runtime |
 | `HomeAssistantDashboard` | The stored dashboard matches the desired content | The dashboard renders correctly in the browser |
