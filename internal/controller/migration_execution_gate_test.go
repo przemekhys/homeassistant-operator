@@ -329,7 +329,7 @@ func TestPublishedBackupPreflightRequiresObservedSource(t *testing.T) {
 	t.Fatalf("missing source observation: %#v", status)
 }
 
-func TestPublishedBackupPreflightAcceptsFreshBoundSource(t *testing.T) {
+func TestPublishedBackupPreflightRejectsPlaintextBoundSource(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/config" {
@@ -395,8 +395,8 @@ func TestPublishedBackupPreflightAcceptsFreshBoundSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	(&HomeAssistantMigrationReconciler{Client: kube, APIReader: kube}).publishCompleteExecutionPreflight(ctx, op, "Preparing", "ExecutionAttemptNotStarted")
-	if !op.Status.Execution.Preflight.Ready {
-		t.Fatalf("bound read-only source rejected: %#v", op.Status.Execution.Preflight)
+	if op.Status.Execution.Preflight.Ready {
+		t.Fatalf("plaintext source accepted: %#v", op.Status.Execution.Preflight)
 	}
 	foundSource := false
 	for _, check := range op.Status.Execution.Preflight.Checks {
@@ -406,11 +406,11 @@ func TestPublishedBackupPreflightAcceptsFreshBoundSource(t *testing.T) {
 			t.Fatalf("incomplete published check: %#v", check)
 		}
 		if check.ID == "source-backup" {
-			foundSource = check.SubjectUID == "source-uid"
+			foundSource = check.Reason == "SecureSourceTransportRequired" && check.Result == "Unknown"
 		}
 	}
 	if !foundSource {
-		t.Fatal("source check did not identify its observed workload")
+		t.Fatal("source check did not explain the transport requirement")
 	}
 	public, err := json.Marshal(op.Status.Execution.Preflight)
 	if err != nil {
@@ -421,8 +421,8 @@ func TestPublishedBackupPreflightAcceptsFreshBoundSource(t *testing.T) {
 			t.Fatal("published preflight exposed source data or credentials")
 		}
 	}
-	if err := MigrationExecutionGateForStage(op, "backup"); err != nil {
-		t.Fatalf("bound stage rejected: %v", err)
+	if err := MigrationExecutionGateForStage(op, "backup"); err == nil {
+		t.Fatal("plaintext source passed the backup gate")
 	}
 }
 

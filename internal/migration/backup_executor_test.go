@@ -34,6 +34,20 @@ type failingDispatchStore struct {
 	claimFailure bool
 }
 
+type recordingPreflightStore struct {
+	claims, accepted int
+}
+
+func (s *recordingPreflightStore) Claim(context.Context, BackupDispatchReceipt) (bool, error) {
+	s.claims++
+	return true, nil
+}
+
+func (s *recordingPreflightStore) SaveAccepted(context.Context, BackupDispatchReceipt) error {
+	s.accepted++
+	return nil
+}
+
 type concurrentDispatchSource struct {
 	backupReader
 	calls atomic.Int32
@@ -146,30 +160,22 @@ func TestDispatchBackupOnceRejectsChangedScopeBeforeClaim(t *testing.T) {
 	source := &dispatchSource{backupReader: backupReader{config: &haclient.BackupConfig{CreateBackup: haclient.BackupCreateConfig{
 		IncludeDatabase: &include, AgentIDs: []string{"backup.local"}, Password: &password,
 	}}, agents: []haclient.BackupAgent{{ID: "backup.local"}}}}
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = hav1alpha1.AddToScheme(scheme)
-	operation := &hav1alpha1.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "uid"}}
-	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
-	store := &ConfigMapBackupDispatchStore{Client: kube, Scheme: scheme, Operation: operation}
+	store := &recordingPreflightStore{}
 	intent := BackupDispatchReceipt{OperationUID: "uid", TargetUID: "target", ReportID: "report", ScopeDigest: "wrong"}
-	if _, err := DispatchBackupOnce(context.Background(), store, source, "token", []byte(password), intent); err == nil || source.calls != 0 {
-		t.Fatal("changed scope dispatched")
-	}
-	cm := &corev1.ConfigMap{}
-	if err := kube.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: BackupDispatchReceiptName("uid")}, cm); err == nil {
-		t.Fatal("failed preflight created a claim")
+	if _, err := DispatchBackupOnce(context.Background(), store, source, "token", []byte(password), intent); err == nil ||
+		err.Error() != "backup scope or recovery key verification failed" || source.calls != 0 || store.claims != 0 {
+		t.Fatalf("changed scope reached claim or dispatch: %v", err)
 	}
 }
 
 func TestDispatchBackupOnceRechecksAgentScopeAndKey(t *testing.T) {
-	for _, change := range []string{"agent", "scope", "key"} {
+	for _, change := range []string{"unchanged", "agent", "scope", "key"} {
 		t.Run(change, func(t *testing.T) {
 			include, password := true, "private-key"
 			config := &haclient.BackupConfig{CreateBackup: haclient.BackupCreateConfig{
 				IncludeDatabase: &include, AgentIDs: []string{"backup.local"}, Password: &password,
 			}}
-			source := &dispatchSource{backupReader: backupReader{config: config, agents: []haclient.BackupAgent{{ID: "backup.local"}}}}
+			source := &dispatchSource{backupReader: backupReader{config: config, agents: []haclient.BackupAgent{{ID: "backup.local"}}}, id: "job-id"}
 			digest, err := BackupScopeDigest(observeBackupPreflight(context.Background(), source, "private-token"))
 			if err != nil {
 				t.Fatal(err)
@@ -183,23 +189,21 @@ func TestDispatchBackupOnceRechecksAgentScopeAndKey(t *testing.T) {
 			case "key":
 				password = "replacement-key"
 			}
-			scheme := runtime.NewScheme()
-			_ = corev1.AddToScheme(scheme)
-			_ = hav1alpha1.AddToScheme(scheme)
-			op := &hav1alpha1.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "uid"}}
-			kube := fake.NewClientBuilder().WithScheme(scheme).Build()
-			store := &ConfigMapBackupDispatchStore{Client: kube, Scheme: scheme, Operation: op}
+			store := &recordingPreflightStore{}
 			intent := BackupDispatchReceipt{OperationUID: "uid", TargetUID: "target", ReportID: "report", ScopeDigest: digest}
 			_, err = DispatchBackupOnce(context.Background(), store, source, "private-token", []byte("private-key"), intent)
-			if err == nil || source.calls != 0 {
+			if change == "unchanged" {
+				if err != nil || source.calls != 1 || store.claims != 1 || store.accepted != 1 {
+					t.Fatalf("unchanged preflight did not dispatch: calls=%d claims=%d accepted=%d err=%v",
+						source.calls, store.claims, store.accepted, err)
+				}
+				return
+			}
+			if err == nil || err.Error() != "backup scope or recovery key verification failed" || source.calls != 0 || store.claims != 0 {
 				t.Fatalf("changed %s dispatched: calls=%d err=%v", change, source.calls, err)
 			}
 			if strings.Contains(err.Error(), "private-key") || strings.Contains(err.Error(), "private-token") {
 				t.Fatal("error exposed credentials")
-			}
-			cm := &corev1.ConfigMap{}
-			if err := kube.Get(context.Background(), client.ObjectKey{Namespace: op.Namespace, Name: BackupDispatchReceiptName(string(op.UID))}, cm); err == nil {
-				t.Fatal("unsafe preflight created a claim")
 			}
 		})
 	}

@@ -378,6 +378,9 @@ func TestSourcePreflightBindsWorkloadAndEndpointBeforeReadingHA(t *testing.T) {
 	}
 	for _, mutate := range []func(*ha.HomeAssistantMigration){
 		func(o *ha.HomeAssistantMigration) { o.Spec.SourceEndpoint = "https://foreign.example" },
+		func(o *ha.HomeAssistantMigration) {
+			o.Spec.SourceID, o.Spec.SourceEndpoint = "http://source.example", "http://source.example"
+		},
 		func(o *ha.HomeAssistantMigration) { o.Spec.SourceWorkload.UID = "replacement" },
 		func(o *ha.HomeAssistantMigration) { o.Spec.SourceTokenSecretRef.Name = "missing" },
 	} {
@@ -434,13 +437,13 @@ func TestSourcePreflightObservesRealReadOnlyClient(t *testing.T) {
 		_ = conn.WriteJSON(map[string]any{"id": command["id"], "type": "result", "success": true, "result": result})
 	}))
 	defer server.Close()
-	source := haclient.NewMigrationSourceReadClient(server.URL)
+	source := haclient.NewClient(server.URL)
 	scope, err := BackupScopeDigest(observeBackupPreflight(context.Background(), source, "private-token"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	op := testutil.ValidOperation()
-	op.Spec.SourceID, op.Spec.SourceEndpoint, op.Spec.BackupScopeDigest = server.URL, server.URL, scope
+	op.Spec.SourceID, op.Spec.SourceEndpoint, op.Spec.BackupScopeDigest = "https://source.example", "https://source.example", scope
 	scheme := runtime.NewScheme()
 	_ = appsv1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
@@ -448,7 +451,7 @@ func TestSourcePreflightObservesRealReadOnlyClient(t *testing.T) {
 		Data: map[string][]byte{op.Spec.SourceTokenSecretRef.Key: []byte("private-token")}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testutil.SourceDeployment(), secret).Build()
 	check := observeSourceBackupResources(context.Background(), kube, op, func(endpoint string) sourcePreflightReader {
-		return haclient.NewMigrationSourceReadClient(endpoint)
+		return source
 	})
 	if check.Result != "Pass" || check.SubjectUID != testutil.SourceUID || mutations.Load() != 0 {
 		t.Fatalf("read-only source check=%#v mutations=%d", check, mutations.Load())

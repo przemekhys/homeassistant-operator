@@ -16,7 +16,7 @@ func TestSafeSourceIDRejectsCredentialsAndQuery(t *testing.T) {
 	}
 	for _, unsafe := range []string{
 		"https://token@ha.example.test", "https://ha.example.test/?token=secret", "not-a-url",
-		"https://ha.example.test/#secret", "ftp://ha.example.test",
+		"https://ha.example.test/#secret", "ftp://ha.example.test", "http://ha.example.test",
 	} {
 		if _, err := safeSourceID(unsafe); err == nil {
 			t.Fatalf("unsafe source URL accepted: %s", unsafe)

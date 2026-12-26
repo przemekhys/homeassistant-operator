@@ -90,7 +90,12 @@ packaged CLI, with HA Container, `backup.local`, and fixture-owned resources.
 They do not establish compatibility with every version or with external
 backup agents, Supervisor Apps, or other untested environments. In particular,
 the integrated `dev` version uses a different source-profile read path and has
-not yet repeated these full E2E runs.
+now repeated the packaged CLI E2E for **2026.11.0** on 2026-12-25 with
+uncommitted changes based on `66a39e8` (301.219 seconds). That disposable
+cluster used a fixture-specific CA trusted by the CLI, manager and workers and
+an HTTPS source endpoint. This run covered the packaged CLI migration through
+backup, upload, restore and restored-data verification. It does not qualify the
+other versions again after integration or establish a released artifact.
 
 The target version must be listed in the operator's qualified version table.
 The restore decision also compares normalised stable `YYYY.M.P` source and target
@@ -120,7 +125,12 @@ implemented.
 
 A controller older than backup-command acknowledgement cannot resume an
 accepted request that includes that acknowledgement. Older releases also
-cannot validate the 2026.12.2 archive profile. Preserve the migration and its
+cannot validate the 2026.12.2 archive profile or the detected-format profile
+`ha-metadata-v2-securetar-v3-gzip-tar-v1`. In particular, a descriptor written
+with the detected-format profile may be rejected after rollback even when its
+source version was previously qualified. Rollback compatibility for new
+source-version receipt bindings and revalidated descriptors is not established.
+Preserve the migration and its
 evidence and return to a compatible operator release; do not remove accepted
 history or retry a backup to force a downgrade.
 

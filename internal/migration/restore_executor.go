@@ -239,6 +239,10 @@ func (e *RestoreExecutor) Restore(ctx context.Context, request ha.MigrationExecu
 	if err := e.validRequest(request, "restore"); err != nil || recoveryKey == "" || request.UploadRequestID == "" || request.RecoveryKey == nil || restoreDatabase != archive.DatabaseIncluded || !e.archiveBound(request, archive) || *request.RecoveryKey != archive.Validation.KeyRef {
 		return nil, fmt.Errorf("restore inputs are not bound to verified archive")
 	}
+	existing, spent, err := e.readSpentRestore(ctx, request, archive)
+	if err != nil || spent {
+		return existing, err
+	}
 	upload, err := e.read(ctx, request.UploadRequestID)
 	if err != nil || upload.Stage != "upload" || upload.Phase != "Verified" || upload.ArchiveDigest != archive.Digest || upload.ScopeDigest != request.ScopeDigest || upload.BackupID != archive.BackupID || upload.AgentID != archive.AgentID {
 		return nil, fmt.Errorf("verified upload receipt unavailable")
@@ -264,6 +268,27 @@ func (e *RestoreExecutor) Restore(ctx context.Context, request ha.MigrationExecu
 		return e.saveOutcome(ctx, receipt, err)
 	}
 	return e.save(ctx, receipt, "Accepted")
+}
+
+func (e *RestoreExecutor) readSpentRestore(ctx context.Context, request ha.MigrationExecutionRequest, archive ArchiveDescriptor) (*OnboardingReceipt, bool, error) {
+	current := &ha.HomeAssistantMigration{}
+	if err := e.Client.Get(ctx, client.ObjectKeyFromObject(e.Operation), current); err != nil || current.UID != e.Operation.UID {
+		return nil, false, fmt.Errorf("onboarding dispatch state unavailable")
+	}
+	for _, marker := range current.Spec.ExecutionDispatches {
+		if marker.Stage != "restore" {
+			continue
+		}
+		if marker.RequestID != request.RequestID {
+			return nil, true, fmt.Errorf("onboarding dispatch already claimed")
+		}
+		existing, err := ReadOnboardingReceipt(ctx, e.Client, current, request)
+		if err != nil || existing.BackupID != archive.BackupID || existing.AgentID != archive.AgentID {
+			return nil, true, fmt.Errorf("onboarding dispatch receipt unavailable or changed")
+		}
+		return existing, true, nil
+	}
+	return nil, false, nil
 }
 
 // archiveBound ties the descriptor to the accepted backup request that produced

@@ -21,6 +21,7 @@ trap cleanup EXIT INT TERM
 
 command -v k3d >/dev/null || { echo "k3d is required" >&2; exit 1; }
 command -v kubectl >/dev/null || { echo "kubectl is required" >&2; exit 1; }
+command -v openssl >/dev/null || { echo "openssl is required" >&2; exit 1; }
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "migration CLI E2E requires Linux" >&2; exit 1; }
 case "$(uname -m)" in
@@ -50,7 +51,30 @@ export KUBECONFIG="$kubeconfig"
 
 image="${IMG:-homeassistant-operator:migration-cli-e2e}"
 make -C "$root" docker-build IMG="$image" >/dev/null
-k3d image import "$image" -c "$cluster"
+source_host="$(docker network inspect "k3d-${cluster}" --format '{{(index .IPAM.Config 0).Gateway}}')"
+[[ -n "$source_host" ]] || { echo "source gateway unavailable" >&2; exit 1; }
+umask 077
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=migration-cli-e2e CA" \
+  -keyout "$workdir/ca.key" -out "$workdir/ca.crt" >/dev/null 2>&1
+openssl req -new -newkey rsa:2048 -nodes -subj "/CN=migration-cli-e2e source" \
+  -keyout "$workdir/tls.key" -out "$workdir/tls.csr" >/dev/null 2>&1
+printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n' "$source_host" >"$workdir/tls.ext"
+openssl x509 -req -in "$workdir/tls.csr" -CA "$workdir/ca.crt" -CAkey "$workdir/ca.key" \
+  -CAcreateserial -days 2 -extfile "$workdir/tls.ext" -out "$workdir/tls.crt" >/dev/null 2>&1
+openssl verify -CAfile "$workdir/ca.crt" -verify_ip "$source_host" "$workdir/tls.crt"
+# Both manager and generated workers use this fixture-only image. The test CA
+# is public; neither the CA signing key nor the server key is copied into it.
+trusted_image="homeassistant-operator:migration-cli-e2e-ca-$$"
+mkdir "$workdir/image"
+install -m 0644 "$workdir/ca.crt" "$workdir/image/ca.crt"
+cat >"$workdir/image/Dockerfile" <<EOF
+FROM ${image}
+COPY ca.crt /etc/ssl/certs/migration-cli-e2e-ca.pem
+EOF
+docker build -t "$trusted_image" "$workdir/image" >/dev/null
+export IMG="$trusted_image"
+export SSL_CERT_FILE="$workdir/ca.crt"
+k3d image import "$trusted_image" -c "$cluster"
 ha_image="ghcr.io/home-assistant/home-assistant:${ha_version}"
 docker image inspect "$ha_image" >/dev/null 2>&1 || docker pull "$ha_image"
 ha_archive="$workdir/home-assistant-image.tar"
@@ -77,10 +101,12 @@ fi
 fixture_env="$workdir/fixture.env"
 HA_MIGRATION_CLI_FIXTURE_ENV="$fixture_env" \
 HA_MIGRATION_CLI_FIXTURE_DIR="$workdir" \
-HA_MIGRATION_CLI_SOURCE_HOST="$(docker network inspect "k3d-${cluster}" --format '{{(index .IPAM.Config 0).Gateway}}')" \
+HA_MIGRATION_CLI_SOURCE_HOST="$source_host" \
 "$fixture" "$kubeconfig" "$ha_version"
 # shellcheck disable=SC1090
 source "$fixture_env"
+curl --silent --show-error --cacert "$workdir/ca.crt" --output /dev/null \
+  "${HA_MIGRATION_CLI_SOURCE_URL:?fixture must export source URL}/api/"
 
 # Exercise the same narrowly scoped identity expected by the admission webhook;
 # the cluster administrator kubeconfig is used only to prepare the fixture.

@@ -98,8 +98,10 @@ func observeSourceBackupResources(ctx context.Context, reader client.Reader, op 
 		return check
 	}
 	endpoint, err := url.Parse(op.Spec.SourceEndpoint)
-	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" ||
+	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" ||
 		endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		check.Reason = "SecureSourceTransportRequired"
+		check.Remediation = "use a trusted HTTPS source; preserve existing migration evidence before deciding how to proceed"
 		return check
 	}
 	ref := op.Spec.SourceWorkload

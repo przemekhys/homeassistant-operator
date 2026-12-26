@@ -124,8 +124,11 @@ Inspect the report ID and every classification before proceeding.
 ## 2. Confirm network reachability and prepare execution input
 
 The source endpoint must be reachable from both the CLI host and the migration
-workers. It must be HTTP(S) without embedded credentials, query parameters, or
-fragments. Put source and recovery credentials in separate local Kubernetes
+workers. Scan, import with execution input, automatic source observation and
+backup workers require HTTPS with a certificate trusted by the CLI host and by
+the operator and worker containers; plaintext HTTP/WS is
+rejected even for an existing accepted request. Use an HTTPS endpoint without
+embedded credentials, query parameters, or fragments. Put source and recovery credentials in separate local Kubernetes
 Secrets; do not put their values in `migration-input.yaml`.
 
 Start from the supplied samples. These paths assume you unpacked the guide
@@ -439,7 +442,13 @@ requires the original bound `Accepted` receipt before it records its hint.
 ### Path A: acknowledge a separate new attempt
 
 A separate new attempt can result in two backups, concurrent work, additional
-storage use, and retention effects. If you accept those risks, first create a
+storage use, and retention effects. A separate attempt is possible only if the
+target data PVC does not already exist. If `<target>-data` exists and belongs
+to the original migration, the new operation cannot adopt it; there is
+currently no supported ownership handoff for this case. Stop and retain the
+original migration and evidence.
+
+When the target data PVC does not exist and you accept those risks, create a
 separate migration operation for the same source and target, with a different
 archive PVC and descriptor. Before approving its backup, review the warning:
 

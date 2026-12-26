@@ -25,8 +25,10 @@ const (
 
 // Client is a client for Home Assistant API
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
+	baseURL             string
+	httpClient          *http.Client
+	wsReadLimit         int64
+	requireSecureSource bool
 }
 
 // NewClient creates a new Home Assistant API client
@@ -48,10 +50,23 @@ func NewClient(baseURL string) *Client {
 // an endpoint other than the one bound to the migration.
 func NewMigrationSourceReadClient(baseURL string) *Client {
 	c := NewClient(baseURL).WithTimeout(10 * time.Second)
+	c.requireSecureSource = true
+	c.httpClient.Transport = secureSourceTransport{next: c.httpClient.Transport}
+	// Bound every WebSocket message, including the unauthenticated greeting.
+	c.wsReadLimit = 4 << 20
 	c.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
 	return c
+}
+
+type secureSourceTransport struct{ next http.RoundTripper }
+
+func (t secureSourceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" {
+		return nil, fmt.Errorf("migration source requires HTTPS")
+	}
+	return t.next.RoundTrip(req)
 }
 
 // WithTimeout sets a custom timeout for the HTTP client
@@ -513,6 +528,12 @@ func (c *Client) LoginWithCredentials(
 func (c *Client) wsAuthConnect(ctx context.Context, token string) (conn *websocket.Conn, err error) {
 	start := time.Now()
 	defer func() { observeWebSocketOperation(ctx, operationAuth, start, err) }()
+	if c.requireSecureSource {
+		u, parseErr := url.Parse(c.baseURL)
+		if parseErr != nil || u.Scheme != "https" || u.Host == "" {
+			return nil, &Error{Type: ErrorTypeHTTP, Message: "migration source requires HTTPS"}
+		}
+	}
 
 	wsURL := strings.Replace(c.baseURL, "http://", "ws://", 1)
 	wsURL = strings.Replace(wsURL, "https://", "wss://", 1)
@@ -535,6 +556,9 @@ func (c *Client) wsAuthConnect(ctx context.Context, token string) (conn *websock
 		return nil, &Error{Type: ErrorTypeHTTP, Message: "failed to connect to websocket", Err: err}
 	}
 
+	if c.wsReadLimit > 0 {
+		conn.SetReadLimit(c.wsReadLimit)
+	}
 	// Set deadlines from context or fallback to defaultTimeout
 	deadline, ok := ctx.Deadline()
 	if !ok {

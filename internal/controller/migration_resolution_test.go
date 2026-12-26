@@ -219,7 +219,7 @@ func TestBoundBackupResolutionSchedulesOnlyReadObservation(t *testing.T) {
 	}
 }
 
-func TestHomelabResolutionObservesBoundBackupWithoutDispatch(t *testing.T) {
+func TestHomelabResolutionRejectsPlaintextBackupObservation(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	var reads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -306,17 +306,12 @@ func TestHomelabResolutionObservesBoundBackupWithoutDispatch(t *testing.T) {
 	executor := &homelabMigrationExecutor{reader: kube, writer: kube, scheme: kube.Scheme(),
 		options: HomelabExecutionOptions{Enabled: true, Image: "operator:test", ServiceAccount: "worker"}}
 	observed, err := executor.ObserveExternalResult(ctx, op, *r, e)
-	if err != nil || reads.Load() == 0 || observed.Verified || observed.Phase != "Dispatching" {
-		t.Fatalf("production observation failed or claimed success: %#v reads=%d err=%v", observed, reads.Load(), err)
+	if err == nil || reads.Load() != 0 || observed.Verified {
+		t.Fatalf("plaintext observation was not rejected: %#v reads=%d err=%v", observed, reads.Load(), err)
 	}
 	jobs := &batchv1.JobList{}
-	if err := kube.List(ctx, jobs, client.InNamespace(op.Namespace)); err != nil || len(jobs.Items) != 2 {
-		t.Fatalf("expected a single read-only continuation: %d %v", len(jobs.Items), err)
-	}
-	for _, current := range jobs.Items {
-		if current.Name != job.Name && !strings.Contains(strings.Join(current.Spec.Template.Spec.Containers[0].Args, " "), "--mode observe-backup") {
-			t.Fatal("resolution started a mutating worker")
-		}
+	if err := kube.List(ctx, jobs, client.InNamespace(op.Namespace)); err != nil || len(jobs.Items) != 1 {
+		t.Fatalf("plaintext observation started a continuation: %d %v", len(jobs.Items), err)
 	}
 }
 

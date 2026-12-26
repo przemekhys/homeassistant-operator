@@ -136,6 +136,30 @@ func TestRestoreExecutorNeverRetriesOnboardingMutation(t *testing.T) {
 	}
 }
 
+func TestRestoreReturnsStoredReceiptWithoutTargetAvailability(t *testing.T) {
+	for _, unknown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unknown-%t", unknown), func(t *testing.T) {
+			f := &onboardingFake{}
+			x := newRestoreFixture(t, f)
+			if _, err := x.executor.Upload(context.Background(), x.upload, x.archive, bytes.NewBufferString("archive"), true); err != nil {
+				t.Fatal(err)
+			}
+			if unknown {
+				f.restoreErr = &haclient.Error{Type: haclient.ErrorTypeOutcomeUnknown}
+			}
+			first, _ := x.executor.Restore(context.Background(), x.restore, x.archive, "key", true)
+			if first == nil || f.restores != 1 {
+				t.Fatal("restore did not persist its first outcome")
+			}
+			f.backupInfoErr = errors.New("target unavailable")
+			second, err := x.executor.Restore(context.Background(), x.restore, x.archive, "key", true)
+			if err != nil || second == nil || second.Phase != first.Phase || f.restores != 1 {
+				t.Fatalf("stored receipt was not returned: %#v %v, restores=%d", second, err, f.restores)
+			}
+		})
+	}
+}
+
 func TestRestoreValidationAcceptsOnlyKnownLegacyValidators(t *testing.T) {
 	for _, version := range []string{"2026.11.0", "2026.12.2"} {
 		t.Run(version, func(t *testing.T) {

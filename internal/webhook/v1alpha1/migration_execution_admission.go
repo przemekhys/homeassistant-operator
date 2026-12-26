@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 )
 
 // MigrationExecutionAdmission restricts mutation of controller-owned execution
@@ -131,6 +132,12 @@ func (h *MigrationExecutionAdmission) Handle(_ context.Context, req admission.Re
 		return admission.Allowed("migration worker appends an approved dispatch")
 	}
 	if identityAllowedForRequest(h.CLIUsernames, h.CLIGroups, req) {
+		if cliMayAcknowledgeRetry(&old, &current) {
+			return admission.Allowed("migration CLI acknowledges retry risk")
+		}
+		if cliMayAppendBackupObservation(&old, &current) {
+			return admission.Allowed("migration CLI requests a backup observation")
+		}
 		if cliMayAppendOnlyApproval(&old, &current) {
 			return admission.Allowed("migration CLI records an approved lifecycle stage")
 		}
@@ -139,9 +146,86 @@ func (h *MigrationExecutionAdmission) Handle(_ context.Context, req admission.Re
 	return admission.Denied("migration execution history may only be mutated by the operator or an approved worker dispatch")
 }
 
+// cliMayAcknowledgeRetry permits only the atomic risk decision, not a dispatch.
+// The controller independently verifies the referenced original operation.
+func cliMayAcknowledgeRetry(old, current *hav1alpha1.HomeAssistantMigration) bool {
+	if old.UID == "" || old.UID != current.UID || old.Spec.RetryOf != nil || current.Spec.RetryOf == nil ||
+		old.Spec.CancelRequested || !old.DeletionTimestamp.IsZero() || migrationprotocol.AbortRequested(old) ||
+		old.Spec.ExecutionProtocol != "v1" || migrationprotocol.ValidateAccepted(old) != nil ||
+		len(old.Spec.ExecutionRequests) != 0 || len(old.Spec.ExecutionAttempts) != 0 || len(old.Spec.ExecutionDispatches) != 0 ||
+		old.Spec.SourceWorkload == nil || len(current.Spec.Approvals) != len(old.Spec.Approvals)+1 {
+		return false
+	}
+	oldSpec, currentSpec := old.Spec.DeepCopy(), current.Spec.DeepCopy()
+	oldSpec.RetryOf, currentSpec.RetryOf = nil, nil
+	oldSpec.Approvals, currentSpec.Approvals = nil, nil
+	if !equalJSON(oldSpec, currentSpec) {
+		return false
+	}
+	for i, approval := range old.Spec.Approvals {
+		if approval != current.Spec.Approvals[i] || approval.ID == "retry-risk" ||
+			approval.ID == "backup" || approval.ID == "backup-settings-stable" {
+			return false
+		}
+	}
+	origin := current.Spec.RetryOf
+	if origin.Name == "" || origin.Name == old.Name || origin.UID == "" || origin.UID == string(old.UID) ||
+		!migrationprotocol.ValidDigest(origin.RequestID) {
+		return false
+	}
+	vd, err := migrationprotocol.VerificationDigest(old.Spec.Verification)
+	if err != nil {
+		return false
+	}
+	expected := hav1alpha1.MigrationApproval{ID: "retry-risk", Approved: true, OperationUID: string(old.UID),
+		Digest: origin.RequestID, SourceUID: old.Spec.SourceWorkload.UID, TargetUID: old.Spec.Target.UID,
+		ScopeDigest: old.Spec.BackupScopeDigest, VerificationDigest: vd}
+	return current.Spec.Approvals[len(old.Spec.Approvals)] == expected
+}
+
+// cliMayAppendBackupObservation admits a read-only request for an already spent
+// backup dispatch. The controller still verifies the referenced evidence.
+func cliMayAppendBackupObservation(old, current *hav1alpha1.HomeAssistantMigration) bool {
+	if old == nil || current == nil || old.UID == "" || old.UID != current.UID ||
+		old.Spec.CancelRequested || !old.DeletionTimestamp.IsZero() || migrationprotocol.AbortRequested(old) ||
+		migrationprotocol.ValidateAccepted(old) != nil || migrationprotocol.ValidateAccepted(current) != nil ||
+		len(current.Spec.Resolutions) != len(old.Spec.Resolutions)+1 {
+		return false
+	}
+	oldSpec, currentSpec := old.Spec.DeepCopy(), current.Spec.DeepCopy()
+	oldSpec.Resolutions, currentSpec.Resolutions = nil, nil
+	if !equalJSON(oldSpec, currentSpec) {
+		return false
+	}
+	for i := range old.Spec.Resolutions {
+		if !equalJSON(old.Spec.Resolutions[i], current.Spec.Resolutions[i]) {
+			return false
+		}
+	}
+	resolution := current.Spec.Resolutions[len(old.Spec.Resolutions)]
+	if resolution.Version != "v1" || resolution.Stage != "backup" ||
+		resolution.Decision != "ObserveExternalResult" || !migrationprotocol.ValidDigest(resolution.RequestID) ||
+		migrationprotocol.ValidateEvidenceRef(resolution.EvidenceRef) != nil {
+		return false
+	}
+	expectedName := "migration-resolution-" + strings.TrimPrefix(resolution.RequestID, "sha256:")[:40]
+	if resolution.EvidenceRef.Name != expectedName || resolution.EvidenceRef.Key != "result.json" {
+		return false
+	}
+	for _, dispatch := range old.Spec.ExecutionDispatches {
+		if dispatch.Stage == "backup" && dispatch.RequestID == resolution.RequestID {
+			return true
+		}
+	}
+	return false
+}
+
 // cliMayAppendOnlyApproval permits the public CLI to add exactly one immutable
 // human approval while keeping controller-owned execution records untouched.
 func cliMayAppendOnlyApproval(old, current *hav1alpha1.HomeAssistantMigration) bool {
+	if isLegacyApprovalRenewal(old, current) {
+		return true
+	}
 	oldSpec, currentSpec := old.Spec.DeepCopy(), current.Spec.DeepCopy()
 	oldSpec.Approvals, currentSpec.Approvals = nil, nil
 	if !equalJSON(oldSpec, currentSpec) || len(current.Spec.Approvals) != len(old.Spec.Approvals)+1 {
@@ -262,12 +346,14 @@ func executionHistoryChanged(old, current *hav1alpha1.HomeAssistantMigration) bo
 		!equalJSON(old.Spec.ExecutionAttempts, current.Spec.ExecutionAttempts) ||
 		!equalJSON(old.Spec.ExecutionDispatches, current.Spec.ExecutionDispatches) ||
 		!equalJSON(old.Spec.Approvals, current.Spec.Approvals) ||
+		!equalJSON(old.Spec.RetryOf, current.Spec.RetryOf) ||
 		!equalJSON(old.Spec.Verification, current.Spec.Verification) ||
 		!equalJSON(old.Spec.Resolutions, current.Spec.Resolutions)
 }
 
 func workerMayAppendOnlyDispatch(old, current *hav1alpha1.HomeAssistantMigration) bool {
 	if !equalJSON(old.Spec.ExecutionRequests, current.Spec.ExecutionRequests) ||
+		!equalJSON(old.Spec.RetryOf, current.Spec.RetryOf) ||
 		!equalJSON(old.Spec.ExecutionAttempts, current.Spec.ExecutionAttempts) ||
 		!equalJSON(old.Spec.Approvals, current.Spec.Approvals) ||
 		!equalJSON(old.Spec.Verification, current.Spec.Verification) ||

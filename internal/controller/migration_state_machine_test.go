@@ -83,13 +83,17 @@ func TestUnknownBackupAndSeparateOperationRemainIndependentAcrossRestart(t *test
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			phase, reason, err := migrationModelPhase(context.Background(), old.DeepCopy(), observer)
+			oldCopy, nextCopy := old.DeepCopy(), next.DeepCopy()
+			phase, reason, err := migrationModelPhase(context.Background(), oldCopy, observer)
 			if err != nil || phase != "Unknown" || reason != "DispatchOutcomeUnknown" {
 				failures <- "old ambiguous backup changed state"
 			}
-			phase, reason, err = migrationModelPhase(context.Background(), next.DeepCopy(), observer)
+			phase, reason, err = migrationModelPhase(context.Background(), nextCopy, observer)
 			if err != nil || phase != "AwaitingBackupApproval" || reason != "BackupRequestMissing" {
 				failures <- "unapproved separate operation started"
+			}
+			if !reflect.DeepEqual(oldCopy, oldBefore) || !reflect.DeepEqual(nextCopy, nextBefore) {
+				failures <- "observation mutated an operation copy"
 			}
 		}()
 	}
