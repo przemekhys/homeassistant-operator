@@ -30,7 +30,7 @@ func TestExecutionAcceptanceAllStages(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				op.Spec.Approvals = append(op.Spec.Approvals, ha.MigrationApproval{ID: "restore", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, ScopeDigest: op.Spec.RestoreScopeDigest, ArchiveDigest: obs.ArchiveDigest, VerificationDigest: vd}, ha.MigrationApproval{ID: "source-stop", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID})
+				op.Spec.Approvals = append(op.Spec.Approvals, ha.MigrationApproval{ID: "restore", Approved: true, SourceUID: op.Spec.SourceWorkload.UID, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, ScopeDigest: op.Spec.RestoreScopeDigest, ArchiveDigest: obs.ArchiveDigest, VerificationDigest: vd}, ha.MigrationApproval{ID: "source-stop", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, SourceUID: op.Spec.SourceWorkload.UID})
 				if err := kube.Update(context.Background(), op); err != nil {
 					t.Fatal(err)
 				}
@@ -149,14 +149,19 @@ var _ = Describe("Migration protected execution history", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, key) })
 		op := &ha.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{GenerateName: "protocol-history-", Namespace: "default"}, Spec: ha.HomeAssistantMigrationSpec{
 			ExecutionProtocol: "v1", SourceID: "https://source.example", SourceEndpoint: "https://source.example", ReportID: "report", Target: ha.MigrationTarget{Name: "target", UID: "target-uid"}, BackupScopeDigest: "sha256:" + strings.Repeat("a", 64),
+			SourceWorkload: &ha.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
 			ArchiveStorage: &ha.MigrationArchiveStorage{PVCName: "archive", DescriptorName: "descriptor"}, SourceTokenSecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: token.Name}, Key: "token"}, RecoveryKeySecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: key.Name}, Key: "key"},
 			Verification: []ha.MigrationVerificationItem{{Kind: "TodoItems", ID: "todo.test", ExpectedDigest: "sha256:" + strings.Repeat("b", 64)}},
 		}}
 		vd, err := migrationprotocol.VerificationDigest(op.Spec.Verification)
 		Expect(err).NotTo(HaveOccurred())
-		op.Spec.Approvals = []ha.MigrationApproval{{ID: "backup", Approved: true, Digest: "report", TargetUID: "target-uid", ScopeDigest: op.Spec.BackupScopeDigest, VerificationDigest: vd, BackupCommandAcknowledged: true}, {ID: "backup-settings-stable", Approved: true, Digest: "report", TargetUID: "target-uid", ScopeDigest: op.Spec.BackupScopeDigest}}
+		op.Spec.Approvals = []ha.MigrationApproval{{ID: "backup", Approved: true, Digest: "report", TargetUID: "target-uid", SourceUID: "source-uid", ScopeDigest: op.Spec.BackupScopeDigest, VerificationDigest: vd, BackupCommandAcknowledged: true}, {ID: "backup-settings-stable", Approved: true, Digest: "report", TargetUID: "target-uid", SourceUID: "source-uid", ScopeDigest: op.Spec.BackupScopeDigest}}
 		Expect(k8sClient.Create(ctx, op)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, op) })
+		for i := range op.Spec.Approvals {
+			op.Spec.Approvals[i].OperationUID = string(op.UID)
+		}
+		Expect(k8sClient.Update(ctx, op)).To(Succeed())
 		candidate, err := buildMigrationRequest(ctx, k8sClient, op, "backup", migrationRequestObservation{})
 		Expect(err).NotTo(HaveOccurred())
 		missingApprovalAck := op.DeepCopy()
@@ -167,6 +172,10 @@ var _ = Describe("Migration protected execution history", func() {
 		missingRequestAck.Spec.ExecutionRequests = []ha.MigrationExecutionRequest{*candidate}
 		missingRequestAck.Spec.ExecutionRequests[0].BackupCommandAcknowledged = false
 		Expect(k8sClient.Update(ctx, missingRequestAck)).NotTo(Succeed())
+		foreignApproval := op.DeepCopy()
+		foreignApproval.Spec.Approvals[0].OperationUID = "other-operation"
+		foreignApproval.Spec.ExecutionRequests = []ha.MigrationExecutionRequest{*candidate}
+		Expect(k8sClient.Update(ctx, foreignApproval)).NotTo(Succeed())
 		r, err := acceptBackupRequest(ctx, k8sClient, k8sClient, op)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(op), op)).To(Succeed())

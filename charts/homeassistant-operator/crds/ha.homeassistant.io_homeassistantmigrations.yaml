@@ -76,6 +76,13 @@ spec:
                     id:
                       maxLength: 64
                       type: string
+                    operationUID:
+                      description: |-
+                        OperationUID binds new execution approvals to the operation reviewed.
+                        Historical approvals without it remain readable but cannot authorise a
+                        new backup dispatch without an explicit renewed approval.
+                      maxLength: 128
+                      type: string
                     scopeDigest:
                       maxLength: 128
                       type: string
@@ -582,6 +589,28 @@ spec:
                 x-kubernetes-list-type: set
               restoreScopeDigest:
                 type: string
+              retryOf:
+                description: |-
+                  RetryOf binds an explicitly acknowledged new operation to its original
+                  attempt. The original operation and its evidence remain untouched.
+                properties:
+                  name:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  requestID:
+                    maxLength: 71
+                    pattern: ^sha256:[a-f0-9]{64}$
+                    type: string
+                  uid:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - requestID
+                - uid
+                type: object
               sourceEndpoint:
                 description: SourceEndpoint is the endpoint observed in the approved
                   scan, without credentials.
@@ -907,6 +936,14 @@ spec:
           rule: '!has(oldSelf.spec.executionDispatches) || (has(self.spec.executionDispatches)
             && oldSelf.spec.executionDispatches.all(r, self.spec.executionDispatches.exists(n,
             n == r)))'
+        - message: retry origin is immutable
+          rule: '!has(oldSelf.spec.retryOf) || (has(self.spec.retryOf) && self.spec.retryOf
+            == oldSelf.spec.retryOf)'
+        - message: retry origin must be bound before execution
+          rule: '!has(self.spec.retryOf) || has(oldSelf.spec.retryOf) || ((!has(oldSelf.spec.executionRequests)
+            || size(oldSelf.spec.executionRequests) == 0) && (!has(oldSelf.spec.executionAttempts)
+            || size(oldSelf.spec.executionAttempts) == 0) && (!has(oldSelf.spec.executionDispatches)
+            || size(oldSelf.spec.executionDispatches) == 0))'
         - message: proxy credential binding is immutable
           rule: '!has(oldSelf.spec.proxyCredentialBinding) || (has(self.spec.proxyCredentialBinding)
             && self.spec.proxyCredentialBinding == oldSelf.spec.proxyCredentialBinding)'
@@ -965,6 +1002,13 @@ spec:
             && r.backupCommandAcknowledged && has(self.spec.approvals) && self.spec.approvals.exists(a,
             a.id == ''backup'' && a.approved && has(a.backupCommandAcknowledged) &&
             a.backupCommandAcknowledged)))'
+        - message: new backup approvals must bind the request operation
+          rule: '!has(self.spec.executionRequests) || self.spec.executionRequests.all(r,
+            (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o,
+            o == r)) || r.stage != ''backup'' || (has(self.spec.approvals) && self.spec.approvals.exists(a,
+            a.id == ''backup'' && a.approved && has(a.operationUID) && a.operationUID
+            == r.operationUID) && self.spec.approvals.exists(a, a.id == ''backup-settings-stable''
+            && a.approved && has(a.operationUID) && a.operationUID == r.operationUID)))'
         - message: new requests require settings stability or source stop consent
           rule: '!has(self.spec.executionRequests) || self.spec.executionRequests.all(r,
             (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o,

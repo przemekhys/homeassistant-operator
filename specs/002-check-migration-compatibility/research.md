@@ -30,6 +30,12 @@
 
 **Alternatives considered**: Przyjąć tag obrazu bez sprawdzenia tożsamości; przyjąć wszystkie poprawne semver jako bezpieczne; automatyczny override downgrade — odrzucone.
 
+### Wersja działającego celu podczas onboardingu
+
+Dokumentacja [WebSocket HA](https://developers.home-assistant.io/docs/api/websocket/) pokazuje `ha_version` w pierwszym `auth_required`, przed wysłaniem tokenu. Proxy onboardingu udostępnia ograniczoną projekcję wersji uzyskaną z powitania loopback, bez przekazywania WebSocket ani tokenu; worker łączy ją z ponownie odczytanym UID i deklaracją celu oraz wersją z dowodu źródła. Rzeczywista siła wiązania zależy od profilu transportu: izolowany proxy używa przypiętego mTLS, zaś profil trusted-homelab korzysta z HTTP i nie zapewnia kryptograficznej tożsamości ani poufności.
+
+W przypiętym [kodzie HA onboarding](https://github.com/home-assistant/core/blob/5dcbc1d5/homeassistant/components/backup/onboarding.py) rejestracja widoków backupu obejmuje info, upload i restore. Proxy wykonuje wyłącznie GET do trasy restore i traktuje `405` z `Allow: POST` jako informację o reklamowanej trasie, nie jako dowód skutecznego restore; worker dodatkowo ponownie odczytuje szczegóły wybranego backupu. Test routera aiohttp w lokalnych obrazach HA 2026.11.0 i 2026.12.2 zwrócił `405 POST`, co nie jest E2E ani gwarancją dla przyszłych wersji. Upload i restore nie są wysyłane jako sondy.
+
 ## Rewalidacja, stan i bezpieczeństwo
 
 **Decision**: Wyodrębnić ocenę etapową i kontrolować ją w operatorze i workerze przed odpowiednią operacją, wiążąc z request UID, źródłem, celem, dowodami, zakresem, referencją klucza i digestem archiwum. Ponownie odczytywać krytyczne dane z autorytatywnego źródła tuż przed nieodwracalnym dispatch; po utracie obserwacji nigdy nie wyciągać wniosku, że żądanie nie nastąpiło. Wynik CLI jest informacyjny.
@@ -40,9 +46,25 @@
 
 Obecna ścieżka `worker.go:observeWorkerProfile` w przypadku `config == nil` może odwołać się do `config.Version`; nowa implementacja musi obsłużyć brak konfiguracji jako `Unknown` bez paniki i dodać test.
 
-### Odzyskiwanie nieznanego wyniku backupu — badanie otwarte
+### Odzyskiwanie nieznanego wyniku backupu — T040
 
-Przewidziano dwie ścieżki: obserwację wskazanego backup ID oraz jawną nową próbę. Aktualna `ReadBackupResolution` sprawdza wskazane szczegóły i bieżący scope, ale sama wprost nie jest receipt ani dowodem pochodzenia. **T040 pozostaje otwarte**: należy sporządzić macierz dostępnych dowodów po utracie odpowiedzi, wskazać wystarczające niezależne powiązania i przypadki nieodwracalnego `Unknown`, zbadać nazewnictwo oraz wybrać nową operację albo jawnie wersjonowany protokół dla nowej próby. Nie zakładać możliwości bezpiecznej korelacji po nazwie lub czasie. Wybór musi uwzględniać limit jednego requestu na etap, zachowanie starych dowodów, konkurencję, restart, zgodność wsteczną i ADR 0001/0008; dopiero następnie można ustalić szczegóły implementacji T042/T044.
+**Historyczna obserwacja T040, przed T042/T044; nie jest opisem obecnego CLI.** `DispatchBackupOnce` zapisuje atomowy claim przed wysłaniem i dopiero po odpowiedzi zapisuje `Accepted` z ID; awaria pomiędzy nimi pozostawia `Dispatching` bez ID. `migrationObservedStage` traktuje nieaktywny `Dispatching` jako `Unknown`. `ValidateAccepted` dopuszcza co najwyżej jeden request każdego etapu. `ReadBackupResolution` odczytuje wskazane ID i aktualny chroniony scope, lecz jego wynik jest obserwacją, nie niezależnym receipt. W czasie badania nie było dedykowanego polecenia `backup-outcome`; wcześniejsza eksperymentalna obserwacja nie dowodzi pochodzenia.
+
+| Dostępne dane | Co można ustalić | Decyzja dla pierwotnej próby |
+|---|---|---|
+| Związany z requestem trwały `Accepted` z ID zapisany przez worker przed utratą stanu | ID otrzymano w odpowiedzi na ten dispatch, o ile własność, UID, request, źródło i scope są poprawne | Można obserwować dokładnie to ID; przed restore nadal wymagana jest pełna walidacja i wszystkie aktualne powiązania |
+| Zachowany niezależny dowód przypinający to samo ID do odpowiedzi pierwotnego dispatch, z wiarygodnym pochodzeniem i nienaruszonymi wiązaniami | Identyfikator można powiązać z próbą niezależnie od wskazania administratora | Kandydat do ścieżki B po weryfikacji pochodzenia dowodu, ID, źródła, scope, klucza, agenta i archiwum; sam wpis JSON z ID nie wystarcza |
+| Wyłącznie `Dispatching`, wskazany ID, lista HA, nazwa, czas, poprawny format lub pasujący scope | Backup istnieje albo jest podobny, ale może pochodzić z harmonogramu lub innej równoczesnej próby | `Unknown`; brak restore i brak automatycznego powtórzenia |
+| Brak ID na liście, błąd agenta/odczytu, retencja lub utrata receipt | Nie da się wykluczyć wysłania lub późniejszego utworzenia/usunięcia backupu | `Unknown`; brak w inwentarzu nie dowodzi braku dispatch |
+| Stary immutable `BackupSourceEvidence` lub descriptor wytworzony przez eksperymentalną ścieżkę wskazanego ID | Własność i niezmienność dowodzą integralności zapisu, ale nie tego, jak ustalono pochodzenie ID | Nie traktować automatycznie jako niezależnego powiązania; ustalić łańcuch pochodzenia lub pozostać przy `Unknown` |
+
+**Luka wykryta w T040:** ówczesne `observedBackupReceipt` potrafiło utworzyć w pamięci `Accepted` z podanego przez użytkownika evidence. Sama niezmienność późniejszych obiektów nie zamienia wskazania w dowód związku z oryginalnym dispatch. T042 dodało wymaganie rzeczywistego, związanego receipt `Accepted` zarówno dla dedykowanego CLI, jak i w produkcyjnym obserwatorze; stare wskazówki nie uzyskują przez to wstecznie silniejszego pochodzenia.
+
+**Odnalezienie ID i nazwa.** Kod HA [websocket.py, przypięta rewizja](https://github.com/home-assistant/core/blob/5dcbc1d5/homeassistant/components/backup/websocket.py) udostępnia `backup/info` (inwentarz i błędy agentów) oraz `backup/details` dla konkretnego ID. Mogą pomóc człowiekowi znaleźć kandydatów, ale retencja, błędy, inne backupy i brak identyfikatora requestu wykluczają traktowanie wyniku jako rozstrzygającego. `backup/generate_with_automatic_settings` nie przyjmuje nazwy w żądaniu; bierze wspólną nazwę z zapisanej konfiguracji. Oddzielny `backup/generate` przyjmuje nazwę i inne parametry, ale zmienia ścieżkę i semantykę zatwierdzonego automatycznego scope. Zmiana wspólnej konfiguracji nazwy wprowadza wyścig z harmonogramem i innymi użytkownikami; nie wykazano, że jest bezpieczna i bez zmiany zatwierdzonego scope. Nawet unikalna nazwa nie stanowi niezależnego dowodu.
+
+**Decyzja dla nowej próby:** wybrać **nową operację migracji z nowym UID**, nowym requestem, nowymi zgodami i świeżymi kontrolami; nie rozszerzać v1 o drugi backup request. Przed utworzeniem nowej próby administrator musi wyraźnie zaakceptować ryzyko dwóch backupów, równoległej pracy, zajęcia miejsca i retencji. Konkurencyjne nowe operacje nie mogą być uznawane za jedną próbę: każda wymaga osobnego świadomego zatwierdzenia, izolacji i własnego one-shot. Starej operacji, claimów, receiptów i immutable dowodów nie nadpisywać ani automatycznie usuwać; własność powiązana z UID oznacza też, że usunięcie starej operacji może spowodować garbage collection jej obiektów, więc nowa ścieżka nie może tego robić.
+
+Restart i upgrade odczytują istniejące requesty i markery bez reinterpretacji `Unknown` jako pozwolenia na POST. V1 i stare dowody pozostają czytelne bez przepisywania; dowody bez weryfikowalnego pochodzenia nie otrzymują wstecznie silniejszej semantyki. T043–T045 obejmują testy oddzielnych tożsamości i zgód, konkurencji, ponownego odczytu wiązań, restartu i utraty odpowiedzi. Wynik testu klastrowego z mockiem HA nie jest dowodem pełnej migracji rzeczywistej instancji.
 
 ## Kontrakt i testy
 

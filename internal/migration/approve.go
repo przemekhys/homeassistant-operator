@@ -150,7 +150,9 @@ func readApprovalBinding(op *hav1alpha1.HomeAssistantMigration, stage string) (m
 
 func approvalRecorded(op *hav1alpha1.HomeAssistantMigration, preview migrationprotocol.ApprovalPreview, digest string, ack bool) bool {
 	for _, approval := range op.Spec.Approvals {
-		if approval.ID == preview.ApprovalID && approval.Approved &&
+		uidBound := approval.OperationUID == preview.OperationUID ||
+			(approval.OperationUID == "" && preview.ApprovalID != "backup" && preview.ApprovalID != "backup-settings-stable")
+		if approval.ID == preview.ApprovalID && approval.Approved && uidBound &&
 			approval.Digest == digest && approval.TargetUID == preview.TargetUID &&
 			approval.SourceUID == preview.SourceUID && approval.ArchiveDigest == preview.ArchiveDigest &&
 			approval.ScopeDigest == preview.ScopeDigest && approval.VerificationDigest == preview.VerificationDigest &&
@@ -163,7 +165,7 @@ func approvalRecorded(op *hav1alpha1.HomeAssistantMigration, preview migrationpr
 
 func approvalFor(preview migrationprotocol.ApprovalPreview, digest string, ack bool) hav1alpha1.MigrationApproval {
 	return hav1alpha1.MigrationApproval{
-		ID: preview.ApprovalID, Digest: digest, TargetUID: preview.TargetUID,
+		ID: preview.ApprovalID, OperationUID: preview.OperationUID, Digest: digest, TargetUID: preview.TargetUID,
 		SourceUID: preview.SourceUID, ArchiveDigest: preview.ArchiveDigest, ScopeDigest: preview.ScopeDigest,
 		VerificationDigest: preview.VerificationDigest, Approved: true,
 		BackupCommandAcknowledged: preview.ApprovalID == "backup" && ack,
@@ -176,8 +178,17 @@ func recordApproval(op *hav1alpha1.HomeAssistantMigration, preview migrationprot
 		if existing.ID != preview.ApprovalID {
 			continue
 		}
+		if (preview.ApprovalID == "backup" || preview.ApprovalID == "backup-settings-stable") &&
+			existing.OperationUID == "" && existing.Approved && existing.Digest == digest &&
+			existing.TargetUID == preview.TargetUID && existing.SourceUID == preview.SourceUID &&
+			existing.ArchiveDigest == preview.ArchiveDigest && existing.ScopeDigest == preview.ScopeDigest &&
+			existing.VerificationDigest == preview.VerificationDigest {
+			*existing = approvalFor(preview, digest, ack)
+			return nil
+		}
 		if preview.ApprovalID == "backup" && ack && existing.Approved &&
 			existing.Digest == digest && existing.TargetUID == preview.TargetUID &&
+			existing.OperationUID == preview.OperationUID &&
 			existing.SourceUID == preview.SourceUID && existing.ArchiveDigest == preview.ArchiveDigest &&
 			existing.ScopeDigest == preview.ScopeDigest && existing.VerificationDigest == preview.VerificationDigest &&
 			!existing.BackupCommandAcknowledged {

@@ -92,8 +92,11 @@ func TestNewBackupRequiresBothIndependentlyBoundApprovals(t *testing.T) {
 		t.Fatal(err)
 	}
 	op.Spec.Approvals = []hav1alpha1.MigrationApproval{
-		{ID: "backup", Approved: true, TargetUID: request.Target.UID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest, VerificationDigest: request.VerificationDigest, BackupCommandAcknowledged: true},
-		{ID: "backup-settings-stable", Approved: true, TargetUID: request.Target.UID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest},
+		{ID: "backup", Approved: true, SourceUID: testutil.SourceUID, TargetUID: request.Target.UID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest, VerificationDigest: request.VerificationDigest, BackupCommandAcknowledged: true},
+		{ID: "backup-settings-stable", Approved: true, SourceUID: testutil.SourceUID, TargetUID: request.Target.UID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest},
+	}
+	for i := range op.Spec.Approvals {
+		op.Spec.Approvals[i].OperationUID = string(op.UID)
 	}
 	if err := migrationprotocol.ValidateNewRequest(op, request); err != nil {
 		t.Fatalf("bound approvals rejected: %v", err)
@@ -114,12 +117,54 @@ func TestNewBackupRequiresBothIndependentlyBoundApprovals(t *testing.T) {
 	}
 }
 
+func TestNewBackupRejectsReplacedOrUnapprovedSourceWorkload(t *testing.T) {
+	op := testutil.ValidOperation()
+	request := testutil.AcceptedBackupRequest(op)
+	request.BackupCommandAcknowledged = true
+	var err error
+	request.RequestID, err = migrationprotocol.RequestID(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Spec.Approvals = []hav1alpha1.MigrationApproval{
+		{ID: "backup", Approved: true, SourceUID: testutil.SourceUID, TargetUID: request.Target.UID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest, VerificationDigest: request.VerificationDigest, BackupCommandAcknowledged: true},
+		{ID: "backup-settings-stable", Approved: true, SourceUID: testutil.SourceUID, TargetUID: request.Target.UID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest},
+	}
+	for i := range op.Spec.Approvals {
+		op.Spec.Approvals[i].OperationUID = string(op.UID)
+	}
+	if err := migrationprotocol.ValidateNewRequest(op, request); err != nil {
+		t.Fatalf("bound source rejected: %v", err)
+	}
+	for _, change := range []string{"replacement", "missing", "backup approval", "settings approval"} {
+		t.Run(change, func(t *testing.T) {
+			changed := op.DeepCopy()
+			switch change {
+			case "replacement":
+				changed.Spec.SourceWorkload.UID = "replacement"
+			case "missing":
+				changed.Spec.SourceWorkload = nil
+			case "backup approval":
+				changed.Spec.Approvals[0].SourceUID = ""
+			case "settings approval":
+				changed.Spec.Approvals[1].SourceUID = ""
+			}
+			if err := migrationprotocol.ValidateNewRequest(changed, request); err == nil {
+				t.Fatal("backup accepted without source-bound approvals")
+			}
+		})
+	}
+}
+
 func TestNewBackupRequiresDurableCommandAcknowledgement(t *testing.T) {
 	op := testutil.ValidOperation()
 	request := testutil.AcceptedBackupRequest(op)
 	op.Spec.Approvals = []hav1alpha1.MigrationApproval{
-		{ID: "backup", Approved: true, TargetUID: request.Target.UID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest, VerificationDigest: request.VerificationDigest},
-		{ID: "backup-settings-stable", Approved: true, TargetUID: request.Target.UID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest},
+		{ID: "backup", Approved: true, SourceUID: testutil.SourceUID, TargetUID: request.Target.UID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest, VerificationDigest: request.VerificationDigest},
+		{ID: "backup-settings-stable", Approved: true, SourceUID: testutil.SourceUID, TargetUID: request.Target.UID, Digest: request.ReportID, ScopeDigest: request.ScopeDigest},
+	}
+	for i := range op.Spec.Approvals {
+		op.Spec.Approvals[i].OperationUID = string(op.UID)
 	}
 	if err := migrationprotocol.ValidateNewRequest(op, request); err == nil {
 		t.Fatal("new backup was accepted without a durable acknowledgement")
@@ -142,5 +187,36 @@ func TestNewBackupRequiresDurableCommandAcknowledgement(t *testing.T) {
 	op.Spec.Approvals[0].BackupCommandAcknowledged = true
 	if err := migrationprotocol.ValidateNewRequest(op, request); err != nil {
 		t.Fatalf("new request with bound acknowledgement rejected: %v", err)
+	}
+}
+
+func TestUpgradeReadsLegacyDispatchWithoutAuthorisingNewBackup(t *testing.T) {
+	old := testutil.ValidOperation()
+	request := testutil.AcceptedBackupRequest(old) // Historical request has no acknowledgement field.
+	old.Spec.Approvals = []hav1alpha1.MigrationApproval{
+		{ID: "backup", Approved: true, Digest: old.Spec.ReportID, SourceUID: testutil.SourceUID, TargetUID: old.Spec.Target.UID, ScopeDigest: request.ScopeDigest, VerificationDigest: request.VerificationDigest},
+		{ID: "backup-settings-stable", Approved: true, Digest: old.Spec.ReportID, SourceUID: testutil.SourceUID, TargetUID: old.Spec.Target.UID, ScopeDigest: request.ScopeDigest},
+	}
+	old.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
+	marker := hav1alpha1.MigrationExecutionAttempt{Stage: "backup", RequestID: request.RequestID}
+	old.Spec.ExecutionAttempts = []hav1alpha1.MigrationExecutionAttempt{marker}
+	old.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{marker}
+	raw, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored hav1alpha1.HomeAssistantMigration
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrationprotocol.ValidateAccepted(&restored); err != nil {
+		t.Fatalf("historical record unreadable after upgrade: %v", err)
+	}
+	if err := migrationprotocol.ValidateNewRequest(&restored, request); err == nil {
+		t.Fatal("historical approval authorised a new backup")
+	}
+	restored.Spec.ExecutionDispatches[0].RequestID = "sha256:" + strings.Repeat("f", 64)
+	if err := migrationprotocol.ValidateAccepted(&restored); err == nil {
+		t.Fatal("replacement dispatch was accepted as the historical record")
 	}
 }

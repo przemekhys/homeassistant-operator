@@ -281,13 +281,13 @@ func (r *HomeAssistantMigrationReconciler) publishCompleteExecutionPreflight(ctx
 		var backup *hav1alpha1.MigrationExecutionRequest
 		for i := range migration.Spec.ExecutionRequests {
 			request := &migration.Spec.ExecutionRequests[i]
-			if request.Stage == "backup" && request.BackupCommandAcknowledged {
+			if request.Stage == "backup" {
 				backup = request
 				break
 			}
 		}
 		for _, request := range migration.Spec.ExecutionRequests {
-			if request.Stage != "backup" || !request.BackupCommandAcknowledged {
+			if request.Stage != "backup" {
 				continue
 			}
 			attempted := false
@@ -300,6 +300,15 @@ func (r *HomeAssistantMigrationReconciler) publishCompleteExecutionPreflight(ctx
 				continue
 			}
 			preflight := migration.Status.Execution.Preflight
+			reader := r.APIReader
+			if reader == nil {
+				reader = r.Client
+			}
+			sourceCheck := migrationpkg.ObserveSourceBackup(ctx, reader, migration)
+			preflight.Checks = append(preflight.Checks, sourceCheck)
+			if sourceCheck.Result != "Pass" {
+				preflight.Ready = false
+			}
 			preflight.Checks = append(preflight.Checks, hav1alpha1.MigrationPreflightCheck{
 				ID: "backup-command", Stage: "backup", Result: "Unknown", Reason: "CommandAvailabilityUnconfirmed",
 				Remediation: "acknowledge that command availability cannot be confirmed before a single dispatch",
@@ -311,6 +320,11 @@ func (r *HomeAssistantMigrationReconciler) publishCompleteExecutionPreflight(ctx
 				preflight.Checks = append(preflight.Checks, hav1alpha1.MigrationPreflightCheck{
 					ID: "archive-profile", Stage: "restore", Result: "Unknown", Reason: "ArchivePending",
 					Remediation: "complete backup and validate its archive before restore",
+				})
+			} else {
+				preflight.Checks = append(preflight.Checks, hav1alpha1.MigrationPreflightCheck{
+					ID: "archive-profile", Stage: "restore", Result: "Unknown", Reason: "ArchiveVerificationNotObserved",
+					Remediation: "verify archive evidence before restore",
 				})
 			}
 		}

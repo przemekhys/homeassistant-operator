@@ -55,7 +55,11 @@ func TestMigrationDocumentationDescribesCurrentWorkflowAndScope(t *testing.T) {
 			"--stage backup --confirm", "--stage source-stop --confirm",
 			"--stage restore --confirm", "ha-operator-migrate verify",
 			"--stage resume --confirm", "--stage manual-cutover --confirm",
-			"does not automate source stopping", "external-backup `observe`",
+			"does not automate source stopping", "ha-operator-migrate backup-outcome observe",
+			"ha-operator-migrate backup-outcome retry", "--acknowledge-duplicate-risk",
+			"does not start a", "backup or replace fresh preflight", "Path B: observe the original attempt",
+			"Path A: acknowledge a separate new attempt", "receipt.json", `select(.phase == "Accepted")`,
+			"not proof of provenance",
 		},
 		filepath.Join("..", "..", "docs", "reference", "compatibility.md"): {
 			"Trusted-homelab migration scope", "default-off",

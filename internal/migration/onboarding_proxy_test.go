@@ -17,8 +17,84 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
 )
+
+func TestOnboardingProxyExposesOnlyBoundedVersionObservation(t *testing.T) {
+	var messages atomic.Int32
+	upgrader := websocket.Upgrader{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/websocket" {
+			t.Errorf("unexpected upstream path: %s", r.URL.Path)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.WriteJSON(map[string]string{"type": "auth_required", "ha_version": "2026.12.2"})
+		if kind, _, err := conn.ReadMessage(); err == nil && (kind == websocket.TextMessage || kind == websocket.BinaryMessage) {
+			messages.Add(1)
+		}
+	}))
+	defer upstream.Close()
+	handler, err := NewTrustedHomelabOnboardingProxy(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/migration/core-version", nil))
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "{\"version\":\"2026.12.2\"}\n" {
+		t.Fatalf("unexpected observation: %d %q", recorder.Code, recorder.Body.String())
+	}
+	blocked := httptest.NewRecorder()
+	handler.ServeHTTP(blocked, httptest.NewRequest(http.MethodPost, "/api/migration/core-version", nil))
+	if blocked.Code != http.StatusNotFound || messages.Load() != 0 {
+		t.Fatal("version observation permitted mutation or sent a command")
+	}
+}
+
+func TestOnboardingProxyChecksRestoreRegistrationWithoutPosting(t *testing.T) {
+	var posts atomic.Int32
+	for _, tt := range []struct {
+		name, allow string
+		status      int
+		want        int
+	}{
+		{"registered", "POST", http.StatusMethodNotAllowed, http.StatusOK},
+		{"no post", "GET", http.StatusMethodNotAllowed, http.StatusBadGateway},
+		{"missing", "", http.StatusNotFound, http.StatusBadGateway},
+		{"unexpected success", "", http.StatusOK, http.StatusBadGateway},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posts.Add(1)
+				}
+				if r.Method != http.MethodGet || r.URL.Path != "/api/onboarding/backup/restore" {
+					t.Errorf("unexpected probe %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Allow", tt.allow)
+				w.WriteHeader(tt.status)
+			}))
+			defer upstream.Close()
+			handler, err := NewTrustedHomelabOnboardingProxy(upstream.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/migration/restore-route", nil))
+			if rec.Code != tt.want {
+				t.Fatalf("status=%d want %d", rec.Code, tt.want)
+			}
+			if posts.Load() != 0 {
+				t.Fatal("capability probe sent restore POST")
+			}
+		})
+	}
+}
 
 func TestTrustedHomelabOnboardingProxyRestrictsRoutes(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -105,6 +181,19 @@ func TestOnboardingProxyRequiresVerifiedPinnedClient(t *testing.T) {
 	var redirect atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamCalls.Add(1)
+		if r.URL.Path == "/api/websocket" {
+			conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+			if err == nil {
+				defer func() { _ = conn.Close() }()
+				_ = conn.WriteJSON(map[string]string{"type": "auth_required", "ha_version": "2026.12.2"})
+			}
+			return
+		}
+		if r.URL.Path == "/api/onboarding/backup/restore" && r.Method == http.MethodGet {
+			w.Header().Set("Allow", "POST")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		if r.Host == "attacker.invalid" {
 			t.Error("untrusted host reached HA")
 		}
@@ -197,6 +286,12 @@ func TestOnboardingProxyRequiresVerifiedPinnedClient(t *testing.T) {
 	}
 	if _, err := migrationClient.MigrationOnboardingBackupInfo(context.Background(), haclient.MigrationBackupExpectation{BackupID: "id", AgentID: "agent", Size: 1, RestoreDatabase: true}); err != nil {
 		t.Fatal("pinned mTLS client rejected", err)
+	}
+	if version, err := migrationClient.MigrationOnboardingCoreVersion(context.Background()); err != nil || version != "2026.12.2" {
+		t.Fatalf("bound version observation = %q: %v", version, err)
+	}
+	if err := migrationClient.ObserveMigrationRestoreRoute(context.Background()); err != nil {
+		t.Fatalf("bound read-only restore route observation: %v", err)
 	}
 	wrongClient, err := haclient.NewMigrationOnboardingClient(proxy.URL, pool, workerCert, worker, "127.0.0.1")
 	if err != nil {

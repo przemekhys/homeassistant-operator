@@ -41,7 +41,7 @@ func newRootCommand() *cobra.Command {
 	root.AddCommand(
 		newVersionCommand(), newScanCommand(), newImportCommand(), newPreflightCommand(),
 		newStatusCommand(), newVerifyCommand(), newCancelCommand(), newApproveCommand(),
-		newDiagnosticsCommand(),
+		newDiagnosticsCommand(), newBackupOutcomeProductionCommand(),
 	)
 	return root
 }
@@ -81,9 +81,9 @@ func sourceToken(
 
 func safeSourceID(raw string) (string, error) {
 	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" ||
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" ||
 		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", fmt.Errorf("source URL must be HTTP(S) and not contain credentials, query parameters, or fragments")
+		return "", fmt.Errorf("source URL must be HTTPS and not contain credentials, query parameters, or fragments")
 	}
 	return parsed.String(), nil
 }
@@ -95,6 +95,10 @@ func newScanCommand() *cobra.Command {
 		Short: "Read a source without writing HA or Kubernetes",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
+			sourceID, err := safeSourceID(sourceURL)
+			if err != nil {
+				return err
+			}
 			kubeconfig, contextName, err := kubeOptions(cmd)
 			if err != nil {
 				return err
@@ -111,13 +115,9 @@ func newScanCommand() *cobra.Command {
 			if err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: targetName}, target); err != nil {
 				return fmt.Errorf("read target: %w", err)
 			}
-			sourceID, err := safeSourceID(sourceURL)
-			if err != nil {
-				return err
-			}
 			report, err := migration.Scan(
 				ctx,
-				haclient.NewClient(sourceID),
+				haclient.NewMigrationSourceReadClient(sourceID),
 				migration.ScanRequest{
 					SourceID: sourceID,
 					Token:    token,
@@ -210,7 +210,7 @@ func newImportCommand() *cobra.Command {
 					return err
 				}
 				workload, verification, err := migration.ResolveExecutionInput(
-					cmd.Context(), kube, haclient.NewClient(report.SourceID), token, namespace, config,
+					cmd.Context(), kube, haclient.NewMigrationSourceReadClient(report.SourceID), token, namespace, config,
 				)
 				if err != nil {
 					return err

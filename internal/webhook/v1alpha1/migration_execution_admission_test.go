@@ -3,9 +3,12 @@ package v1alpha1
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	"github.com/przemekhys/homeassistant-operator/internal/migration/testutil"
+	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -14,6 +17,182 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
+
+func TestRetryRiskAdmission(t *testing.T) {
+	old := testutil.ValidOperation()
+	current := old.DeepCopy()
+	current.Spec.RetryOf = &hav1alpha1.MigrationRetryOrigin{Name: "previous", UID: "previous-uid", RequestID: testutil.Digest}
+	vd, err := migrationprotocol.VerificationDigest(old.Spec.Verification)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Spec.Approvals = append(current.Spec.Approvals, hav1alpha1.MigrationApproval{
+		ID: "retry-risk", Approved: true, OperationUID: string(old.UID), Digest: testutil.Digest,
+		SourceUID: old.Spec.SourceWorkload.UID, TargetUID: old.Spec.Target.UID,
+		ScopeDigest: old.Spec.BackupScopeDigest, VerificationDigest: vd,
+	})
+	if !cliMayAcknowledgeRetry(old, current) {
+		t.Fatal("bound atomic retry decision rejected")
+	}
+	for name, mutate := range map[string]func(*hav1alpha1.HomeAssistantMigration){
+		"origin only":      func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.Approvals = nil },
+		"wrong digest":     func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.Approvals[0].Digest = "other" },
+		"unrelated change": func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.SourceEndpoint = "https://other" },
+		"dispatch": func(m *hav1alpha1.HomeAssistantMigration) {
+			m.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{{Stage: "backup", RequestID: testutil.Digest}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := current.DeepCopy()
+			mutate(changed)
+			if cliMayAcknowledgeRetry(old, changed) {
+				t.Fatal("unsafe retry transition accepted")
+			}
+		})
+	}
+	originOnly := old.DeepCopy()
+	originOnly.Spec.RetryOf = current.Spec.RetryOf.DeepCopy()
+	if !executionHistoryChanged(old, originOnly) || workerMayAppendOnlyDispatch(old, originOnly) {
+		t.Fatal("retry origin must be protected as execution history")
+	}
+}
+
+func TestBackupObservationAdmissionRequiresBoundDispatch(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	old := testutil.ValidOperation()
+	request := testutil.AcceptedBackupRequest(old)
+	old.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
+	marker := hav1alpha1.MigrationExecutionAttempt{Stage: "backup", RequestID: request.RequestID}
+	old.Spec.ExecutionAttempts = []hav1alpha1.MigrationExecutionAttempt{marker}
+	old.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{marker}
+	current := old.DeepCopy()
+	current.Spec.Resolutions = []hav1alpha1.MigrationResolution{{
+		Version: "v1", Stage: "backup", RequestID: request.RequestID, Decision: "ObserveExternalResult",
+		EvidenceRef: &hav1alpha1.MigrationEvidenceReference{APIVersion: "v1", Kind: "ConfigMap",
+			Name: "migration-resolution-" + strings.TrimPrefix(request.RequestID, "sha256:")[:40], UID: "hint-uid", Key: "result.json"},
+	}}
+	handler := &MigrationExecutionAdmission{
+		OperatorUsername: "operator", CLIUsernames: map[string]struct{}{"alice": {}},
+		decoder: admission.NewDecoder(scheme),
+	}
+	admit := func(user string, before, after *hav1alpha1.HomeAssistantMigration) bool {
+		return handler.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Kind:      metav1.GroupVersionKind{Group: "ha.homeassistant.io", Kind: "HomeAssistantMigration"},
+			Operation: admissionv1.Update, UserInfo: authenticationv1.UserInfo{Username: user},
+			OldObject: runtimeRawObject(t, before), Object: runtimeRawObject(t, after),
+		}}).Allowed
+	}
+	if !admit("alice", old, current) {
+		t.Fatal("configured CLI could not request observation")
+	}
+	if _, err := (&HomeAssistantMigrationCustomValidator{}).ValidateUpdate(context.Background(), old, current); err != nil {
+		t.Fatalf("general admission rejected observation: %v", err)
+	}
+	if admit("bob", old, current) {
+		t.Fatal("unconfigured identity requested observation")
+	}
+	for name, mutate := range map[string]func(*hav1alpha1.HomeAssistantMigration){
+		"wrong hint": func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.Resolutions[0].EvidenceRef.Name = "other" },
+		"wrong key":  func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.Resolutions[0].EvidenceRef.Key = "other" },
+		"abort":      func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.Resolutions[0].Decision = "Abort" },
+		"other spec": func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.SourceEndpoint = "https://other.example" },
+		"dispatch":   func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.ExecutionDispatches = nil },
+		"duplicate": func(m *hav1alpha1.HomeAssistantMigration) {
+			m.Spec.Resolutions = append(m.Spec.Resolutions, m.Spec.Resolutions[0])
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := current.DeepCopy()
+			mutate(changed)
+			if admit("alice", old, changed) {
+				t.Fatal("unsafe observation transition accepted")
+			}
+		})
+	}
+	undispatched := old.DeepCopy()
+	undispatched.Spec.ExecutionDispatches = nil
+	if admit("alice", undispatched, current) {
+		t.Fatal("observation without a prior dispatch accepted")
+	}
+}
+
+func TestLegacyApprovalRenewalThroughAdmission(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	old := testutil.ValidOperation()
+	request := testutil.AcceptedBackupRequest(old)
+	request.BackupCommandAcknowledged = true
+	var err error
+	request.RequestID, err = migrationprotocol.RequestID(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verification, err := migrationprotocol.VerificationDigest(old.Spec.Verification)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Spec.Approvals = []hav1alpha1.MigrationApproval{
+		{ID: "backup", Approved: true, Digest: old.Spec.ReportID, ScopeDigest: old.Spec.BackupScopeDigest,
+			TargetUID: old.Spec.Target.UID, SourceUID: old.Spec.SourceWorkload.UID, VerificationDigest: verification},
+	}
+	old.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
+	current := old.DeepCopy()
+	current.Spec.Approvals[0].OperationUID = string(old.UID)
+	current.Spec.Approvals[0].BackupCommandAcknowledged = true
+	handler := &MigrationExecutionAdmission{
+		OperatorUsername: "operator", CLIUsernames: map[string]struct{}{"alice": {}},
+		decoder: admission.NewDecoder(scheme),
+	}
+	admit := func(user string, before, after *hav1alpha1.HomeAssistantMigration) bool {
+		return handler.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			Kind:      metav1.GroupVersionKind{Group: "ha.homeassistant.io", Kind: "HomeAssistantMigration"},
+			Operation: admissionv1.Update, UserInfo: authenticationv1.UserInfo{Username: user},
+			OldObject: runtimeRawObject(t, before), Object: runtimeRawObject(t, after),
+		}}).Allowed
+	}
+	if !admit("alice", old, current) {
+		t.Fatal("configured CLI could not renew legacy approval")
+	}
+	if _, err := (&HomeAssistantMigrationCustomValidator{}).ValidateUpdate(context.Background(), old, current); err != nil {
+		t.Fatalf("general admission rejected legacy renewal: %v", err)
+	}
+	if admit("bob", old, current) {
+		t.Fatal("unconfigured identity renewed an approval")
+	}
+	for name, mutate := range map[string]func(*hav1alpha1.HomeAssistantMigration){
+		"unrelated spec": func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.SourceEndpoint = "https://other.example" },
+		"changed scope":  func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.Approvals[0].ScopeDigest = "other" },
+		"changed history": func(m *hav1alpha1.HomeAssistantMigration) {
+			m.Spec.ExecutionAttempts = append(m.Spec.ExecutionAttempts, hav1alpha1.MigrationExecutionAttempt{Stage: "backup", RequestID: request.RequestID})
+		},
+		"missing acknowledgement": func(m *hav1alpha1.HomeAssistantMigration) { m.Spec.Approvals[0].BackupCommandAcknowledged = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := current.DeepCopy()
+			mutate(changed)
+			if admit("alice", old, changed) {
+				t.Fatal("unsafe approval renewal accepted")
+			}
+			if _, err := (&HomeAssistantMigrationCustomValidator{}).ValidateUpdate(context.Background(), old, changed); err == nil {
+				t.Fatal("general admission accepted unsafe approval renewal")
+			}
+		})
+	}
+	dispatched := old.DeepCopy()
+	marker := hav1alpha1.MigrationExecutionAttempt{Stage: "backup", RequestID: request.RequestID}
+	dispatched.Spec.ExecutionAttempts = []hav1alpha1.MigrationExecutionAttempt{marker}
+	dispatched.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{marker}
+	dispatchedRenewal := dispatched.DeepCopy()
+	dispatchedRenewal.Spec.Approvals[0] = current.Spec.Approvals[0]
+	if admit("alice", dispatched, dispatchedRenewal) {
+		t.Fatal("approval renewal accepted after dispatch")
+	}
+}
 
 func TestMigrationEvidenceLabelRemovalRequiresOperator(t *testing.T) {
 	h := &MigrationExecutionAdmission{OperatorUsername: "operator"}

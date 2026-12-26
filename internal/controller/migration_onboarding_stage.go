@@ -45,6 +45,16 @@ func BuildOnboardingWorkerRBAC(scheme *runtime.Scheme, op *ha.HomeAssistantMigra
 	if !accepted {
 		return nil, nil, nil, fmt.Errorf("onboarding request not accepted")
 	}
+	var backup *ha.MigrationExecutionRequest
+	for i := range op.Spec.ExecutionRequests {
+		if op.Spec.ExecutionRequests[i].Stage == "backup" {
+			backup = &op.Spec.ExecutionRequests[i]
+		}
+	}
+	if backup == nil || backup.RecoveryKey == nil || backup.ArchiveStorage == nil ||
+		(r.Stage == "restore" && !reflect.DeepEqual(r.RecoveryKey, backup.RecoveryKey)) {
+		return nil, nil, nil, fmt.Errorf("onboarding backup evidence unavailable")
+	}
 	receipts := []string{migration.OnboardingReceiptName(r.RequestID)}
 	if r.Stage == "restore" {
 		receipts = append(receipts, migration.OnboardingReceiptName(r.UploadRequestID))
@@ -53,12 +63,16 @@ func BuildOnboardingWorkerRBAC(scheme *runtime.Scheme, op *ha.HomeAssistantMigra
 	rules := []rbacv1.PolicyRule{
 		{APIGroups: []string{ha.GroupVersion.Group}, Resources: []string{"homeassistantmigrations"}, ResourceNames: []string{op.Name}, Verbs: []string{"get", "update"}},
 		{APIGroups: []string{""}, Resources: []string{"persistentvolumeclaims"}, ResourceNames: []string{op.Spec.ArchiveStorage.PVCName}, Verbs: []string{"get"}},
-		{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: append([]string{r.ArchiveRef.Name}, receipts...), Verbs: []string{"get"}},
+		{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: append([]string{
+			r.ArchiveRef.Name, backup.ArchiveStorage.DescriptorName, migration.RevalidatedDescriptorName(backup.RequestID),
+			migration.WorkerReceiptName(backup.RequestID), migration.WorkerReceiptName(backup.RequestID) + "-source",
+		}, receipts...), Verbs: []string{"get"}},
 		{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: receipts[:1], Verbs: []string{"update"}},
 		{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"create"}},
 	}
-	if r.Stage == "restore" && r.RecoveryKey != nil {
-		rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{r.RecoveryKey.Name}, Verbs: []string{"get"}})
+	rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{backup.RecoveryKey.Name}, Verbs: []string{"get"}})
+	if r.Stage == "restore" {
+		rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{hav1.GroupVersion.Group}, Resources: []string{"homeassistants"}, ResourceNames: []string{r.Target.Name}, Verbs: []string{"get"}})
 	}
 	sa := &corev1.ServiceAccount{ObjectMeta: *meta.DeepCopy()}
 	role := &rbacv1.Role{ObjectMeta: *meta.DeepCopy(), Rules: rules}
@@ -184,6 +198,13 @@ func (o *migrationBackupQualification) startOnboarding(ctx context.Context, op *
 		return notReady("target onboarding proxy is not ready")
 	}
 	if r.Stage == "restore" {
+		sourceVersion, err := migration.ReadValidatedSourceVersion(ctx, o.reader, fresh)
+		if err != nil {
+			return notReady("SourceVersionUnavailable: revalidate bound backup evidence")
+		}
+		if err := checkDeclaredRestoreDirection(ctx, o.reader, fresh, sourceVersion); err != nil {
+			return notReady(err.Error())
+		}
 		receipt, err := migration.ReadOnboardingReceipt(ctx, o.reader, fresh, *upload)
 		if err != nil || receipt.Phase != "Verified" {
 			return notReady("verified upload is required before restore")

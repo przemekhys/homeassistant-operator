@@ -18,7 +18,7 @@ Profil określa rozpoznany format zewnętrzny, wersję metadanych, typ i wersję
 
 Trwałe dowody zapisane przez operatora pozostają związane z UID operacji, request/stage, tożsamościami źródła i celu, wersją i zakresem backupu, credential references, digestem archiwum oraz wynikiem walidacji. Zmiana któregokolwiek wymagającego zgody wiązania unieważnia stary wynik i wymaga aktualnej oceny i odpowiedniej zgody. Status jest projekcją, nie jedynym trwałym dowodem. Kolejność: przygotowanie → zatwierdzenie backupu → niezależny świeży gate → jednorazowy dispatch → walidacja archiwum → zatwierdzenie restore → świeży gate → jednorazowy restore → weryfikacja. Przy nieznanym wyniku brak automatycznego ponowienia.
 
-Odzyskanie wskazanego backupu wymaga wiarygodnego powiązania z pierwotnym requestem i pełnej walidacji; samo ID lub nazwa nie stanowią dowodu. Osobna, nowo zatwierdzona próba ma odrębną tożsamość i znacznik, a stare dowody pozostają trwałe. Konkretny model tożsamości i dowodów wymaga rozstrzygnięcia T040 przed implementacją.
+Odzyskanie wskazanego backupu wymaga wiarygodnego powiązania z pierwotnym requestem i pełnej walidacji; samo ID lub nazwa nie stanowią dowodu. Ścieżka B wymaga oryginalnego receipt `Accepted` ze zgodnym ID, requestem i UID oraz przypiętymi danymi; `ObservationRequested` jest wyłącznie żądaniem odczytu. W ścieżce A osobna operacja ma własny UID, `retryOf` związany ze starym requestem, osobną zgodę `retry-risk`, świeże zgody backupu, odrębne zasoby archiwum i własny jednorazowy znacznik. Stare dowody pozostają bez zmian. Usunięcie starej operacji może spowodować garbage collection jej obiektów i nie jest częścią procedury.
 
 ## Kompatybilność istniejących dowodów
 

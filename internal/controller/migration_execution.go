@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	migrationpkg "github.com/przemekhys/homeassistant-operator/internal/migration"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
@@ -157,6 +158,35 @@ type homelabMigrationExecutor struct {
 	verify  *migrationpkg.VerificationClient
 }
 
+// ObserveExternalResult only schedules read-only continuation for the
+// explicitly enabled trusted-homelab profile. It does not infer network
+// isolation or turn the supplied backup ID into provenance.
+func (o *homelabMigrationExecutor) ObserveExternalResult(ctx context.Context, op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, evidence migrationprotocol.Evidence) (migrationStageObservation, error) {
+	if o == nil || !o.options.Enabled || o.reader == nil || o.writer == nil || op == nil {
+		return migrationStageObservation{}, fmt.Errorf("backup observation unavailable")
+	}
+	fresh := &ha.HomeAssistantMigration{}
+	if err := o.reader.Get(ctx, client.ObjectKeyFromObject(op), fresh); err != nil || fresh.UID != op.UID {
+		return migrationStageObservation{}, fmt.Errorf("backup observation unavailable")
+	}
+	candidate := evidence.JobID
+	if candidate == "" {
+		candidate = evidence.BackupID
+	}
+	if migrationpkg.ValidateBackupOutcomeBinding(ctx, o.reader, fresh, candidate) != nil ||
+		verifyBackupSourceIdentity(ctx, o.reader, fresh) != nil {
+		return migrationStageObservation{}, fmt.Errorf("backup observation binding unavailable")
+	}
+	helper := &migrationBackupQualification{
+		migrationWorkerObserver: migrationWorkerObserver{reader: o.reader}, kube: o.writer, scheme: o.scheme,
+		options: BackupQualificationOptions{Image: o.options.Image, ServiceAccount: o.options.ServiceAccount,
+			// This callback enforces the explicitly enabled trust profile; it is
+			// not evidence of network isolation.
+			VerifyIsolation: func(context.Context, *ha.HomeAssistantMigration) error { return nil }},
+	}
+	return helper.ObserveExternalResult(ctx, fresh, request, evidence)
+}
+
 // Prepare re-reads the verified backup and authoritative source-stop evidence
 // before accepting upload or restore requests. It is read-only.
 func (o *homelabMigrationExecutor) Prepare(ctx context.Context, op *ha.HomeAssistantMigration, stage string) (migrationRequestObservation, bool, error) {
@@ -211,6 +241,18 @@ func (o *homelabMigrationExecutor) Start(ctx context.Context, op *ha.HomeAssista
 		if err != nil || !stopped {
 			return notReady("source stop is not verified")
 		}
+		if err := migrationprotocol.ValidateNewRequest(fresh, request); err != nil {
+			return notReady("migration approval or bindings are unavailable or changed")
+		}
+		if request.Stage == "restore" {
+			sourceVersion, err := migrationpkg.ReadValidatedSourceVersion(ctx, o.reader, fresh)
+			if err != nil {
+				return notReady("SourceVersionUnavailable: revalidate bound backup evidence")
+			}
+			if err := checkDeclaredRestoreDirection(ctx, o.reader, fresh, sourceVersion); err != nil {
+				return notReady(err.Error())
+			}
+		}
 		target := &appsv1.StatefulSet{}
 		if err := o.reader.Get(ctx, client.ObjectKey{Namespace: fresh.Namespace, Name: request.Target.Name}, target); err != nil ||
 			target.Status.ReadyReplicas < 1 || target.Status.ObservedGeneration < target.Generation || target.Status.UpdatedReplicas < 1 {
@@ -220,13 +262,7 @@ func (o *homelabMigrationExecutor) Start(ctx context.Context, op *ha.HomeAssista
 			if _, err := migrationpkg.ReadPinnedCredential(ctx, o.reader, fresh.Namespace, fresh.Spec.TargetVerificationCredential); err != nil {
 				return notReady("target verification credential is unavailable or changed")
 			}
-			found := false
-			for _, container := range target.Spec.Template.Spec.Containers {
-				if container.Name == "migration-verification-proxy" {
-					found = true
-				}
-			}
-			if !found {
+			if !hasMigrationVerificationProxy(target) {
 				return notReady("target verification proxy is not ready")
 			}
 		}
@@ -244,11 +280,53 @@ func (o *homelabMigrationExecutor) Start(ctx context.Context, op *ha.HomeAssista
 		return startProductionMigrationWorker(ctx, o.writer, o.reader, o.scheme, fresh, request,
 			o.options.Image, serviceAccount, fresh.Spec.ArchiveStorage.PVCName)
 	}
+	return o.startBackup(ctx, fresh, request)
+}
+
+func (o *homelabMigrationExecutor) startBackup(ctx context.Context, fresh *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest) error {
+	if err := migrationprotocol.ValidateNewRequest(fresh, request); err != nil {
+		return notReady("migration approval or bindings are unavailable or changed")
+	}
+	if err := migrationpkg.VerifyBackupRetryOrigin(ctx, o.reader, fresh); err != nil {
+		return notReady("backup retry origin is unavailable or changed")
+	}
+	if err := verifyBackupSourceIdentity(ctx, o.reader, fresh); err != nil {
+		return notReady("source identity is unavailable or changed")
+	}
 	if err := ensureMigrationArchivePVC(ctx, o.writer, o.scheme, fresh, request, o.options.ArchiveSize, archiveStorageClass(request.ArchiveStorage)); err != nil {
 		return err
 	}
 	return startProductionMigrationWorker(ctx, o.writer, o.reader, o.scheme, fresh, request,
 		o.options.Image, o.options.ServiceAccount, fresh.Spec.ArchiveStorage.PVCName)
+}
+
+func hasMigrationVerificationProxy(target *appsv1.StatefulSet) bool {
+	for _, container := range target.Spec.Template.Spec.Containers {
+		if container.Name == "migration-verification-proxy" {
+			return true
+		}
+	}
+	return false
+}
+
+// checkDeclaredRestoreDirection is a necessary controller-side check, not a
+// substitute for the worker's independently observed runtime version.
+func checkDeclaredRestoreDirection(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration, source string) error {
+	if reader == nil || op == nil || op.Namespace == "" || op.Spec.Target.Name == "" || op.Spec.Target.UID == "" {
+		return fmt.Errorf("TargetIdentityUnavailable: verify the target identity")
+	}
+	target := &hav1.HomeAssistant{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: op.Spec.Target.Name}, target); err != nil ||
+		string(target.UID) != op.Spec.Target.UID || !target.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("TargetIdentityUnavailable: verify the target identity")
+	}
+	if migrationpkg.CheckVersionDirection(source, source) != nil || migrationpkg.CheckVersionDirection(target.Spec.Version, target.Spec.Version) != nil {
+		return fmt.Errorf("TargetVersionUncomparable: use comparable stable source and target versions")
+	}
+	if migrationpkg.CheckVersionDirection(source, target.Spec.Version) != nil {
+		return fmt.Errorf("TargetVersionDowngrade: target %s is older than source %s; use a target not older than the source", target.Spec.Version, source)
+	}
+	return nil
 }
 
 // ValidateHomelabExecutionDependencies checks construction prerequisites, not

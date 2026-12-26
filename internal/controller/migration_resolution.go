@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	"github.com/przemekhys/homeassistant-operator/internal/migration"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -75,6 +76,9 @@ func (o resolutionAwareObserver) Observe(ctx context.Context, op *ha.HomeAssista
 		if readErr != nil {
 			return migrationStageObservation{}, fmt.Errorf("resolution evidence unavailable")
 		}
+		if r.Stage == "backup" && !boundResolutionBackupReceipt(ctx, o.reader, op, r, *evidence) {
+			return migrationStageObservation{}, fmt.Errorf("backup outcome lacks a bound accepted receipt")
+		}
 		result, observeErr := resolver.ObserveExternalResult(ctx, op, r, *evidence)
 		if observeErr != nil {
 			return migrationStageObservation{}, fmt.Errorf("external resolution observation unavailable")
@@ -82,6 +86,7 @@ func (o resolutionAwareObserver) Observe(ctx context.Context, op *ha.HomeAssista
 		if result.OperationUID != r.OperationUID || result.RequestID != r.RequestID || result.Stage != r.Stage ||
 			result.SourceID != r.SourceID || result.TargetUID != r.Target.UID ||
 			(evidence.JobID != "" && result.JobID != evidence.JobID) ||
+			(evidence.BackupID != "" && result.JobID != evidence.BackupID) ||
 			(result.Verified && evidence.ArchiveDigest != "" && result.ArchiveDigest != evidence.ArchiveDigest) ||
 			(result.Verified && evidence.ArchiveDescriptorRef != nil && !reflect.DeepEqual(evidence.ArchiveDescriptorRef, result.ArchiveRef)) {
 			return migrationStageObservation{}, fmt.Errorf("external resolution result binding invalid")
@@ -89,4 +94,21 @@ func (o resolutionAwareObserver) Observe(ctx context.Context, op *ha.HomeAssista
 		return result, nil
 	}
 	return observed, err
+}
+
+func boundResolutionBackupReceipt(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration, r ha.MigrationExecutionRequest, e migrationprotocol.Evidence) bool {
+	if migrationprotocol.ValidateAccepted(op) != nil {
+		return false
+	}
+	dispatched := false
+	for _, marker := range op.Spec.ExecutionDispatches {
+		if marker.Stage == "backup" && marker.RequestID == r.RequestID {
+			dispatched = true
+		}
+	}
+	receipt, err := migration.ReadWorkerBackupReceipt(ctx, reader, op, r)
+	return dispatched && err == nil && receipt.Phase == "Accepted" && receipt.JobID != "" &&
+		migration.CheckVersionDirection(receipt.SourceVersion, receipt.SourceVersion) == nil &&
+		(e.JobID != "" || e.BackupID != "") &&
+		(e.JobID == "" || e.JobID == receipt.JobID) && (e.BackupID == "" || e.BackupID == receipt.JobID)
 }
