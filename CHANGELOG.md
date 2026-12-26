@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Helper configuration changes reload instead of always restarting Home Assistant.** `configuration.yaml` was mounted with `subPath`, which kubelet never refreshes after the ConfigMap changes, so every `input_*`, `template` or `group` edit ended as a pod recreation. The generated ConfigMap is now mounted as a directory at `/config/configuration.d` and `config-init` links `/config/configuration.yaml` to it, so the running pod sees the update. The configuration controller dispatches each changed section to the matching Home Assistant reload service (`automation.reload`, `script.reload`, `input_*.reload`, `timer.reload`, `counter.reload`, `zone.reload`, `person.reload`; `homeassistant.reload_all` for `template` and `group`), and only `name`, `time_zone` and `auth_providers` under `homeassistant:` force a restart. Reloads are gated on the SHA-256 checksum of `/config/configuration.yaml` exposed by a small `configuration-checksum` sidecar, so Home Assistant never reloads a stale file; the operator does not gain `pods/exec`. Sections Home Assistant cannot genuinely reload (the first `template:`/`group:` section, `logger:`, `http:` on the YAML path, `homeassistant.packages`, `auth_mfa_modules`) still restart. The sidecar port is configurable through the chart's `configChecksumPort` value for `hostNetwork` installs, and its listener follows the pod IP family (IPv4 or IPv6). Existing pods roll once on upgrade to pick up the new mount and sidecar; later helper changes no longer roll them.
 
+## [v1.8.1] - 2026-12-25
+
+### Fixed
+
+- **Host device passthrough now opens devices under containerd/k3s:** declaring `spec.alpha.devices` sets `privileged: true` on the main Home Assistant container. Mounting a `hostPath` character device alone left it blocked by the container runtime's device cgroup (`Operation not permitted`) even though the node was present at the declared path.
+
 ## [v1.8.0] - 2026-12-12
 
 ### Added
@@ -721,7 +727,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Primary: k3s on Raspberry Pi 4/5 (ARM64)
 - Also supported: Any Kubernetes cluster (AMD64/ARM64)
 
-[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.1...HEAD
+[v1.8.1]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.0...v1.8.1
 [v1.8.0]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.3...v1.8.0
 [v1.7.3]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.2...v1.7.3
 [v1.7.2]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.1...v1.7.2
