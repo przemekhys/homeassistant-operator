@@ -42,10 +42,15 @@ func TestApprovalPreviewRejectsStaleAndIsIdempotent(t *testing.T) {
 	}
 	tampered := preview
 	tampered.TargetUID = "other-target"
-	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", tampered); err == nil {
+	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", tampered, true); err == nil {
 		t.Fatal("tampered preview was accepted")
 	}
-	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview); err != nil {
+	tampered = preview
+	tampered.BackupCommandNotice = ""
+	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", tampered, true); err == nil {
+		t.Fatal("backup preview without its command availability notice was accepted")
+	}
+	if err := ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview, true); err != nil {
 		t.Fatalf("idempotent apply: %v", err)
 	}
 	stored := &hav1alpha1.HomeAssistantMigration{}
@@ -78,6 +83,7 @@ func TestApproveStageBindsCurrentOperationAndPreservesOtherFields(t *testing.T) 
 		Spec: hav1alpha1.HomeAssistantMigrationSpec{
 			Target:            hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"},
 			SourceID:          "source-id",
+			SourceWorkload:    &hav1alpha1.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
 			ReportID:          "sha256:report",
 			BackupScopeDigest: "sha256:backup",
 			Verification: []hav1alpha1.MigrationVerificationItem{{
@@ -86,7 +92,10 @@ func TestApproveStageBindsCurrentOperationAndPreservesOtherFields(t *testing.T) 
 		},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
-	preview, err := ApproveStage(context.Background(), kube, "home", "migration", "backup")
+	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup"); err == nil {
+		t.Fatal("backup approval was accepted without explicit acknowledgement")
+	}
+	preview, err := ApproveStage(context.Background(), kube, "home", "migration", "backup", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,10 +109,10 @@ func TestApproveStageBindsCurrentOperationAndPreservesOtherFields(t *testing.T) 
 	if stored.Spec.SourceID != "source-id" || len(stored.Spec.Approvals) != 1 {
 		t.Fatalf("approval overwrote unrelated fields: %#v", stored.Spec)
 	}
-	if stored.Spec.Approvals[0].Digest != op.Spec.ReportID {
+	if stored.Spec.Approvals[0].Digest != op.Spec.ReportID || !stored.Spec.Approvals[0].BackupCommandAcknowledged {
 		t.Fatalf("backup approval must bind report: %#v", stored.Spec.Approvals[0])
 	}
-	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup"); err != nil {
+	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup", true); err != nil {
 		t.Fatalf("direct approval should be idempotent: %v", err)
 	}
 	if err := kube.Get(context.Background(), types.NamespacedName{Namespace: "home", Name: "migration"}, stored); err != nil {
@@ -129,7 +138,7 @@ func TestApproveStageRejectsInvalidOrChangedBindings(t *testing.T) {
 		},
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
-	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup"); err == nil {
+	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup", true); err == nil {
 		t.Fatal("backup approval accepted without its required scope binding")
 	}
 	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "approve-all"); err == nil {
@@ -224,7 +233,7 @@ func TestApproveStageRetriesTransientConflictAndStaysIdempotent(t *testing.T) {
 	op, builder := approvalFixture(t)
 	base := builder.Build()
 	kube := &conflictClient{Client: base, remaining: 1}
-	preview, err := ApproveStage(context.Background(), kube, "home", "migration", "backup")
+	preview, err := ApproveStage(context.Background(), kube, "home", "migration", "backup", true)
 	if err != nil {
 		t.Fatalf("transient conflict was not retried: %v", err)
 	}
@@ -235,11 +244,41 @@ func TestApproveStageRetriesTransientConflictAndStaysIdempotent(t *testing.T) {
 	if len(stored.Spec.Approvals) != 1 || stored.Spec.Approvals[0].Digest != op.Spec.ReportID {
 		t.Fatalf("approvals = %#v", stored.Spec.Approvals)
 	}
-	if _, err := ApproveStage(context.Background(), base, "home", "migration", "backup"); err != nil {
+	if _, err := ApproveStage(context.Background(), base, "home", "migration", "backup", true); err != nil {
 		t.Fatalf("repeated approval must be idempotent: %v", err)
 	}
 	if preview.ApprovalID != "backup" {
 		t.Fatalf("preview = %#v", preview)
+	}
+}
+
+func TestApproveExternalSourceBackupStages(t *testing.T) {
+	for _, stage := range []string{"backup", "backup-settings-stable"} {
+		for _, saved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/saved-%t", stage, saved), func(t *testing.T) {
+				op, _ := approvalFixture(t)
+				op.Spec.SourceWorkload = nil
+				op.Spec.SourceID = "https://source.example"
+				op.Spec.SourceEndpoint = op.Spec.SourceID
+				scheme := runtime.NewScheme()
+				if err := hav1alpha1.AddToScheme(scheme); err != nil {
+					t.Fatal(err)
+				}
+				base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+				preview, err := CreateApprovalPreview(context.Background(), base, "home", "migration", stage)
+				if err != nil || preview.SourceID != op.Spec.SourceID {
+					t.Fatalf("external preview = %#v, %v", preview, err)
+				}
+				if saved {
+					err = ApplyApprovalPreview(context.Background(), base, "home", "migration", preview, true)
+				} else {
+					_, err = ApproveStage(context.Background(), base, "home", "migration", stage, true)
+				}
+				if err != nil {
+					t.Fatalf("external source approval failed: %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -256,7 +295,7 @@ func TestApproveStageRejectsChangedEvidenceDuringConflictRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup"); err == nil ||
+	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup", true); err == nil ||
 		!strings.Contains(err.Error(), "evidence changed") {
 		t.Fatalf("changed evidence was silently approved: %v", err)
 	}
@@ -283,9 +322,9 @@ func TestApprovalRejectsChangedArchiveStorageDuringConflictRetry(t *testing.T) {
 				}
 			}}
 			if savedPreview {
-				err = ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview)
+				err = ApplyApprovalPreview(context.Background(), kube, "home", "migration", preview, true)
 			} else {
-				_, err = ApproveStage(context.Background(), kube, "home", "migration", "backup")
+				_, err = ApproveStage(context.Background(), kube, "home", "migration", "backup", true)
 			}
 			if err == nil || !strings.Contains(err.Error(), "evidence changed") {
 				t.Fatalf("changed archive storage was accepted: %v", err)
@@ -297,7 +336,7 @@ func TestApprovalRejectsChangedArchiveStorageDuringConflictRetry(t *testing.T) {
 func TestApproveStageBoundsPersistentConflicts(t *testing.T) {
 	_, builder := approvalFixture(t)
 	kube := &conflictClient{Client: builder.Build(), remaining: approvalRetryAttempts + 1}
-	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup"); err == nil ||
+	if _, err := ApproveStage(context.Background(), kube, "home", "migration", "backup", true); err == nil ||
 		!strings.Contains(err.Error(), "did not settle") {
 		t.Fatalf("unbounded conflict handling: %v", err)
 	}
@@ -311,7 +350,7 @@ func TestApplyApprovalPreviewRetriesStatusConflictButRejectsChangedIdentity(t *t
 		t.Fatal(err)
 	}
 	conflict := &conflictClient{Client: base, remaining: 1}
-	if err := ApplyApprovalPreview(context.Background(), conflict, "home", "migration", preview); err != nil {
+	if err := ApplyApprovalPreview(context.Background(), conflict, "home", "migration", preview, true); err != nil {
 		t.Fatalf("status-only conflict was not retried: %v", err)
 	}
 
@@ -329,7 +368,7 @@ func TestApplyApprovalPreviewRetriesStatusConflictButRejectsChangedIdentity(t *t
 			t.Fatal(err)
 		}
 	}}
-	if err := ApplyApprovalPreview(context.Background(), changed, "home", "migration", secondPreview); err == nil ||
+	if err := ApplyApprovalPreview(context.Background(), changed, "home", "migration", secondPreview, true); err == nil ||
 		!strings.Contains(err.Error(), "evidence changed") {
 		t.Fatalf("changed review identity was accepted: %v", err)
 	}

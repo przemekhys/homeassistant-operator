@@ -90,11 +90,14 @@ type MigrationExecutionRequest struct {
 	ScopeDigest string `json:"scopeDigest"`
 	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
 	// +kubebuilder:validation:MaxLength=71
-	VerificationDigest string                    `json:"verificationDigest"`
-	ArchiveStorage     *MigrationArchiveStorage  `json:"archiveStorage,omitempty"`
-	SourceToken        *MigrationSecretIdentity  `json:"sourceToken,omitempty"`
-	RecoveryKey        *MigrationSecretIdentity  `json:"recoveryKey,omitempty"`
-	ArchiveRef         *MigrationObjectReference `json:"archiveRef,omitempty"`
+	VerificationDigest string `json:"verificationDigest"`
+	// BackupCommandAcknowledged binds a new backup request to the explicit
+	// acknowledgement. Legacy accepted requests may omit this field.
+	BackupCommandAcknowledged bool                      `json:"backupCommandAcknowledged,omitempty"`
+	ArchiveStorage            *MigrationArchiveStorage  `json:"archiveStorage,omitempty"`
+	SourceToken               *MigrationSecretIdentity  `json:"sourceToken,omitempty"`
+	RecoveryKey               *MigrationSecretIdentity  `json:"recoveryKey,omitempty"`
+	ArchiveRef                *MigrationObjectReference `json:"archiveRef,omitempty"`
 	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
 	// +kubebuilder:validation:MaxLength=71
 	ArchiveDigest string `json:"archiveDigest,omitempty"`

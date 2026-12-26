@@ -1,1 +1,1 @@
-{"schemaVersion":"migration-preflight/v1","ready":true,"checks":[{"id":"isolation","result":"Pass"}]}
+{"schemaVersion":"migration-preflight/v1","ready":true,"checks":[{"id":"isolation","result":"Pass"},{"id":"archive-profile","result":"Unknown","reason":"ArchivePending","remediation":"complete backup and validate the resulting archive before restore"}],"controllerChecks":[{"id":"isolation","result":"Pass"}],"freshChecks":[{"id":"archive-profile","result":"Unknown","reason":"ArchivePending","remediation":"complete backup and validate the resulting archive before restore"}]}

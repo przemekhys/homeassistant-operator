@@ -277,6 +277,19 @@ the chart/manager and creates the disposable source/target fixture. This
 separation prevents ordinary local e2e runs from accidentally operating a
 user's cluster.
 
+### Migration waiting-state noise record
+
+- **2026-12-13:** a disposable k3d cluster ran the operator (chart defaults,
+  migration disabled) with a `HomeAssistant` target that had no
+  `HomeAssistantConfiguration`. During a 10-minute steady window the operator
+  emitted **0** repeated `Waiting for HomeAssistantConfiguration` messages and
+  performed **0** status writes (the resourceVersion stayed `1009`). The old
+  5-second loop would have produced about 120 messages in the same window, so
+  the observed reduction was 100%, exceeding the 80% target.
+- Restarting the operator during the wait preserved the
+  `WaitingForConfiguration` condition. Creating the configuration changed the
+  reason to `StatefulSetNotReady`, proving the controller resumes promptly.
+
 `TestMigrationRestoreFullOnCluster` and the backup scenarios use
 `MIGRATION_HA_VERSION` to select the container image (default `2026.11.0`).
 Run the restore scenario with another version only when qualifying it in the

@@ -34,6 +34,9 @@ type MigrationApproval struct {
 	// +kubebuilder:validation:MaxLength=128
 	SourceUID string `json:"sourceUID,omitempty"`
 	Approved  bool   `json:"approved"`
+	// BackupCommandAcknowledged records explicit consent to an unconfirmed
+	// backup creation command. It does not confirm command availability.
+	BackupCommandAcknowledged bool `json:"backupCommandAcknowledged,omitempty"`
 }
 
 // MigrationSourceWorkload identifies a source workload in the migration's
@@ -209,6 +212,12 @@ type MigrationPreflightCheck struct {
 	Result      string `json:"result"`
 	Reason      string `json:"reason,omitempty"`
 	Remediation string `json:"remediation,omitempty"`
+	// Stage identifies when this check is relevant; older observations may omit it.
+	// +kubebuilder:validation:Enum=all;preparation;backup;upload;restore
+	Stage string `json:"stage,omitempty"`
+	// SubjectUID is set only when the observed subject identity was verified.
+	// +kubebuilder:validation:MaxLength=128
+	SubjectUID string `json:"subjectUID,omitempty"`
 }
 
 // MigrationVerificationStatus records the exact restore result that may bind
@@ -257,6 +266,7 @@ type MigrationNextAction struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionDispatches) || self.spec.executionDispatches.all(d, (has(oldSelf.spec.executionDispatches) && oldSelf.spec.executionDispatches.exists(o, o == d)) || !has(self.spec.cancelRequested) || !self.spec.cancelRequested)",message="new dispatches cannot be claimed after cancellation"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionDispatches) || self.spec.executionDispatches.all(d, (has(oldSelf.spec.executionDispatches) && oldSelf.spec.executionDispatches.exists(o, o == d)) || !has(self.spec.resolutions) || !self.spec.resolutions.exists(r, r.decision == 'Abort'))",message="new dispatches cannot be claimed after abort"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o, o == r)) || ((!has(self.spec.cancelRequested) || !self.spec.cancelRequested) && r.sourceID == self.spec.sourceID && r.target.name == self.spec.target.name && r.target.uid == self.spec.target.uid && has(self.spec.reportID) && r.reportID == self.spec.reportID && has(self.spec.approvals) && self.spec.approvals.exists(a, a.id == (r.stage == 'backup' ? 'backup' : 'restore') && a.approved && has(a.targetUID) && a.targetUID == r.target.uid && has(a.scopeDigest) && a.scopeDigest == r.scopeDigest && has(a.verificationDigest) && a.verificationDigest == r.verificationDigest && (r.stage == 'backup' ? a.digest == r.reportID : (has(a.archiveDigest) && a.archiveDigest == r.archiveDigest)))))",message="new requests require current bound approval and must not be cancelled"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o, o == r)) || r.stage != 'backup' || (has(r.backupCommandAcknowledged) && r.backupCommandAcknowledged && has(self.spec.approvals) && self.spec.approvals.exists(a, a.id == 'backup' && a.approved && has(a.backupCommandAcknowledged) && a.backupCommandAcknowledged)))",message="new backup requests require explicit backup command acknowledgement"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o, o == r)) || (has(self.spec.approvals) && (r.stage == 'backup' ? self.spec.approvals.exists(a, a.id == 'backup-settings-stable' && a.approved && a.digest == r.reportID && has(a.scopeDigest) && a.scopeDigest == r.scopeDigest && has(a.targetUID) && a.targetUID == r.target.uid) : self.spec.approvals.exists(a, a.id == 'source-stop' && a.approved && a.digest == r.reportID && has(a.targetUID) && a.targetUID == r.target.uid))))",message="new requests require settings stability or source stop consent"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, r.stage != 'restore' || self.spec.executionRequests.exists(u, u.stage == 'upload' && u.requestID == r.uploadRequestID && u.archiveRef == r.archiveRef && u.archiveDigest == r.archiveDigest && u.archivePVCUID == r.archivePVCUID && u.scopeDigest == r.scopeDigest && has(u.sourceWorkload) == has(r.sourceWorkload) && (!has(u.sourceWorkload) || u.sourceWorkload == r.sourceWorkload)))",message="restore must bind accepted upload"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.executionRequests) || self.spec.executionRequests.all(r, (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o, o == r)) || (r.stage == 'backup' ? (has(self.spec.sourceEndpoint) && r.sourceEndpoint == self.spec.sourceEndpoint && has(self.spec.backupScopeDigest) && r.scopeDigest == self.spec.backupScopeDigest && has(self.spec.archiveStorage) && r.archiveStorage.pvcName == self.spec.archiveStorage.pvcName && r.archiveStorage.descriptorName == self.spec.archiveStorage.descriptorName) : (has(self.spec.archive) && r.archiveDigest == self.spec.archive.digest && has(self.spec.restoreScopeDigest) && r.scopeDigest == self.spec.restoreScopeDigest)))",message="new request must bind current scope and archive inputs"

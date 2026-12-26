@@ -86,7 +86,11 @@ func TestTargetPolicyBindsAcceptedUploadAndOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	op.Spec.Approvals = append(op.Spec.Approvals, ha.MigrationApproval{ID: "restore", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, ScopeDigest: op.Spec.RestoreScopeDigest, ArchiveDigest: obs.ArchiveDigest, VerificationDigest: vd}, ha.MigrationApproval{ID: "source-stop", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID})
+	sourceUID := ""
+	if op.Spec.SourceWorkload != nil {
+		sourceUID = op.Spec.SourceWorkload.UID
+	}
+	op.Spec.Approvals = append(op.Spec.Approvals, ha.MigrationApproval{ID: "restore", Approved: true, SourceUID: sourceUID, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, ScopeDigest: op.Spec.RestoreScopeDigest, ArchiveDigest: obs.ArchiveDigest, VerificationDigest: vd}, ha.MigrationApproval{ID: "source-stop", Approved: true, Digest: op.Spec.ReportID, TargetUID: op.Spec.Target.UID, SourceUID: sourceUID})
 	if err := kube.Update(ctx, op); err != nil {
 		t.Fatal(err)
 	}

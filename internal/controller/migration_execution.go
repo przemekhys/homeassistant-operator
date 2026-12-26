@@ -200,7 +200,7 @@ func (o *homelabMigrationExecutor) Start(ctx context.Context, op *ha.HomeAssista
 	if err := o.reader.Get(ctx, client.ObjectKeyFromObject(op), fresh); err != nil || fresh.UID != op.UID {
 		return notReady("authoritative migration operation unavailable")
 	}
-	if err := MigrationExecutionGate(fresh); err != nil || migrationprotocol.ValidateAccepted(fresh) != nil {
+	if err := MigrationExecutionGateForStage(fresh, request.Stage); err != nil || migrationprotocol.ValidateAccepted(fresh) != nil {
 		return notReady("homelab migration execution is not permitted")
 	}
 	if fresh.Spec.ArchiveStorage == nil {

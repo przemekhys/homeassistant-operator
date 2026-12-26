@@ -88,6 +88,7 @@ func TestSecureTarV3Authentication(t *testing.T) {
 		{name: "wrong key", data: fixture, key: []byte("wrong")},
 		{name: "truncated", data: fixture[:len(fixture)/2], key: password},
 		{name: "header", data: append([]byte(nil), fixture...), key: password},
+		{name: "unknown format version", data: append([]byte(nil), fixture...), key: password},
 		{name: "first chunk", data: append([]byte(nil), fixture...), key: password},
 		{name: "last chunk", data: append([]byte(nil), fixture...), key: password},
 		{name: "reserved header", data: append([]byte(nil), fixture...), key: password},
@@ -100,6 +101,8 @@ func TestSecureTarV3Authentication(t *testing.T) {
 			switch tc.name {
 			case "header":
 				tc.data[512] ^= 1
+			case "unknown format version":
+				tc.data[512+9] = 4
 			case "first chunk":
 				tc.data[512+136+5] ^= 1
 			case "last chunk":

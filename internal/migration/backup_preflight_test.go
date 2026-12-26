@@ -229,6 +229,174 @@ func TestBackupPreflightReadsAgentProtectionFromHAConfig(t *testing.T) {
 	}
 }
 
+// strictBackupReader returns the observed values without filling omitted fields.
+type strictBackupReader struct {
+	config *haclient.BackupConfig
+	agents []haclient.BackupAgent
+	err    error
+}
+
+type sourcePreflightTestReader struct {
+	strictBackupReader
+	version string
+	err     error
+}
+
+func (r sourcePreflightTestReader) GetConfig(context.Context, string) (*haclient.ConfigResponse, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	return &haclient.ConfigResponse{Version: r.version}, nil
+}
+
+func TestObserveSourceBackupRequiresFreshProtectedScope(t *testing.T) {
+	include, all, protected := true, false, true
+	password := "source-secret"
+	config := haclient.BackupConfig{
+		CreateBackup: haclient.BackupCreateConfig{
+			IncludeDatabase: &include, IncludeAllAddons: &all,
+			IncludeAddons: json.RawMessage(`null`), IncludeFolders: json.RawMessage(`null`),
+			Password: &password, AgentIDs: []string{"backup.local"},
+		},
+		Agents: map[string]haclient.BackupAgentConfig{"backup.local": {Protected: &protected}},
+	}
+	reader := sourcePreflightTestReader{
+		strictBackupReader: strictBackupReader{config: &config, agents: []haclient.BackupAgent{{ID: "backup.local"}}},
+		version:            "2027.1.0",
+	}
+	digest, err := BackupScopeDigest(observeBackupPreflight(context.Background(), reader, "source-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, digest, version, result string
+		err                           error
+	}{
+		{"unlisted stable", digest, "2027.1.0", "Pass", nil},
+		{"unsupported version shape", digest, "2027.1.0-rc.1", "Unknown", nil},
+		{"source timeout", digest, "2027.1.0", "Unknown", context.DeadlineExceeded},
+		{"changed scope", "sha256:" + strings.Repeat("b", 64), "2027.1.0", "Fail", nil},
+		{"missing scope", "", "2027.1.0", "Unknown", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := reader
+			current.version, current.err = tc.version, tc.err
+			check := observeSourceBackup(context.Background(), current, "source-token", tc.digest)
+			if check.Result != tc.result || check.ID != "source-backup" || check.Stage != "backup" ||
+				check.Reason == "" || check.Result != "Pass" && check.Remediation == "" {
+				t.Fatalf("unexpected source observation: %#v", check)
+			}
+			encoded, err := json.Marshal(check)
+			if err != nil || strings.Contains(string(encoded), password) || strings.Contains(string(encoded), "source-token") {
+				t.Fatal("source check leaked credentials")
+			}
+		})
+	}
+}
+
+func (r strictBackupReader) GetBackupConfig(context.Context, string) (*haclient.BackupConfig, error) {
+	return r.config, r.err
+}
+
+func (r strictBackupReader) ListBackupAgents(context.Context, string) ([]haclient.BackupAgent, error) {
+	return r.agents, r.err
+}
+
+func TestBackupPreflightRejectsIncompleteOrAmbiguousObservations(t *testing.T) {
+	include, all, protected := true, false, true
+	password := "private-recovery-value"
+	token := "private-source-token"
+	config := haclient.BackupConfig{
+		CreateBackup: haclient.BackupCreateConfig{
+			IncludeDatabase: &include, IncludeAllAddons: &all,
+			IncludeAddons: json.RawMessage(`null`), IncludeFolders: json.RawMessage(`null`),
+			Password: &password, AgentIDs: []string{"backup.local"},
+		},
+		Agents: map[string]haclient.BackupAgentConfig{"backup.local": {Protected: &protected}},
+	}
+	for _, tc := range []struct {
+		name   string
+		reader strictBackupReader
+		want   string
+	}{
+		{"complete", strictBackupReader{config: &config, agents: []haclient.BackupAgent{{ID: "backup.local"}}}, "Ready"},
+		{"missing config", strictBackupReader{}, "Blocked"},
+		{"remote error", strictBackupReader{err: errors.New(password + token)}, "Blocked"},
+		{"missing destination", strictBackupReader{config: &config}, "Blocked"},
+		{"duplicate destination", strictBackupReader{config: &config, agents: []haclient.BackupAgent{{ID: "backup.local"}, {ID: "backup.local"}}}, "Blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := observeBackupPreflight(context.Background(), tc.reader, token)
+			encoded, err := json.Marshal(got)
+			if err != nil || got.Status != tc.want {
+				t.Fatalf("status %q, want %q; marshal error %v", got.Status, tc.want, err)
+			}
+			if strings.Contains(string(encoded), password) || strings.Contains(string(encoded), token) {
+				t.Fatal("backup observation disclosed credentials")
+			}
+		})
+	}
+}
+
+func TestBackupPreflightReportsCommandAvailabilityAsUnconfirmed(t *testing.T) {
+	include, all, protected := true, false, true
+	password := "test-key"
+	config := haclient.BackupConfig{
+		CreateBackup: haclient.BackupCreateConfig{
+			IncludeDatabase: &include, IncludeAllAddons: &all,
+			IncludeAddons: json.RawMessage(`null`), IncludeFolders: json.RawMessage(`null`),
+			Password: &password, AgentIDs: []string{"backup.local"},
+		},
+		Agents: map[string]haclient.BackupAgentConfig{"backup.local": {Protected: &protected}},
+	}
+	reader := strictBackupReader{config: &config, agents: []haclient.BackupAgent{{ID: "backup.local"}}}
+	result := observeBackupPreflight(context.Background(), reader, "test-token")
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projection struct {
+		CommandAvailability string `json:"commandAvailability"`
+	}
+	if err := json.Unmarshal(raw, &projection); err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != "Ready" || projection.CommandAvailability != "Unknown" {
+		t.Fatalf("read-only observations were mistaken for proof of backup command: %s", raw)
+	}
+}
+
+func TestBackupPreflightRejectsMissingContentSelection(t *testing.T) {
+	include, all, protected := true, false, true
+	password := "test-key"
+	for _, missing := range []string{"database", "all-addons", "addons", "folders"} {
+		t.Run(missing, func(t *testing.T) {
+			config := haclient.BackupConfig{
+				CreateBackup: haclient.BackupCreateConfig{
+					IncludeDatabase: &include, IncludeAllAddons: &all,
+					IncludeAddons: json.RawMessage(`null`), IncludeFolders: json.RawMessage(`null`),
+					Password: &password, AgentIDs: []string{"backup.local"},
+				},
+				Agents: map[string]haclient.BackupAgentConfig{"backup.local": {Protected: &protected}},
+			}
+			switch missing {
+			case "database":
+				config.CreateBackup.IncludeDatabase = nil
+			case "all-addons":
+				config.CreateBackup.IncludeAllAddons = nil
+			case "addons":
+				config.CreateBackup.IncludeAddons = nil
+			case "folders":
+				config.CreateBackup.IncludeFolders = nil
+			}
+			reader := strictBackupReader{config: &config, agents: []haclient.BackupAgent{{ID: "backup.local"}}}
+			if got := observeBackupPreflight(context.Background(), reader, "test-token"); got.Status != "Blocked" {
+				t.Fatalf("missing %s accepted: %#v", missing, got)
+			}
+		})
+	}
+}
+
 func TestVerifyBackupScopeReobservesAndRejectsChangedOrUnavailableSource(t *testing.T) {
 	include := true
 	password := "sensitive-key"

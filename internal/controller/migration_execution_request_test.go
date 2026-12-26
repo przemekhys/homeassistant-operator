@@ -154,9 +154,19 @@ var _ = Describe("Migration protected execution history", func() {
 		}}
 		vd, err := migrationprotocol.VerificationDigest(op.Spec.Verification)
 		Expect(err).NotTo(HaveOccurred())
-		op.Spec.Approvals = []ha.MigrationApproval{{ID: "backup", Approved: true, Digest: "report", TargetUID: "target-uid", ScopeDigest: op.Spec.BackupScopeDigest, VerificationDigest: vd}, {ID: "backup-settings-stable", Approved: true, Digest: "report", TargetUID: "target-uid", ScopeDigest: op.Spec.BackupScopeDigest}}
+		op.Spec.Approvals = []ha.MigrationApproval{{ID: "backup", Approved: true, Digest: "report", TargetUID: "target-uid", ScopeDigest: op.Spec.BackupScopeDigest, VerificationDigest: vd, BackupCommandAcknowledged: true}, {ID: "backup-settings-stable", Approved: true, Digest: "report", TargetUID: "target-uid", ScopeDigest: op.Spec.BackupScopeDigest}}
 		Expect(k8sClient.Create(ctx, op)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, op) })
+		candidate, err := buildMigrationRequest(ctx, k8sClient, op, "backup", migrationRequestObservation{})
+		Expect(err).NotTo(HaveOccurred())
+		missingApprovalAck := op.DeepCopy()
+		missingApprovalAck.Spec.Approvals[0].BackupCommandAcknowledged = false
+		missingApprovalAck.Spec.ExecutionRequests = []ha.MigrationExecutionRequest{*candidate}
+		Expect(k8sClient.Update(ctx, missingApprovalAck)).NotTo(Succeed())
+		missingRequestAck := op.DeepCopy()
+		missingRequestAck.Spec.ExecutionRequests = []ha.MigrationExecutionRequest{*candidate}
+		missingRequestAck.Spec.ExecutionRequests[0].BackupCommandAcknowledged = false
+		Expect(k8sClient.Update(ctx, missingRequestAck)).NotTo(Succeed())
 		r, err := acceptBackupRequest(ctx, k8sClient, k8sClient, op)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(op), op)).To(Succeed())

@@ -11,15 +11,103 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	"github.com/przemekhys/homeassistant-operator/internal/migration/testutil"
+	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
 )
+
+type forbiddenTargetReader struct{ client.Reader }
+
+func (r forbiddenTargetReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*hav1.HomeAssistant); ok {
+		return apierrors.NewForbidden(schema.GroupResource{Group: "ha.homeassistant.io", Resource: "homeassistants"}, key.Name, errors.New("private upstream error"))
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestObserveTargetReadinessDoesNotInferAccessOrExistence(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "home", UID: "operation"},
+		Spec:       hav1alpha1.HomeAssistantMigrationSpec{Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"}},
+	}
+	reader := fake.NewClientBuilder().WithScheme(scheme).Build()
+	for _, tc := range []struct {
+		name   string
+		reader client.Reader
+	}{
+		{"missing", reader},
+		{"forbidden", forbiddenTargetReader{reader}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := observeTargetReadiness(context.Background(), tc.reader, op)
+			if got.Result != "Unknown" || strings.Contains(got.Reason, "private upstream error") {
+				t.Fatalf("unobservable target treated as known: %#v", got)
+			}
+			if got.SubjectUID != "" || got.Stage == "" {
+				t.Fatalf("unobserved identity was attributed or stage was missing: %#v", got)
+			}
+		})
+	}
+}
+
+func TestExplainPreflightChecksPreservesHistoricalIdentityAndVerdict(t *testing.T) {
+	input := []hav1alpha1.MigrationPreflightCheck{
+		{ID: "legacy", Result: "Unknown"},
+		{ID: "target", Stage: "preparation", SubjectUID: "observed-target", Result: "Fail", Reason: "Mismatch"},
+		{ID: "current", Stage: "backup", Result: "Pass"},
+	}
+	got := ExplainPreflightChecks(input)
+	if len(got) != len(input) || got[0].Stage != "all" || got[0].SubjectUID != "" ||
+		got[0].Result != "Unknown" || got[0].Reason == "" || got[0].Remediation == "" ||
+		got[1].SubjectUID != "observed-target" || got[1].Result != "Fail" ||
+		got[2].Stage != "backup" || got[2].Reason == "" {
+		t.Fatalf("unsafe explanation: %#v", got)
+	}
+	if input[0].Stage != "" || input[0].Reason != "" {
+		t.Fatal("historical controller evidence was modified in place")
+	}
+}
+
+func TestObserveTargetReadinessRejectsUnlistedStableVersion(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, hav1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", UID: "operation"},
+		Spec:       hav1alpha1.HomeAssistantMigrationSpec{Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"}},
+	}
+	target := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "home", UID: "target-uid"},
+		Spec: hav1.HomeAssistantSpec{Version: "2027.1.0", Alpha: &hav1.AlphaSpec{
+			MigrationRestore: &hav1.MigrationRestoreAlphaSpec{Enabled: true},
+		}},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(target).Build()
+	got := observeTargetReadiness(context.Background(), kube, op)
+	if got.Result != "Fail" || got.Reason != "UnsupportedTargetVersion" {
+		t.Fatalf("unlisted target version accepted: %#v", got)
+	}
+	capability := observeTargetCapability()
+	if capability.Result != "Unknown" || capability.Stage != "restore" {
+		t.Fatalf("unobserved target capability must remain unknown for restore: %#v", capability)
+	}
+}
 
 func TestObserveTargetReadinessRejectsChangedIdentityAndForeignPVC(t *testing.T) {
 	scheme := runtime.NewScheme()
@@ -491,6 +579,190 @@ func TestReadPreflightUsesOnlyOperationStatus(t *testing.T) {
 	}
 }
 
+func TestReadPreflightDoesNotImplyBackupCommandAvailability(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", Generation: 1},
+		Status: hav1alpha1.HomeAssistantMigrationStatus{Execution: &hav1alpha1.MigrationExecutionStatus{
+			ObservedGeneration: 1,
+			Preflight: &hav1alpha1.MigrationPreflightStatus{Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{
+				{ID: "execution-readiness", Result: "Pass"},
+			}},
+		}},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+	result, err := ReadPreflight(context.Background(), kube, "home", "migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range result.FreshChecks {
+		if check.ID == "backup-command" {
+			if check.Result != "Unknown" || check.Reason == "" || check.Remediation == "" {
+				t.Fatalf("unobservable command availability was misstated: %#v", check)
+			}
+			return
+		}
+	}
+	t.Fatal("preflight omitted unconfirmed backup command availability")
+}
+
+func TestStageAwarePreflightDoesNotSkipRequiredUnknownChecks(t *testing.T) {
+	tests := []struct {
+		name, stage string
+		check       hav1alpha1.MigrationPreflightCheck
+		wantReady   bool
+	}{
+		{"restore evidence pending before backup", "backup", hav1alpha1.MigrationPreflightCheck{ID: "archive-profile", Stage: "restore", Result: "Unknown", Reason: "ArchivePending"}, true},
+		{"unverified existing archive before backup", "backup", hav1alpha1.MigrationPreflightCheck{ID: "archive-profile", Stage: "restore", Result: "Unknown", Reason: "ArchiveVerificationNotObserved"}, true},
+		{"target capability before backup", "backup", hav1alpha1.MigrationPreflightCheck{ID: "target-capability", Stage: "restore", Result: "Unknown", Reason: "TargetCapabilityUnproven"}, true},
+		{"target capability before restore", "restore", hav1alpha1.MigrationPreflightCheck{ID: "target-capability", Stage: "restore", Result: "Unknown", Reason: "TargetCapabilityUnproven"}, false},
+		{"restore evidence pending for restore", "restore", hav1alpha1.MigrationPreflightCheck{ID: "archive-profile", Stage: "restore", Result: "Unknown", Reason: "ArchivePending"}, false},
+		{"unknown legacy stage", "backup", hav1alpha1.MigrationPreflightCheck{ID: "isolation", Result: "Unknown", Reason: "Unproven"}, false},
+		{"unknown stage typo", "backup", hav1alpha1.MigrationPreflightCheck{ID: "other", Stage: "restroe", Result: "Unknown", Reason: "Unproven"}, false},
+		{"backup credential unknown", "backup", hav1alpha1.MigrationPreflightCheck{ID: "credentials", Stage: "backup", Result: "Unknown", Reason: "Unavailable"}, false},
+		{"mislabelled isolation cannot be skipped", "backup", hav1alpha1.MigrationPreflightCheck{ID: "isolation", Stage: "restore", Result: "Unknown", Reason: "Unproven"}, false},
+		{"invalid stage cannot pass", "backup", hav1alpha1.MigrationPreflightCheck{ID: "isolation", Stage: "restroe", Result: "Pass"}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EvaluateObservedPreflightForStage([]hav1alpha1.MigrationPreflightCheck{
+				{ID: "execution-readiness", Stage: "all", Result: "Pass"}, tc.check,
+			}, tc.stage)
+			if got.Ready != tc.wantReady {
+				t.Fatalf("ready = %v, want %v: %#v", got.Ready, tc.wantReady, got)
+			}
+		})
+	}
+}
+
+func TestObservePreflightReportsPendingArchiveAndUnconfirmedCommand(t *testing.T) {
+	op := &hav1alpha1.HomeAssistantMigration{}
+	checks := ObservePreflight(context.Background(), nil, op)
+	found := map[string]hav1alpha1.MigrationPreflightCheck{}
+	for _, check := range checks {
+		found[check.ID] = check
+	}
+	if check := found["backup-command"]; check.Result != "Unknown" || check.Stage != "backup" ||
+		check.Reason != "CommandAvailabilityUnconfirmed" || check.Remediation == "" {
+		t.Fatalf("missing unconfirmed command check: %#v", check)
+	}
+	if check := found["archive-profile"]; check.Result != "Unknown" || check.Stage != "restore" ||
+		check.Reason != "ArchivePending" || check.Remediation == "" {
+		t.Fatalf("missing pending archive check: %#v", check)
+	}
+}
+
+func TestReadPreflightExemptsOnlyBoundBackupWarnings(t *testing.T) {
+	op := testutil.ValidOperation()
+	request := testutil.AcceptedBackupRequest(op)
+	request.BackupCommandAcknowledged = true
+	var err error
+	request.RequestID, err = migrationprotocol.RequestID(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
+	op.Spec.Approvals = []hav1alpha1.MigrationApproval{
+		{ID: "backup", Approved: true, Digest: request.ReportID, ScopeDigest: request.ScopeDigest,
+			TargetUID: request.Target.UID, VerificationDigest: request.VerificationDigest, BackupCommandAcknowledged: true},
+		{ID: "backup-settings-stable", Approved: true, Digest: request.ReportID, ScopeDigest: request.ScopeDigest, TargetUID: request.Target.UID},
+	}
+	op.Status.Execution = &hav1alpha1.MigrationExecutionStatus{Preflight: &hav1alpha1.MigrationPreflightStatus{
+		Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{
+			{ID: "execution-readiness", Result: "Pass"},
+			{ID: "backup-command", Stage: "backup", Result: "Unknown", Reason: "CommandAvailabilityUnconfirmed"},
+			{ID: "archive-profile", Stage: "restore", Result: "Unknown", Reason: "ArchivePending"},
+		},
+	}}
+	scheme := runtime.NewScheme()
+	if err := hav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+	result, err := ReadPreflight(context.Background(), kube, op.Namespace, op.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(result.Reasons, "CommandAvailabilityUnconfirmed") || slices.Contains(result.Reasons, "ArchivePending") {
+		t.Fatalf("bound backup warnings were treated as blocking: %#v", result.Reasons)
+	}
+	op.Spec.Approvals[0].BackupCommandAcknowledged = false
+	if err := kube.Update(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	result, err = ReadPreflight(context.Background(), kube, op.Namespace, op.Name)
+	if err != nil || !slices.Contains(result.Reasons, "CommandAvailabilityUnconfirmed") {
+		t.Fatalf("revoked acknowledgement was not reported: %#v %v", result.Reasons, err)
+	}
+}
+
+func TestBackupCommandWarningIsNotRequiredAfterAcceptedBackup(t *testing.T) {
+	op := testutil.ValidOperation()
+	request := testutil.AcceptedBackupRequest(op)
+	op.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
+	check := hav1alpha1.MigrationPreflightCheck{
+		ID: "backup-command", Stage: "backup", Result: "Unknown", Reason: "CommandAvailabilityUnconfirmed",
+	}
+	if PreflightCheckRequired(op, "restore", check) {
+		t.Fatal("backup-only warning blocked restore despite an accepted backup request")
+	}
+	op.Spec.ExecutionRequests = nil
+	if !PreflightCheckRequired(op, "restore", check) {
+		t.Fatal("backup warning was skipped without an accepted backup")
+	}
+}
+
+func TestReadPreflightHistoricalDispatchedBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dispatched  bool
+		foreign     bool
+		wantBlocked bool
+	}{
+		{"dispatched", true, false, false},
+		{"not dispatched", false, false, true},
+		{"foreign dispatch", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := testutil.ValidOperation()
+			request := testutil.AcceptedBackupRequest(op)
+			op.Spec.ExecutionRequests = []hav1alpha1.MigrationExecutionRequest{request}
+			marker := hav1alpha1.MigrationExecutionAttempt{Stage: "backup", RequestID: request.RequestID}
+			op.Spec.ExecutionAttempts = []hav1alpha1.MigrationExecutionAttempt{marker}
+			if tc.dispatched {
+				if tc.foreign {
+					marker.RequestID = "sha256:" + strings.Repeat("f", 64)
+				}
+				op.Spec.ExecutionDispatches = []hav1alpha1.MigrationExecutionAttempt{marker}
+			}
+			op.Status.Execution = &hav1alpha1.MigrationExecutionStatus{
+				ObservedGeneration: op.Generation,
+				Preflight: &hav1alpha1.MigrationPreflightStatus{Ready: true, Checks: []hav1alpha1.MigrationPreflightCheck{
+					{ID: "execution-readiness", Result: "Pass"},
+				}},
+			}
+			scheme := runtime.NewScheme()
+			if err := hav1alpha1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(op).Build()
+			result, err := ReadPreflight(context.Background(), kube, op.Namespace, op.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if blocked := slices.Contains(result.Reasons, "CommandAvailabilityUnconfirmed"); blocked != tc.wantBlocked {
+				t.Fatalf("command warning blocked = %v, reasons = %#v", blocked, result.Reasons)
+			}
+			if err := migrationprotocol.ValidateNewRequest(op, request); err == nil {
+				t.Fatal("new backup without acknowledgement was accepted")
+			}
+		})
+	}
+}
+
 func TestReadPreflightRejectsStaleOrEmptyChecks(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := hav1alpha1.AddToScheme(scheme); err != nil {
@@ -550,10 +822,20 @@ func TestObserveTargetReadinessAcceptsQualifiedVersionAndExplainsRejection(t *te
 	if err := kube.Update(context.Background(), target); err != nil {
 		t.Fatal(err)
 	}
+	if got := observeTargetReadiness(context.Background(), kube, op); got.Result != "Pass" {
+		t.Fatalf("second qualified target rejected: %#v", got)
+	}
+	target.Spec.Version = "2026.10.4"
+	if err := kube.Update(context.Background(), target); err != nil {
+		t.Fatal(err)
+	}
 	got := observeTargetReadiness(context.Background(), kube, op)
-	if got.Result != "Fail" || got.Reason != "UnsupportedTargetVersion" ||
-		!strings.Contains(got.Remediation, "2026.12.2") || !strings.Contains(got.Remediation, "2026.11.0") {
-		t.Fatalf("unsupported version lacks actionable remediation: %#v", got)
+	if got.Result != "Fail" || got.Reason != "UnsupportedTargetVersion" || got.Remediation == "" {
+		t.Fatalf("unlisted target version lacks an actionable rejection: %#v", got)
+	}
+	capability := observeTargetCapability()
+	if capability.Result != "Unknown" || capability.Remediation == "" {
+		t.Fatalf("unproven target capability lacks actionable remediation: %#v", capability)
 	}
 }
 
