@@ -45,7 +45,7 @@ func ReadBackupResolution(
 	}
 	preflight := observeBackupPreflight(ctx, source, token)
 	details, err := source.GetBackupDetails(ctx, token, jobID)
-	if err != nil || details == nil || details.Backup.ID != jobID || details.Backup.HomeAssistantVersion != "2026.11.0" ||
+	if err != nil || details == nil || details.Backup.ID != jobID || !SupportedHomeAssistantVersion(details.Backup.HomeAssistantVersion) ||
 		details.Backup.Date == "" || !details.Backup.Automatic || details.AgentErrors == nil || len(details.AgentErrors) != 0 ||
 		!backupResultScopeMatches(details.Backup, preflight) {
 		return result, fmt.Errorf("external backup result unavailable")

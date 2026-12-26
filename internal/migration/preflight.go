@@ -29,8 +29,9 @@ func observeTargetReadiness(ctx context.Context, reader client.Reader, op *hav1a
 		check.Result, check.Reason = "Fail", "TargetIdentityMismatch"
 		return check
 	}
-	if target.Spec.Version != "2026.11.0" {
+	if !SupportedHomeAssistantVersion(target.Spec.Version) {
 		check.Result, check.Reason = "Fail", "UnsupportedTargetVersion"
+		check.Remediation = UnsupportedVersionRemediation(target.Spec.Version)
 		return check
 	}
 	if target.Spec.Alpha == nil || target.Spec.Alpha.MigrationRestore == nil || !target.Spec.Alpha.MigrationRestore.Enabled ||
@@ -272,7 +273,8 @@ func observeArchiveStorage(ctx context.Context, reader client.Reader, op *hav1al
 	err := reader.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: storage.PVCName}, pvc)
 	if apierrors.IsNotFound(err) {
 		archive.Reason = "ArchiveProvisioningUnproven"
-		return archive, observeDefaultProvisioner(ctx, reader, provisioning)
+		archive.Remediation = "create the archive PVC or set spec.archiveStorage.storageClassName to a provisionable class"
+		return archive, observeDefaultProvisioner(ctx, reader, storage.StorageClassName, provisioning)
 	}
 	if err != nil || pvc.UID == "" || !pvc.DeletionTimestamp.IsZero() || pvc.Status.Phase != corev1.ClaimBound {
 		return archive, provisioning
@@ -280,9 +282,31 @@ func observeArchiveStorage(ctx context.Context, reader client.Reader, op *hav1al
 	return observeBoundArchiveStorage(ctx, reader, op, storage.PVCName, pvc, archive, provisioning)
 }
 
-func observeDefaultProvisioner(ctx context.Context, reader client.Reader, check hav1alpha1.MigrationPreflightCheck) hav1alpha1.MigrationPreflightCheck {
+// observeDefaultProvisioner proves provisioning only from an explicit class or
+// exactly one usable default class. Multiple defaults are not guessed: the
+// administrator must select a class instead of relying on cluster ordering.
+func observeDefaultProvisioner(ctx context.Context, reader client.Reader, selectedClassName *string, check hav1alpha1.MigrationPreflightCheck) hav1alpha1.MigrationPreflightCheck {
 	var classes storagev1.StorageClassList
 	if err := reader.List(ctx, &classes); err != nil {
+		return check
+	}
+	usable := func(class *storagev1.StorageClass) bool {
+		return class.Provisioner != "" && class.Provisioner != "kubernetes.io/no-provisioner"
+	}
+	if selectedClassName != nil && strings.TrimSpace(*selectedClassName) != "" {
+		name := strings.TrimSpace(*selectedClassName)
+		for i := range classes.Items {
+			if classes.Items[i].Name != name {
+				continue
+			}
+			if usable(&classes.Items[i]) {
+				check.Result, check.Reason = "Pass", "ArchiveProvisionerSelected"
+			} else {
+				check.Remediation = "selected archive StorageClass has no dynamic provisioner"
+			}
+			return check
+		}
+		check.Remediation = "selected archive StorageClass does not exist"
 		return check
 	}
 	var selected *storagev1.StorageClass
@@ -295,8 +319,15 @@ func observeDefaultProvisioner(ctx context.Context, reader client.Reader, check 
 			selected = class
 		}
 	}
-	if defaults == 1 && selected.Provisioner != "" && selected.Provisioner != "kubernetes.io/no-provisioner" {
+	switch {
+	case defaults == 0:
+		check.Remediation = "no default StorageClass; set spec.archiveStorage.storageClassName"
+	case defaults > 1:
+		check.Remediation = "multiple default StorageClasses; set spec.archiveStorage.storageClassName to choose one"
+	case selected != nil && usable(selected):
 		check.Result, check.Reason = "Pass", "DefaultProvisionerConfigured"
+	default:
+		check.Remediation = "the default StorageClass has no dynamic provisioner"
 	}
 	return check
 }
@@ -305,6 +336,13 @@ func observeBoundArchiveStorage(ctx context.Context, reader client.Reader, op *h
 	owner := metav1.GetControllerOf(pvc)
 	if op.UID == "" || owner == nil || owner.UID != op.UID || storageName == op.Spec.Target.Name+"-data" {
 		archive.Result, archive.Reason = "Fail", "ArchivePVCOwnershipMismatch"
+		return archive, provisioning
+	}
+	selected := op.Spec.ArchiveStorage.StorageClassName
+	if selected != nil && strings.TrimSpace(*selected) != "" &&
+		(pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != strings.TrimSpace(*selected)) {
+		archive.Result, archive.Reason = "Fail", "ArchivePVCStorageClassMismatch"
+		archive.Remediation = "use an archive PVC with the selected StorageClass"
 		return archive, provisioning
 	}
 	if pvc.Spec.VolumeName == "" {
@@ -396,8 +434,8 @@ type PreflightResult struct {
 func EvaluatePreflight(input PreflightInput) PreflightResult {
 	var reasons []string
 
-	if strings.TrimSpace(input.HomeAssistantVersion) != "2026.11.0" {
-		reasons = append(reasons, "unsupported Home Assistant version")
+	if !SupportedHomeAssistantVersion(input.HomeAssistantVersion) {
+		reasons = append(reasons, UnsupportedVersionRemediation(input.HomeAssistantVersion))
 	}
 	if !input.StorageProvisionable {
 		reasons = append(reasons, "target storage is not provisionable")

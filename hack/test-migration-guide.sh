@@ -24,6 +24,15 @@ for required in \
   "--stage restore --confirm" \
   "--stage resume --confirm" \
   "--stage manual-cutover --confirm" \
+  "agents" \
+  "backup/config/update" \
+  "auth/long_lived_access_token" \
+  "migration.execution.cliUsers" \
+  "migration.execution.cliGroups" \
+  "storageClassName" \
+  "HomeAssistantConfiguration" \
+  "Re-run \`scan\`" \
+  "WaitingForConfiguration" \
   "<...>"; do
   if ! grep -Fq -- "$required" "$guide"; then
     echo "migration guide lacks required instruction: $required" >&2

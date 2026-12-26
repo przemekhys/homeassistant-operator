@@ -95,7 +95,7 @@ func TestMigrationOnboardingProxyOnCluster(t *testing.T) {
 	create(policy)
 	no := false
 	target := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: ns, Labels: map[string]string{"role": "target"}}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &no, Containers: []corev1.Container{
-		{Name: "ha", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
+		{Name: "ha", Image: migrationHAImage(), VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
 		{Name: "proxy", Image: image, Command: []string{"/migrate-worker"}, Args: []string{"--mode", "onboarding-proxy"}, VolumeMounts: []corev1.VolumeMount{{Name: "server", MountPath: "/var/run/migration-proxy", ReadOnly: true}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: proxyPort}}, PeriodSeconds: 1}},
 	}, Volumes: []corev1.Volume{{Name: "config", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}, {Name: "server", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "server"}}}}}}
 	create(target)
@@ -112,7 +112,7 @@ func TestMigrationOnboardingProxyOnCluster(t *testing.T) {
 	}, "proxy target ready")
 	for _, tc := range []struct{ name, secret, expected string }{{"trusted", "worker", "200"}, {"foreign-cert", "other", foreignExpected}, {"spoof-no-cert", "", "denied"}, {"direct-ha", "", "blocked"}} {
 		script := proxyProbeScript(target.Status.PodIP, tc.expected, tc.secret != "")
-		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: tc.name, Namespace: ns, Labels: map[string]string{"role": "worker"}}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "probe", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", Command: []string{"python", "-c", script}}}}}
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: tc.name, Namespace: ns, Labels: map[string]string{"role": "worker"}}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "probe", Image: migrationHAImage(), Command: []string{"python", "-c", script}}}}}
 		if tc.secret != "" {
 			pod.Spec.Volumes = []corev1.Volume{{Name: "credential", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: tc.secret}}}}
 			pod.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "credential", MountPath: "/credential", ReadOnly: true}}

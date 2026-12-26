@@ -40,3 +40,28 @@ func TestMigrationVerificationRejectsMissingEntity(t *testing.T) {
 		t.Fatal("accepted wrong entity")
 	}
 }
+
+func TestMigrationVerificationCandidatesAreTypedAndBounded(t *testing.T) {
+	server := newBackupWebSocketServer(t, func(command map[string]any, conn *websocket.Conn) {
+		if command["type"] != "config/entity_registry/list" {
+			t.Errorf("unexpected command: %v", command["type"])
+		}
+		_ = conn.WriteJSON(map[string]any{"id": 1, "type": "result", "success": true, "result": []map[string]any{
+			{"entity_id": "zone.home", "unique_id": "zone-uid", "platform": "zone"},
+			{"entity_id": "todo.b", "unique_id": "todo-b", "platform": "local_todo"},
+			{"entity_id": "todo.a", "unique_id": "todo-a", "platform": "local_todo"},
+			{"entity_id": "todo.a", "unique_id": "todo-a", "platform": "local_todo"},
+		}})
+	})
+	defer server.Close()
+	candidates, err := NewClient(server.URL).ListMigrationVerificationCandidates(context.Background(), "token", "TodoItems")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(candidates, ",") != "todo.a,todo.b" {
+		t.Fatalf("candidates = %v", candidates)
+	}
+	if _, err := NewClient(server.URL).ListMigrationVerificationCandidates(context.Background(), "token", "Unsupported"); err == nil {
+		t.Fatal("unsupported kind accepted")
+	}
+}

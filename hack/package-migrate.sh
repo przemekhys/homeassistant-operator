@@ -17,6 +17,7 @@ done
 guide="$dist/migration-guide"
 mkdir -p "$guide"
 cp "$root/docs/how-to/migrate-existing-instance.md" "$guide/README.md"
+cp "$root/docs/how-to/verify-signed-releases.md" "$guide/verify-signed-releases.md"
 cp "$root/config/samples/migration/target.yaml" "$guide/target.yaml"
 cp "$root/config/samples/migration/migration-input.yaml" "$guide/migration-input.yaml"
 cp "$root/config/samples/migration/cli-rbac.yaml" "$guide/cli-rbac.yaml"

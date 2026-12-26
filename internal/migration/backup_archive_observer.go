@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -212,6 +213,10 @@ func (o *backupArchiveObservation) publishValidatedFile(ctx context.Context, e B
 	if err != nil {
 		return err
 	}
+	profile, ok := ArchiveProfileForVersion(e.HomeAssistantVersion)
+	if !ok {
+		return UnsupportedVersionError(e.HomeAssistantVersion)
+	}
 	ed, err := migrationprotocol.Digest(e)
 	if err != nil {
 		return err
@@ -221,7 +226,7 @@ func (o *backupArchiveObservation) publishValidatedFile(ctx context.Context, e B
 		JobID: e.JobID, BackupID: e.BackupID, AgentID: e.AgentID, PVCUID: string(o.pvc.UID), Filename: "backup.tar",
 		Size: stored.Size, Digest: stored.Digest, ScopeDigest: o.request.ScopeDigest, DatabaseIncluded: e.IncludeDatabase, Protected: true,
 		Validation: &ArchiveValidation{
-			Profile: ArchiveValidationProfile, ValidatorVersion: ArchiveValidatorVersion, CiphertextDigest: stored.Digest,
+			Profile: profile, ValidatorVersion: ArchiveValidatorVersion, CiphertextDigest: stored.Digest,
 			SourceEvidenceDigest: ed, KeyRef: *o.request.RecoveryKey, PayloadAuthenticated: true, StructureValid: true,
 		},
 	}
@@ -242,7 +247,9 @@ func recordBackupObservationError(
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	reason := "BackupObservationUnavailable"
-	if isTerminalObservationReason(cause.Error()) {
+	if errors.Is(cause, errUnsupportedArchiveProfile) {
+		reason = "UnsupportedArchiveProfile"
+	} else if isTerminalObservationReason(cause.Error()) {
 		reason = cause.Error()
 	}
 	if cause.Error() == "evidence publication collision" {

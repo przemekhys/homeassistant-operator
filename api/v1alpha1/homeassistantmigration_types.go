@@ -65,6 +65,13 @@ type MigrationArchiveStorage struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	DescriptorName string `json:"descriptorName"`
+	// StorageClassName selects the class for an operator-created archive PVC.
+	// It is required only when the cluster has zero or multiple default
+	// classes. Existing bound PVCs remain validated by ownership and isolation.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	StorageClassName *string `json:"storageClassName,omitempty"`
 }
 
 // MigrationVerificationItem identifies a non-secret datum to verify after restore.

@@ -120,6 +120,14 @@ spec:
                     maxLength: 253
                     minLength: 1
                     type: string
+                  storageClassName:
+                    description: |-
+                      StorageClassName selects the class for an operator-created archive PVC.
+                      It is required only when the cluster has zero or multiple default
+                      classes. Existing bound PVCs remain validated by ownership and isolation.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
                 required:
                 - descriptorName
                 - pvcName
@@ -228,6 +236,14 @@ spec:
                           minLength: 1
                           type: string
                         pvcName:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        storageClassName:
+                          description: |-
+                            StorageClassName selects the class for an operator-created archive PVC.
+                            It is required only when the cluster has zero or multiple default
+                            classes. Existing bound PVCs remain validated by ownership and isolation.
                           maxLength: 253
                           minLength: 1
                           type: string

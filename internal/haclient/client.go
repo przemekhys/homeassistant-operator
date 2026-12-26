@@ -44,6 +44,16 @@ func NewClient(baseURL string) *Client {
 	}
 }
 
+// NewMigrationSourceReadClient prevents redirects from moving a source token to
+// an endpoint other than the one bound to the migration.
+func NewMigrationSourceReadClient(baseURL string) *Client {
+	c := NewClient(baseURL).WithTimeout(10 * time.Second)
+	c.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return c
+}
+
 // WithTimeout sets a custom timeout for the HTTP client
 func (c *Client) WithTimeout(timeout time.Duration) *Client {
 	c.httpClient.Timeout = timeout

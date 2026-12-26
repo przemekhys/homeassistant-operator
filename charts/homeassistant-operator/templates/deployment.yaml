@@ -92,6 +92,22 @@ spec:
               value: {{ .Values.imagePullSecrets | toJson | quote }}
             - name: MIGRATION_EXECUTION_ENABLED
               value: {{ .Values.migration.execution.enabled | quote }}
+            {{- with .Values.migration.execution.cliUsers }}
+            - name: MIGRATION_CLI_USERS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.migration.execution.cliGroups }}
+            - name: MIGRATION_CLI_GROUPS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.migration.execution.cliServiceAccounts }}
+            - name: MIGRATION_CLI_SERVICE_ACCOUNTS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.migration.execution.workerServiceAccounts }}
+            - name: MIGRATION_WORKER_SERVICE_ACCOUNTS
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- if .Values.webhook.enabled }}
             - name: MIGRATION_ISOLATION_ADMISSION_ENABLED
               value: "true"

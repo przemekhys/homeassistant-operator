@@ -524,3 +524,113 @@ func TestReadPreflightRejectsStaleOrEmptyChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestObserveTargetReadinessAcceptsQualifiedVersionAndExplainsRejection(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, hav1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home", UID: "operation"},
+		Spec:       hav1alpha1.HomeAssistantMigrationSpec{Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"}},
+	}
+	target := &hav1.HomeAssistant{
+		ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: "home", UID: "target-uid"},
+		Spec: hav1.HomeAssistantSpec{Version: "2026.11.0", Alpha: &hav1.AlphaSpec{
+			MigrationRestore: &hav1.MigrationRestoreAlphaSpec{Enabled: true},
+		}},
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(target).Build()
+	if got := observeTargetReadiness(context.Background(), kube, op); got.Result != "Pass" {
+		t.Fatalf("qualified target rejected: %#v", got)
+	}
+	target.Spec.Version = "2026.12.2"
+	if err := kube.Update(context.Background(), target); err != nil {
+		t.Fatal(err)
+	}
+	got := observeTargetReadiness(context.Background(), kube, op)
+	if got.Result != "Fail" || got.Reason != "UnsupportedTargetVersion" ||
+		!strings.Contains(got.Remediation, "2026.12.2") || !strings.Contains(got.Remediation, "2026.11.0") {
+		t.Fatalf("unsupported version lacks actionable remediation: %#v", got)
+	}
+}
+
+func TestArchiveProvisioningRequiresExplicitClassWhenDefaultsAreAmbiguous(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := storagev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "home"},
+		Spec:       hav1alpha1.HomeAssistantMigrationSpec{ArchiveStorage: &hav1alpha1.MigrationArchiveStorage{PVCName: "archive"}},
+	}
+	first := &storagev1.StorageClass{
+		ObjectMeta:  metav1.ObjectMeta{Name: "local-path", Annotations: map[string]string{"storageclass.kubernetes.io/is-default-class": "true"}},
+		Provisioner: "rancher.io/local-path",
+	}
+	second := &storagev1.StorageClass{
+		ObjectMeta:  metav1.ObjectMeta{Name: "longhorn", Annotations: map[string]string{"storageclass.kubernetes.io/is-default-class": "true"}},
+		Provisioner: "driver.longhorn.io",
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(first, second).Build()
+	checks := ObservePreparationResources(context.Background(), kube, op)
+	if checks[2].Result == "Pass" || !strings.Contains(checks[2].Remediation, "multiple default StorageClasses") {
+		t.Fatalf("ambiguous defaults were guessed: %#v", checks[2])
+	}
+	selected := "longhorn"
+	op.Spec.ArchiveStorage.StorageClassName = &selected
+	checks = ObservePreparationResources(context.Background(), kube, op)
+	if checks[2].Result != "Pass" || checks[2].Reason != "ArchiveProvisionerSelected" {
+		t.Fatalf("explicit class rejected: %#v", checks[2])
+	}
+	missing := "absent"
+	op.Spec.ArchiveStorage.StorageClassName = &missing
+	checks = ObservePreparationResources(context.Background(), kube, op)
+	if checks[2].Result == "Pass" || !strings.Contains(checks[2].Remediation, "does not exist") {
+		t.Fatalf("missing class accepted: %#v", checks[2])
+	}
+}
+
+func TestBoundArchiveStorageChecksSelectedClass(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+	selected, other := "longhorn", "local-path"
+	controller := true
+	op := &hav1alpha1.HomeAssistantMigration{
+		ObjectMeta: metav1.ObjectMeta{UID: "operation"},
+		Spec: hav1alpha1.HomeAssistantMigrationSpec{
+			Target:         hav1alpha1.MigrationTarget{Name: "target"},
+			ArchiveStorage: &hav1alpha1.MigrationArchiveStorage{},
+		},
+	}
+	for _, tc := range []struct {
+		name, want       string
+		selected, actual *string
+	}{
+		{"mismatch", "ArchivePVCStorageClassMismatch", &selected, &other},
+		{"missing class", "ArchivePVCStorageClassMismatch", &selected, nil},
+		{"matching", "ArchivePVIdentityUnproven", &selected, &selected},
+		{"no selection", "ArchivePVIdentityUnproven", nil, &other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op.Spec.ArchiveStorage.StorageClassName = tc.selected
+			pvc := &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{UID: op.UID, Controller: &controller}}},
+				Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: tc.actual},
+			}
+			archive, _ := observeBoundArchiveStorage(context.Background(), kube, op, "archive", pvc,
+				hav1alpha1.MigrationPreflightCheck{}, hav1alpha1.MigrationPreflightCheck{})
+			if archive.Reason != tc.want {
+				t.Fatalf("archive reason = %q, want %q", archive.Reason, tc.want)
+			}
+		})
+	}
+}

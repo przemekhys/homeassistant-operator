@@ -20,7 +20,10 @@ import (
 )
 
 // ensureMigrationArchivePVC never adopts an existing volume. The caller must
-// choose capacity and storage class explicitly from the migration environment.
+// pass the same class used by preflight so the declared intention and the
+// created object cannot diverge. With WaitForFirstConsumer the PVC binds when
+// the worker Pod consumes it; preflight proves the provisioner, not an early
+// binding, and the execution path re-validates ownership and isolation.
 func ensureMigrationArchivePVC(ctx context.Context, kube client.Client, scheme *runtime.Scheme, op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, size resource.Quantity, storageClass *string) error {
 	if ctx == nil || kube == nil || scheme == nil || op == nil || op.UID == "" || op.Namespace == "" || op.Spec.CancelRequested || !op.DeletionTimestamp.IsZero() || request.Stage != "backup" || request.ArchiveStorage == nil || request.OperationUID != string(op.UID) || request.ArchiveStorage.PVCName == op.Spec.Target.Name+"-data" || size.Sign() <= 0 || migrationprotocol.ValidateAccepted(op) != nil {
 		return fmt.Errorf("archive PVC inputs are invalid")
@@ -250,4 +253,17 @@ func configureOnboardingWorker(op *ha.HomeAssistantMigration, request ha.Migrati
 
 func migrationWorkerJobName(requestID string) string {
 	return "migration-" + strings.TrimPrefix(requestID, "sha256:")[:40]
+}
+
+// archiveStorageClass returns the administrator-selected class for an
+// operator-created archive PVC, or nil to use the cluster default.
+func archiveStorageClass(storage *ha.MigrationArchiveStorage) *string {
+	if storage == nil || storage.StorageClassName == nil {
+		return nil
+	}
+	value := strings.TrimSpace(*storage.StorageClassName)
+	if value == "" {
+		return nil
+	}
+	return &value
 }

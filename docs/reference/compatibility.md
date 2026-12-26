@@ -57,9 +57,17 @@ The isolated qualification scenario exercises Home Assistant Container
 **2026.11.0**, `backup.local`, an actual short-lived worker Job and an independent
 archive PVC. Its validated profile is
 `ha-container-2026.11.0-securetar-v3`: outer TAR metadata version 2 and one
-encrypted Home Assistant SecureTar v3 gzip/TAR payload. Other HA versions,
-Supervisor Apps, additional folders, external databases and external backup
-agents are not qualified by this result.
+encrypted Home Assistant SecureTar v3 gzip/TAR payload. Supervisor Apps,
+additional folders, external databases and external backup agents are not
+qualified by this result.
+
+The operator's compatibility policy is an explicit table in
+`internal/migration/compatibility.go`; every stage resolves the same entry.
+It currently accepts the exact version **2026.11.0**, the version covered by the
+end-to-end evidence above. A different version is rejected with the detected
+version and the qualified list. Adding another version requires a new exact
+entry plus real backup/restore evidence; a semver range or a user-supplied
+allowlist is not accepted as proof of compatibility.
 
 The worker binds the accepted request to the exact HA job/backup ID and agent,
 persists final source evidence before downloading, and authenticates the full

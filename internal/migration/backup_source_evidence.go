@@ -17,7 +17,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
-const ArchiveValidationProfile = "ha-container-2026.11.0-securetar-v3"
 const ArchiveValidatorVersion = "v1"
 
 // BackupSourceEvidence is the final, bounded projection observed from the exact
@@ -73,7 +72,7 @@ func validateSourceEvidence(
 		e.SourceID != r.SourceID || e.TargetUID != r.Target.UID || e.JobID != receipt.JobID ||
 		e.BackupID != receipt.JobID || !nativeBackupIDPattern.MatchString(e.BackupID) || e.AgentID == "" ||
 		e.PVCUID != string(pvc.UID) || e.ScopeDigest != r.ScopeDigest || e.VerificationDigest != r.VerificationDigest ||
-		e.Size <= 0 || e.Date == "" || e.HomeAssistantVersion != "2026.11.0" ||
+		e.Size <= 0 || e.Date == "" || !SupportedHomeAssistantVersion(e.HomeAssistantVersion) ||
 		r.RecoveryKey == nil || e.KeyRef != *r.RecoveryKey {
 		return fmt.Errorf("ArchiveProvenanceUnavailable")
 	}
@@ -88,7 +87,7 @@ func finalBackupEvidence(
 	if details == nil || preflight == nil || r.RecoveryKey == nil {
 		return e, fmt.Errorf("BackupResultMismatch")
 	}
-	if details.Backup.ID != receipt.JobID || details.Backup.HomeAssistantVersion != "2026.11.0" ||
+	if details.Backup.ID != receipt.JobID || !SupportedHomeAssistantVersion(details.Backup.HomeAssistantVersion) ||
 		details.Backup.Date == "" || !details.Backup.Automatic || details.AgentErrors == nil ||
 		len(details.AgentErrors) != 0 || !backupResultScopeMatches(details.Backup, preflight) {
 		return e, fmt.Errorf("BackupResultMismatch")

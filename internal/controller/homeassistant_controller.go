@@ -238,28 +238,45 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		return r.updateStatusFailed(ctx, ha, fmt.Errorf("failed to validate HomeAssistantConfiguration: %w", err))
 	}
 	if generatedConfigMapName == "" {
-		// HomeAssistantConfiguration doesn't exist yet - requeue to wait for it
-		log.Info("Waiting for HomeAssistantConfiguration to be created",
-			"homeassistant", ha.Name,
-			"namespace", ha.Namespace,
-			"expected-haconfig", ha.Name+"-config")
+		// HomeAssistantConfiguration doesn't exist yet. The condition is the
+		// named, actionable state; a low-frequency fallback requeue covers a
+		// missed watch without flooding logs or status writes.
+		changed := false
 		if err := r.updateHAStatusWithRetry(ctx, ha, func(h *hav1.HomeAssistant) bool {
-			h.Status.Phase = hav1.PhasePending
-			h.Status.Ready = false
-			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{
+			local := false
+			if h.Status.Phase != hav1.PhasePending {
+				h.Status.Phase = hav1.PhasePending
+				local = true
+			}
+			if h.Status.Ready {
+				h.Status.Ready = false
+				local = true
+			}
+			if meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{
 				Type:               conditionTypeReady,
 				Status:             metav1.ConditionFalse,
 				ObservedGeneration: h.Generation,
 				Reason:             "WaitingForConfiguration",
-				Message:            "Waiting for HomeAssistantConfiguration to be created",
-			})
-			setReconcilingTransition(&h.Status.Conditions, true,
-				"Waiting for HomeAssistantConfiguration to be created", h.Generation)
-			return true
+				Message:            "Waiting for HomeAssistantConfiguration " + ha.Name + "-config to be created",
+			}) {
+				local = true
+			}
+			if setReconcilingTransition(&h.Status.Conditions, true,
+				"Waiting for HomeAssistantConfiguration "+ha.Name+"-config to be created", h.Generation) {
+				local = true
+			}
+			changed = local
+			return local
 		}); err != nil {
 			log.Error(err, "Failed to update status")
 		}
-		return ctrl.Result{RequeueAfter: time.Second * 5}, nil
+		if changed {
+			log.Info("Waiting for HomeAssistantConfiguration to be created",
+				"homeassistant", ha.Name,
+				"namespace", ha.Namespace,
+				"expected-haconfig", ha.Name+"-config")
+		}
+		return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 	}
 
 	// The migration operation owns the fresh restore PVC. Keeping the normal HA

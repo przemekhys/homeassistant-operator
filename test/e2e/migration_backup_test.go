@@ -143,8 +143,8 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 		Spec: corev1.PodSpec{
 			AutomountServiceAccountToken: &no,
 			Containers: []corev1.Container{
-				{Name: "ha", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
-				{Name: "counter", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", Command: []string{"python", "/test/proxy.py"}, VolumeMounts: []corev1.VolumeMount{{Name: "counter", MountPath: "/test", ReadOnly: true}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8124)}}, PeriodSeconds: 1}},
+				{Name: "ha", Image: migrationHAImage(), VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
+				{Name: "counter", Image: migrationHAImage(), Command: []string{"python", "/test/proxy.py"}, VolumeMounts: []corev1.VolumeMount{{Name: "counter", MountPath: "/test", ReadOnly: true}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8124)}}, PeriodSeconds: 1}},
 			},
 			Volumes: []corev1.Volume{
 				{Name: "config", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
@@ -217,7 +217,7 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 			name, role = "allowed", "trusted-probe"
 		}
 		script := fmt.Sprintf("import urllib.request,sys\ntry:\n urllib.request.urlopen('http://%s:8124/counts',timeout=3); ok=True\nexcept Exception: ok=False\nsys.exit(0 if ok==%s else 1)", sourcePod.Status.PodIP, map[bool]string{true: "True", false: "False"}[allowed])
-		create(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{"role": role}}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "probe", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", Command: []string{"python", "-c", script}}}}})
+		create(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{"role": role}}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "probe", Image: migrationHAImage(), Command: []string{"python", "-c", script}}}}})
 		backupEventually(t, ctx, func() bool {
 			p := &corev1.Pod{}
 			_ = kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, p)
@@ -378,7 +378,11 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Validation == nil || d.Validation.Profile != migration.ArchiveValidationProfile {
+	wantProfile, ok := migration.ArchiveProfileForVersion(migrationHAVersion())
+	if !ok {
+		t.Fatalf("HA version %s has no archive profile", migrationHAVersion())
+	}
+	if d.Validation == nil || d.Validation.Profile != wantProfile {
 		t.Fatal("archive validation missing")
 	}
 	var counts map[string]int
@@ -386,7 +390,7 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 	if counts["generate"] != 1 || counts["upload"] != 0 || counts["restore"] != 0 {
 		t.Fatal("unexpected HA mutation counts", counts)
 	}
-	t.Logf("HA=2026.11.0 worker=%s request=%s jobID=%s PVC=%s digest=%s size=%d generate=%d", image, r.RequestID, d.JobID, d.PVCUID, d.Digest, d.Size, counts["generate"])
+	t.Logf("HA=%s worker=%s request=%s jobID=%s PVC=%s digest=%s size=%d generate=%d", migrationHAImage(), image, r.RequestID, d.JobID, d.PVCUID, d.Digest, d.Size, counts["generate"])
 	// Stop only this disposable source, preserving the PVC and immutable final
 	// evidence. Losing the descriptor forces a new read-only Job to reopen and
 	// authenticate the file, rather than merely trusting historical status.

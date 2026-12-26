@@ -55,7 +55,7 @@ ISSUER=https://token.actions.githubusercontent.com
 
 gh release download "$VERSION" \
   --repo przemekhys/homeassistant-operator \
-  -p 'install.yaml' -p 'checksums.txt*'
+  -p 'install.yaml' -p 'checksums.txt*' -p 'ha-operator-migrate_*'
 
 cosign verify-blob \
   --bundle checksums.txt.sigstore.json \
@@ -79,6 +79,9 @@ cat checksums.txt
 sha256:2e0b7dd8...  container-image  ghcr.io/przemekhys/homeassistant-operator
 sha256:147bee7a...  helm-chart       oci://ghcr.io/przemekhys/charts/homeassistant-operator
 sha256:4e71a9c3...  kustomize-manifest  install.yaml
+sha256:...         migration-cli    ha-operator-migrate_1.4.0_linux_amd64
+sha256:...         migration-cli    ha-operator-migrate_1.4.0_linux_arm64
+sha256:...         migration-guide  ha-operator-migrate_1.4.0_guide.tar.gz
 ```
 
 ## Verify the container image
@@ -135,11 +138,29 @@ Expected output: `install.yaml: OK`. The manifest belongs to the GitHub Release,
 so use its release URL rather than a raw source-file URL when installing or
 removing the operator.
 
+## Verify the migration CLI
+
+Verify every migration asset against the signed `checksums.txt` before running
+it, then confirm the binary identifies the release tag:
+
+```bash
+awk '$2=="migration-cli" || $2=="migration-guide" {print substr($1, 8) "  " $3}' checksums.txt \
+  | sha256sum -c -
+chmod +x "./ha-operator-migrate_${VERSION#v}_linux_amd64"
+./ha-operator-migrate_${VERSION#v}_linux_amd64 version --output json
+```
+
+Download the asset matching your platform: Linux `amd64` or `arm64`. Both
+appear in the manifest. The `version` output includes the CLI version, commit,
+and the list of Home Assistant versions qualified for migration. A missing or
+duplicated migration entry means the release is incomplete and must not be
+used.
+
 !!! tip "All of the above in one command"
     [`hack/verify-signatures.sh`](https://github.com/przemekhys/homeassistant-operator/blob/main/hack/verify-signatures.sh)
-    runs the same checks for the image, chart, signed checksum bundle, and
-    installation manifest: `hack/verify-signatures.sh v1.4.0`. It needs
-    `cosign`, `gh` and `crane` on your PATH.
+    runs the same checks for the image, chart, signed checksum bundle,
+    installation manifest, and migration CLI assets: `hack/verify-signatures.sh v1.4.0`.
+    It needs `cosign`, `gh` and `crane` on your PATH.
 
 ## Verify with Kyverno
 

@@ -112,6 +112,91 @@ func TestObservationPublishesKeyStatusWhenReceiptFinalizationFails(t *testing.T)
 	}
 }
 
+func TestObservationFinalizesAcceptedBackupWithoutAgentInventory(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		agents    map[string]any
+		archiveID string
+		agentID   string
+		wantPhase string
+	}{
+		{"null inventory", map[string]any{"agents": nil}, "archive-1", "backup.local", "Succeeded"},
+		{"omitted inventory", map[string]any{}, "archive-1", "backup.local", "Succeeded"},
+		{"wrong archive", map[string]any{"agents": nil}, "other", "backup.local", "Accepted"},
+		{"wrong destination", map[string]any{"agents": nil}, "archive-1", "other", "Accepted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				conn, err := upgrader.Upgrade(w, req, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_ = conn.WriteJSON(map[string]any{"type": "auth_required"})
+				var auth map[string]any
+				_ = conn.ReadJSON(&auth)
+				_ = conn.WriteJSON(map[string]any{"type": "auth_ok"})
+				var command struct {
+					ID   int    `json:"id"`
+					Type string `json:"type"`
+				}
+				if conn.ReadJSON(&command) != nil {
+					return
+				}
+				var result any
+				switch command.Type {
+				case "backup/agents/info":
+					result = tc.agents
+				case "backup/info":
+					result = map[string]any{"state": "idle", "backups": []any{map[string]any{"backup_id": tc.archiveID}}}
+				case "backup/details":
+					result = map[string]any{"backup": map[string]any{
+						"backup_id": "archive-1", "agents": map[string]any{tc.agentID: map[string]any{}},
+					}}
+				default:
+					return
+				}
+				_ = conn.WriteJSON(map[string]any{"id": command.ID, "type": "result", "success": true, "result": result})
+			}))
+			defer server.Close()
+			scheme := runtime.NewScheme()
+			_ = hav1.AddToScheme(scheme)
+			_ = corev1.AddToScheme(scheme)
+			receipt := backupReceipt{Version: 1, InstanceUID: "uid-1", RequestID: "request-1", Phase: "Accepted",
+				ClaimedAt: time.Now().UTC(), ExpectedAgentIDs: []string{"backup.local"}, BackupID: "archive-1"}
+			data, _ := json.Marshal(receipt)
+			ha := &hav1.HomeAssistant{
+				ObjectMeta: metav1.ObjectMeta{Name: "ha", Namespace: "default", UID: types.UID("uid-1"),
+					Annotations: map[string]string{backupReceiptAnnotation: string(data)}},
+				Status: hav1.HomeAssistantStatus{Backup: &hav1.BackupStatus{Agents: []hav1.BackupAgentStatus{{ID: "previous"}}}},
+			}
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ha).WithObjects(ha).Build()
+			r := &HomeAssistantReconciler{Client: kube}
+			api := haclient.NewClient("ws" + strings.TrimPrefix(server.URL, "http"))
+			result, err := r.reconcileBackupObservation(context.Background(), ha, api, "test-token", nil)
+			if err != nil || result.RequeueAfter != 30*time.Second {
+				t.Fatalf("observation = %v, %v", result, err)
+			}
+			stored := &hav1.HomeAssistant{}
+			if err := kube.Get(context.Background(), client.ObjectKeyFromObject(ha), stored); err != nil {
+				t.Fatal(err)
+			}
+			got, err := receiptFromHA(stored)
+			if err != nil || got == nil || got.Phase != tc.wantPhase {
+				t.Fatalf("receipt = %#v, %v", got, err)
+			}
+			if stored.Status.Backup == nil || len(stored.Status.Backup.Agents) != 1 || stored.Status.Backup.Agents[0].ID != "previous" {
+				t.Fatalf("previous inventory lost: %#v", stored.Status.Backup)
+			}
+			condition := meta.FindStatusCondition(stored.Status.Conditions, conditionTypeBackupObservation)
+			if condition == nil || condition.Reason != "ObservationUnavailable" {
+				t.Fatalf("observation condition = %#v", condition)
+			}
+		})
+	}
+}
+
 func TestBackupStatusProjectsScheduledArchiveWithoutRequest(t *testing.T) {
 	ha := &hav1.HomeAssistant{}
 	(&HomeAssistantReconciler{}).projectBackupInfo(ha, &haclient.BackupInfo{Backups: []haclient.BackupArchive{{

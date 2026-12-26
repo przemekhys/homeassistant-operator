@@ -192,7 +192,7 @@ func (e *RestoreExecutor) archiveBound(request ha.MigrationExecutionRequest, arc
 
 func validatedArchiveForRestore(archive ArchiveDescriptor) bool {
 	v := archive.Validation
-	return v != nil && v.Profile == "ha-container-2026.11.0-securetar-v3" && v.ValidatorVersion != "" && v.CiphertextDigest == archive.Digest && migrationprotocol.ValidDigest(v.SourceEvidenceDigest) && v.PayloadAuthenticated && v.StructureValid && v.KeyRef.Name != "" && v.KeyRef.Key != "" && v.KeyRef.UID != "" && v.KeyRef.ResourceVersion != ""
+	return v != nil && SupportedArchiveProfile(v.Profile) && v.ValidatorVersion != "" && v.CiphertextDigest == archive.Digest && migrationprotocol.ValidDigest(v.SourceEvidenceDigest) && v.PayloadAuthenticated && v.StructureValid && v.KeyRef.Name != "" && v.KeyRef.Key != "" && v.KeyRef.UID != "" && v.KeyRef.ResourceVersion != ""
 }
 
 func (e *RestoreExecutor) validRequest(r ha.MigrationExecutionRequest, stage string) error {

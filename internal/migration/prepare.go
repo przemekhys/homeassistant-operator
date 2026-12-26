@@ -27,6 +27,12 @@ type VerificationReader interface {
 	ReadMigrationVerification(context.Context, string, string, string) ([]byte, error)
 }
 
+// VerificationCandidateLister is optional assistance for a rejected selector.
+// Implementations must return identifiers only, never entity attributes.
+type VerificationCandidateLister interface {
+	ListMigrationVerificationCandidates(context.Context, string, string) ([]string, error)
+}
+
 // PrepareInput is the non-secret, user-supplied portion of migration-input/v1.
 // Kubernetes identities and expected digests are obtained by authoritative
 // reads before the operation is accepted.
@@ -66,6 +72,9 @@ type SourceWorkloadInput struct {
 type ArchiveStorageInput struct {
 	PVCName        string `json:"pvcName"`
 	DescriptorName string `json:"descriptorName"`
+	// StorageClassName selects the class for the operator-created archive PVC.
+	// It is needed when the cluster has zero or multiple default classes.
+	StorageClassName *string `json:"storageClassName,omitempty"`
 }
 
 // DecodeExecutionInput accepts exactly migration-input/v1 and rejects unknown
@@ -110,6 +119,10 @@ func DecodeExecutionInput(reader io.Reader) (ExecutionInput, error) {
 	if strings.TrimSpace(input.ArchiveStorage.PVCName) == "" ||
 		strings.TrimSpace(input.ArchiveStorage.DescriptorName) == "" {
 		return ExecutionInput{}, fmt.Errorf("migration input requires archive storage")
+	}
+	if input.ArchiveStorage.StorageClassName != nil &&
+		(strings.TrimSpace(*input.ArchiveStorage.StorageClassName) == "" || len(*input.ArchiveStorage.StorageClassName) > 253) {
+		return ExecutionInput{}, fmt.Errorf("migration input archive storage class is invalid")
 	}
 	if len(input.Verification) == 0 || len(input.Verification) > 256 {
 		return ExecutionInput{}, fmt.Errorf("migration input requires 1 to 256 verification items")
@@ -210,6 +223,14 @@ func ResolveExecutionInput(
 	for _, selector := range input.Verification {
 		projection, err := source.ReadMigrationVerification(ctx, token, selector.Kind, selector.ID)
 		if err != nil {
+			if lister, ok := source.(VerificationCandidateLister); ok {
+				if candidates, listErr := lister.ListMigrationVerificationCandidates(ctx, token, selector.Kind); listErr == nil && len(candidates) > 0 {
+					return nil, nil, fmt.Errorf(
+						"read verification %s/%s: %w; available %s values include: %s",
+						selector.Kind, selector.ID, err, selector.Kind, strings.Join(candidates, ", "),
+					)
+				}
+			}
 			return nil, nil, fmt.Errorf("read verification %s/%s: %w", selector.Kind, selector.ID, err)
 		}
 		if len(projection) == 0 {
