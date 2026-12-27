@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Multi-step Config Flows for `HomeAssistantIntegration` (`spec.steps`):** an
+  integration whose Config Flow has a menu or more than one form can now be
+  configured declaratively. Each entry answers the step whose `step_id` it names,
+  with `menuOption` for a menu or `configuration` for a form. Resources with
+  `spec.steps` also follow stricter rules: each step is submitted once per flow,
+  failed flows back off from 30 seconds to one hour, only entries the operator
+  created are replaced or deleted, and a flow whose outcome is unknown is not
+  repeated until the spec or a referenced Secret changes. Resources without
+  `spec.steps` keep their behaviour and config hash.
+- **`status.entryOrigin` on `HomeAssistantIntegration`** records whether the operator
+  created the config entry or adopted an existing one.
+
 - **Topology spread constraints (`spec.scheduling.topologySpreadConstraints`):**
   a `HomeAssistant` resource can now spread its pod across zones, nodes or any
   other node label using Kubernetes' own `TopologySpreadConstraint` semantics,
@@ -31,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`HomeAssistantIntegration` no longer shows Home Assistant response bodies.** Conditions, events and logs contained the raw body of a failed Config Flow, file upload or config entry request, which can echo submitted values. They now show the HTTP status and the names of the rejected fields, and withhold abort reasons that are free text.
 - **Helper configuration changes reload instead of always restarting Home Assistant.** `configuration.yaml` was mounted with `subPath`, which kubelet never refreshes after the ConfigMap changes, so every `input_*`, `template` or `group` edit ended as a pod recreation. The generated ConfigMap is now mounted as a directory at `/config/configuration.d` and `config-init` links `/config/configuration.yaml` to it, so the running pod sees the update. The configuration controller dispatches each changed section to the matching Home Assistant reload service (`automation.reload`, `script.reload`, `input_*.reload`, `timer.reload`, `counter.reload`, `zone.reload`, `person.reload`; `homeassistant.reload_all` for `template` and `group`), and only `name`, `time_zone` and `auth_providers` under `homeassistant:` force a restart. Reloads are gated on the SHA-256 checksum of `/config/configuration.yaml` exposed by a small `configuration-checksum` sidecar, so Home Assistant never reloads a stale file; the operator does not gain `pods/exec`. Sections Home Assistant cannot genuinely reload (the first `template:`/`group:` section, `logger:`, `http:` on the YAML path, `homeassistant.packages`, `auth_mfa_modules`) still restart. The sidecar port is configurable through the chart's `configChecksumPort` value for `hostNetwork` installs, and its listener follows the pod IP family (IPv4 or IPv6). Existing pods roll once on upgrade to pick up the new mount and sidecar; later helper changes no longer roll them.
 
 ## [v1.8.1] - 2026-12-25

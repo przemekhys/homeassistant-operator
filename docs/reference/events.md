@@ -52,9 +52,10 @@ tokens in the Event stream.
 |-------|------|---------|
 | `IntegrationConfigured` | Normal | The config flow completed and an entry was created |
 | `IntegrationAdopted` | Normal | An existing entry was adopted instead of being recreated |
-| `IntegrationReconfigured` | Normal | `spec.configuration` changed, so the entry was replaced |
+| `IntegrationReconfigured` | Normal | The configuration or a referenced Secret changed, so the old entry was deleted and a new config flow starts |
 | `IntegrationRemoved` | Normal | The entry was deleted from Home Assistant |
-| `IntegrationFailed` | Warning | The config flow or an API call failed |
+| `IntegrationKept` | Normal | The resource was deleted, but its entry stays in Home Assistant because the operator did not create it (only with `spec.steps`) |
+| `IntegrationFailed` | Warning | The config flow or an API call failed, or its outcome is unknown |
 
 ## HomeAssistantCommunityRepository
 
