@@ -81,6 +81,14 @@ spec:
 				"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
 			g.Expect(status).To(Equal("True"))
 		}, utils.HAPodReadyTimeout, 10*time.Second).Should(Succeed())
+
+		// The generated configuration can change the pod template after the first
+		// pod was created. That pod is then replaced as soon as it is Ready, which
+		// would interrupt the traffic checks below.
+		By("Waiting for the StatefulSet rollout to finish")
+		_, err := utils.Run(exec.Command("kubectl", "rollout", "status", "statefulset/"+haName,
+			"-n", namespace, "--timeout=2m"))
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	AfterEach(func() {
