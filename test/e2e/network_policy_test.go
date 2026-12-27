@@ -84,7 +84,18 @@ spec:
 
 		// The generated configuration can change the pod template after the first
 		// pod was created. That pod is then replaced as soon as it is Ready, which
-		// would interrupt the traffic checks below.
+		// would interrupt the traffic checks below. Wait for the config hash first:
+		// until it is in the template, rollout status reports the first rollout.
+		By("Waiting for the config hash to reach the StatefulSet pod template")
+		Eventually(func(g Gomega) {
+			configHash := utils.Kubectl("get", "configmap", haName+"-configuration", "-n", namespace,
+				"-o", "jsonpath={.metadata.annotations.ha\\.homeassistant\\.io/config-hash}")
+			g.Expect(configHash).NotTo(BeEmpty())
+			templateHash := utils.Kubectl("get", "statefulset", haName, "-n", namespace,
+				"-o", "jsonpath={.spec.template.metadata.annotations.ha\\.homeassistant\\.io/config-hash}")
+			g.Expect(templateHash).To(Equal(configHash))
+		}, utils.ReconciliationTimeout, 2*time.Second).Should(Succeed())
+
 		By("Waiting for the StatefulSet rollout to finish")
 		_, err := utils.Run(exec.Command("kubectl", "rollout", "status", "statefulset/"+haName,
 			"-n", namespace, "--timeout=2m"))
@@ -126,16 +137,6 @@ spec:
 				"-o", "jsonpath={.status.phase}")).To(Equal("Running"))
 		}, utils.ResourceTimeout, 2*time.Second).Should(Succeed())
 
-		// NetworkPolicy object existing does not mean the CNI has already
-		// programmed the dataplane — retry until enforcement is actually active.
-		Eventually(func(g Gomega) {
-			blockedCmd := exec.Command("kubectl", "exec", "-n", probeNamespace, "probe-blocked", "--",
-				"wget", "-q", "-T", "3", "-O-", haURL)
-			_, blockedErr := utils.Run(blockedCmd)
-			g.Expect(blockedErr).To(HaveOccurred(),
-				"a pod in an unrelated namespace should NOT reach the HA Service once the NetworkPolicy is enabled")
-		}, utils.ResourceTimeout, 5*time.Second).Should(Succeed())
-
 		By("Creating a probe pod in the same namespace as HA — expected to be ALLOWED")
 		runCmd = exec.Command("kubectl", "run", "probe-allowed", "-n", namespace,
 			"--image=busybox", "--restart=Never", "--command", "--", "sleep", "3600")
@@ -146,17 +147,36 @@ spec:
 				"-o", "jsonpath={.status.phase}")).To(Equal("Running"))
 		}, utils.ResourceTimeout, 2*time.Second).Should(Succeed())
 
-		// Same as the blocked probe, allowing the traffic in the dataplane is not
-		// instantaneous: right after the NetworkPolicy is enabled the CNI is still
-		// programming rules and the HA Service endpoints may briefly resync, so a
-		// single shot can hit a transient "connection refused". Retry until the
-		// same-namespace path is actually reachable.
+		// Allowing the traffic in the dataplane is not instantaneous: right after
+		// the NetworkPolicy is enabled the CNI is still programming rules and the
+		// HA Service endpoints may briefly resync, so a single shot can hit a
+		// transient "connection refused". Retry until the same-namespace path is
+		// actually reachable.
 		Eventually(func(g Gomega) {
 			allowedCmd := exec.Command("kubectl", "exec", "-n", namespace, "probe-allowed", "--",
 				"wget", "-q", "-T", "5", "-O-", haURL)
 			_, allowedErr := utils.Run(allowedCmd)
 			g.Expect(allowedErr).NotTo(HaveOccurred(),
 				"a pod in the same namespace as HA should still reach it")
+		}, utils.ResourceTimeout, 5*time.Second).Should(Succeed())
+
+		By("Verifying the unrelated namespace is blocked while HA stays reachable")
+		// NetworkPolicy object existing does not mean the CNI has already
+		// programmed the dataplane — retry until enforcement is actually active.
+		// The same-namespace probe must succeed right after the blocked one fails,
+		// so an unavailable endpoint does not count as blocked.
+		Eventually(func(g Gomega) {
+			blockedCmd := exec.Command("kubectl", "exec", "-n", probeNamespace, "probe-blocked", "--",
+				"wget", "-q", "-T", "3", "-O-", haURL)
+			_, blockedErr := utils.Run(blockedCmd)
+			g.Expect(blockedErr).To(HaveOccurred(),
+				"a pod in an unrelated namespace should NOT reach the HA Service once the NetworkPolicy is enabled")
+
+			allowedCmd := exec.Command("kubectl", "exec", "-n", namespace, "probe-allowed", "--",
+				"wget", "-q", "-T", "5", "-O-", haURL)
+			_, allowedErr := utils.Run(allowedCmd)
+			g.Expect(allowedErr).NotTo(HaveOccurred(),
+				"HA must be reachable from its own namespace while the unrelated namespace is blocked")
 		}, utils.ResourceTimeout, 5*time.Second).Should(Succeed())
 
 		By("Disabling spec.alpha.networkPolicy.enabled")
