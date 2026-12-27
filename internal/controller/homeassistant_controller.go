@@ -656,8 +656,12 @@ func (r *HomeAssistantReconciler) reconcileStatefulSet(ctx context.Context, ha *
 			if err != nil {
 				return err
 			}
-			if err := r.syncConfigHashFromConfigMap(ctx, ha, attemptDesired); err != nil {
-				log.Error(err, "Failed to sync config hash from ConfigMap during StatefulSet update retry")
+			// Reuse the hash synced above: a second sync would fall inside its own
+			// debounce window and write the old hash back. An unchanged hash is not
+			// copied, because freshSts may already carry a newer one.
+			desiredHash := desired.Spec.Template.Annotations[configHashAnnotationKey]
+			if desiredHash != sts.Spec.Template.Annotations[configHashAnnotationKey] {
+				attemptDesired.Spec.Template.Annotations[configHashAnnotationKey] = desiredHash
 			}
 			freshSts.Spec = attemptDesired.Spec
 			freshSts.Annotations = attemptDesired.Annotations
