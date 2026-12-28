@@ -109,7 +109,7 @@ const (
 	certManagerKind    = "Certificate"
 
 	// certManagerDetectionTTL bounds how often the operator re-checks whether
-	// cert-manager CRDs are installed (a cache optimization; recoverable by
-	// reconcile per constitution principle IV).
+	// cert-manager CRDs are installed (a cache optimization, recoverable by
+	// reconcile).
 	certManagerDetectionTTL = 60 * time.Second
 )

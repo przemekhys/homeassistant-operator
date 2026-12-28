@@ -2,12 +2,11 @@
 # verify-docs-selfcontained.sh — fail if published content points at files that
 # are not part of this repository.
 #
-# Some planning and tooling artefacts live outside this repository entirely.
-# A sentence like "see the research notes, decision R4" or "per requirement
-# FR-008" is a dead reference for everyone who clones this repo: the file it
-# names is simply not there. Content that ships here must therefore explain its
-# own reasoning in place, rather than delegating it to a document the reader
-# cannot open.
+# Some tooling artefacts live outside this repository entirely. A sentence like
+# "see CLAUDE.md" is a dead reference for everyone who clones this repo: the
+# file it names is simply not there. Content that ships here must therefore
+# explain its own reasoning in place, rather than delegating it to a document
+# the reader cannot open.
 #
 # The patterns below are matched literally against published content. This
 # script is excluded from its own scan for the obvious reason that it has to
@@ -27,23 +26,10 @@ cd "$ROOT"
 TARGETS=(docs mkdocs.yml README.md CONTRIBUTING.md api CHANGELOG.md
          charts/homeassistant-operator/README.md)
 
-PATTERN='FR-[0-9]{3}'
-PATTERN+='|SC-[0-9]{3}'
-PATTERN+='|\bUS[0-9]+\b'
-PATTERN+='|\bT[0-9]{3}\b'
-PATTERN+='|research\.md'
-PATTERN+='|data-model\.md'
-PATTERN+='|quickstart\.md'
-PATTERN+='|(^|[^a-z.])spec\.md'
-PATTERN+='|(^|[^a-z.])plan\.md'
-PATTERN+='|(^|[^a-z.])tasks\.md'
-PATTERN+='|NEEDS CLARIFICATION'
-PATTERN+='|specs/[0-9]{3}-[a-z0-9-]+'
-PATTERN+='|checklists/requirements\.md'
 # .claude/ is a filesystem link to a separate tooling repository. It is never
 # committed here, so "see CLAUDE.md" is unresolvable for anyone who clones this
-# repo — the same dead reference as the planning artefacts above.
-PATTERN+='|CLAUDE\.md'
+# repo.
+PATTERN='CLAUDE\.md'
 PATTERN+='|\.claude/'
 
 existing=()

@@ -154,8 +154,8 @@ type HomeAssistantReconciler struct {
 	lastConfigHashSync sync.Map // map[string]time.Time
 
 	// cert-manager availability detection cache (guarded by certMgrMu). This is
-	// a pure optimization — its loss is safely recovered by the next reconcile
-	// (constitution principle IV). See tls_helpers.go.
+	// a pure optimization — its loss is safely recovered by the next reconcile.
+	// See tls_helpers.go.
 	certMgrMu        sync.Mutex
 	certMgrAvailable bool
 	certMgrCheckedAt time.Time
