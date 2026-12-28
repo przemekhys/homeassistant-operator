@@ -2003,6 +2003,186 @@ var _ = Describe("HomeAssistant Controller", func() {
 				g.Expect(currentHash).To(Equal(initialHash), "Hash should remain unchanged")
 			}, time.Second*2, interval).Should(Succeed())
 		})
+
+		Context("with an existing StatefulSet and a config hash on the ConfigMap", func() {
+			var (
+				ha         *hav1.HomeAssistant
+				configMap  *corev1.ConfigMap
+				reconciler *HomeAssistantReconciler
+				updates    int
+				onUpdate   func(context.Context, client.WithWatch, *appsv1.StatefulSet) error
+			)
+
+			getStatefulSet := func() *appsv1.StatefulSet {
+				GinkgoHelper()
+				sts := &appsv1.StatefulSet{}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ha), sts)).To(Succeed())
+				return sts
+			}
+			setConfigMapHash := func(hash string) {
+				GinkgoHelper()
+				configMap.Annotations = map[string]string{configHashAnnotationKey: hash}
+				Expect(k8sClient.Update(ctx, configMap)).To(Succeed())
+			}
+			expireDebounce := func() {
+				reconciler.lastConfigHashSync.Store(
+					client.ObjectKeyFromObject(ha).String(), time.Now().Add(-time.Minute))
+			}
+
+			BeforeEach(func() {
+				updates = 0
+				onUpdate = nil
+				ha = &hav1.HomeAssistant{
+					ObjectMeta: metav1.ObjectMeta{GenerateName: resourceName + "-hash-", Namespace: namespace},
+					Spec:       hav1.HomeAssistantSpec{Version: "2024.1"},
+				}
+				Expect(k8sClient.Create(ctx, ha)).To(Succeed())
+				Expect(k8sClient.Create(ctx, &hav1.HomeAssistantConfiguration{
+					ObjectMeta: metav1.ObjectMeta{Name: ha.Name + "-config", Namespace: namespace},
+					Spec: hav1.HomeAssistantConfigurationSpec{
+						HomeAssistantRef: hav1.HomeAssistantReference{Name: ha.Name},
+						Configuration:    "script: []\n",
+					},
+				})).To(Succeed())
+				configMap = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+					Name:        ha.Name + "-configuration",
+					Namespace:   namespace,
+					Annotations: map[string]string{configHashAnnotationKey: "old"},
+				}}
+				Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
+
+				countingClient := interceptor.NewClient(testClientWithWatch{Client: k8sClient}, interceptor.Funcs{
+					Update: func(
+						updateCtx context.Context,
+						cl client.WithWatch,
+						obj client.Object,
+						opts ...client.UpdateOption,
+					) error {
+						if sts, ok := obj.(*appsv1.StatefulSet); ok {
+							updates++
+							if onUpdate != nil {
+								if err := onUpdate(updateCtx, cl, sts); err != nil {
+									return err
+								}
+							}
+						}
+						return cl.Update(updateCtx, obj, opts...)
+					},
+				})
+				reconciler = &HomeAssistantReconciler{Client: countingClient, Scheme: k8sClient.Scheme()}
+				Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+				Expect(getStatefulSet().Spec.Template.Annotations).To(HaveKeyWithValue(configHashAnnotationKey, "old"))
+				expireDebounce()
+			})
+
+			It("should roll out a changed hash once", func() {
+				setConfigMapHash("new")
+				Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+				Expect(getStatefulSet().Spec.Template.Annotations).To(HaveKeyWithValue(configHashAnnotationKey, "new"))
+				Expect(updates).To(Equal(1))
+
+				By("Reconciling again with the same hash")
+				expireDebounce()
+				Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+				Expect(updates).To(Equal(1))
+			})
+
+			It("should keep the changed hash and foreign annotations after an update conflict", func() {
+				onUpdate = func(updateCtx context.Context, cl client.WithWatch, sts *appsv1.StatefulSet) error {
+					if updates > 1 {
+						return nil
+					}
+					latest := &appsv1.StatefulSet{}
+					if err := cl.Get(updateCtx, client.ObjectKeyFromObject(sts), latest); err != nil {
+						return err
+					}
+					latest.Annotations["foreign.example/annotation"] = "preserve"
+					latest.Spec.Template.Annotations["foreign.example/pod-annotation"] = "preserve"
+					// The caller's update now carries a stale resourceVersion and conflicts.
+					return cl.Update(updateCtx, latest)
+				}
+				setConfigMapHash("new")
+				Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+				Expect(updates).To(Equal(2))
+
+				sts := getStatefulSet()
+				Expect(sts.Spec.Template.Annotations).To(HaveKeyWithValue(configHashAnnotationKey, "new"))
+				Expect(sts.Spec.Template.Annotations).To(HaveKeyWithValue("foreign.example/pod-annotation", "preserve"))
+				Expect(sts.Annotations).To(HaveKeyWithValue("foreign.example/annotation", "preserve"))
+			})
+
+			It("should not write back an older hash read before a conflict", func() {
+				setConfigMapHash("new")
+				reconciler.lastConfigHashSync.Store(client.ObjectKeyFromObject(ha).String(), time.Now())
+				onUpdate = func(updateCtx context.Context, cl client.WithWatch, sts *appsv1.StatefulSet) error {
+					if updates > 1 {
+						return nil
+					}
+					// The first read was stale: the new hash had already been rolled out.
+					latest := &appsv1.StatefulSet{}
+					if err := cl.Get(updateCtx, client.ObjectKeyFromObject(sts), latest); err != nil {
+						return err
+					}
+					latest.Spec.Template.Annotations[configHashAnnotationKey] = "new"
+					return cl.Update(updateCtx, latest)
+				}
+				ha.Spec.Version = "2024.2"
+				Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+				Expect(updates).To(Equal(2))
+				Expect(getStatefulSet().Spec.Template.Annotations).To(HaveKeyWithValue(configHashAnnotationKey, "new"))
+			})
+
+			It("should end on the newest hash after two quick changes", func() {
+				setConfigMapHash("new")
+				Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+				setConfigMapHash("newest")
+
+				By("Reconciling within the debounce window")
+				Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+				Expect(getStatefulSet().Spec.Template.Annotations).To(HaveKeyWithValue(configHashAnnotationKey, "new"))
+
+				By("Reconciling after the debounce window")
+				expireDebounce()
+				Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+				Expect(getStatefulSet().Spec.Template.Annotations).To(HaveKeyWithValue(configHashAnnotationKey, "newest"))
+			})
+		})
+
+		DescribeTable("should leave the pod template without a config hash",
+			func(suffix string, withConfiguration bool) {
+				ha := &hav1.HomeAssistant{
+					ObjectMeta: metav1.ObjectMeta{Name: resourceName + suffix, Namespace: namespace},
+					Spec:       hav1.HomeAssistantSpec{Version: "2024.1"},
+				}
+				Expect(k8sClient.Create(ctx, ha)).To(Succeed())
+				if withConfiguration {
+					Expect(k8sClient.Create(ctx, &hav1.HomeAssistantConfiguration{
+						ObjectMeta: metav1.ObjectMeta{Name: ha.Name + "-config", Namespace: namespace},
+						Spec: hav1.HomeAssistantConfigurationSpec{
+							HomeAssistantRef: hav1.HomeAssistantReference{Name: ha.Name},
+							Configuration:    "script: []\n",
+						},
+					})).To(Succeed())
+					configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+						Name: ha.Name + "-configuration", Namespace: namespace,
+					}}
+					Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
+				}
+				reconciler := &HomeAssistantReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+				Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+
+				By("Updating the StatefulSet for another reason")
+				ha.Spec.Version = "2024.2"
+				Expect(reconciler.reconcileStatefulSet(ctx, ha)).To(Succeed())
+
+				sts := &appsv1.StatefulSet{}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ha), sts)).To(Succeed())
+				Expect(sts.Spec.Template.Spec.Containers[0].Image).To(HaveSuffix(":2024.2"))
+				Expect(sts.Spec.Template.Annotations).NotTo(HaveKey(configHashAnnotationKey))
+			},
+			Entry("when there is no HomeAssistantConfiguration", "-hash-noconfig", false),
+			Entry("when the ConfigMap has no hash", "-hash-nohash", true),
+		)
 	})
 
 	Context("When hostNetwork is configured", func() {
