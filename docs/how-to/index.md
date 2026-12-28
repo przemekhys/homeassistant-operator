@@ -32,7 +32,6 @@ see the [explanations](../explanation/index.md).
 ## Operating
 
 - [Configure backups](configure-backups.md)
-- [Recover a native backup](recover-native-backup.md)
 - [Migrate an existing instance (experimental)](migrate-existing-instance.md)
 - [Resolve an unknown migration outcome](resolve-unknown-migration-outcome.md)
 - [Expose an instance with TLS](expose-with-tls.md)

@@ -56,8 +56,9 @@ compatibility matrix. See the
 
 These results do not qualify external databases, external backup agents or
 services, credential validity after restore, or MFA recovery. A successful
-backup observation does not prove recovery. For the manual, isolated procedure, see
-[recover a native backup](../how-to/recover-native-backup.md).
+backup observation does not prove recovery. In-place restore on an
+operator-managed instance has not been validated end to end; see
+[Home Assistant's restore instructions](https://www.home-assistant.io/common-tasks/general/backups/#to-restore-a-backup-on-your-current-system).
 
 <a id="experimental-migration-restore"></a>
 <a id="migration-backup-archive-validation"></a>

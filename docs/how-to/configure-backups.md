@@ -93,9 +93,11 @@ create off-cluster copies for you.
 
 ## Restore
 
-The operator does not automate restore operations. The documented recovery
-procedure uses a fresh, isolated Home Assistant Container, not an
-operator-managed instance. See [recover a native backup](recover-native-backup.md).
+The ordinary backup controller does not automate restore operations. Follow
+[Home Assistant's restore instructions](https://www.home-assistant.io/common-tasks/general/backups/#to-restore-a-backup-on-your-current-system).
+In-place restore on an operator-managed instance has not been validated
+end to end. Operator-managed configuration remains subject to reconciliation;
+see [resource ownership](../explanation/resource-ownership.md).
 
 ## Verify
 
