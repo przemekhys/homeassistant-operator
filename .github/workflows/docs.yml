@@ -87,7 +87,7 @@ jobs:
         run: zensical build --clean --strict
 
       # Documentation must stand on its own for anyone who clones this
-      # repository. References to tooling artefacts that live outside it are
+      # repository. References to planning artefacts that live outside it are
       # dead links for every contributor, so they are rejected outright.
       - name: Reject references to artefacts outside this repository
         run: ./hack/verify-docs-selfcontained.sh
