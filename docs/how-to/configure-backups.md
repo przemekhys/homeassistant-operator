@@ -86,28 +86,10 @@ this Secret, while deleting its namespace or the cluster does not.
 
 ## Getting backups off the cluster
 
-Home Assistant's own backups live on the same volume as the data they protect, so
-they survive a mistake but not a lost volume. Snapshotting that volume is a job
-for a cluster backup tool such as [Velero](https://velero.io/), which is outside
-this operator entirely:
-
-```sh
-# Install Velero with an S3-compatible backend
-velero install --provider aws --bucket my-ha-backups ...
-
-# Snapshot the instance's volume every night
-velero schedule create ha-daily \
-  --schedule="0 4 * * *" \
-  --include-namespaces default \
-  --selector app=home
-```
-
-!!! note "Not part of the supported API"
-    Velero is a third-party tool that this project does not ship or control. The
-    commands above reflect the state at the time of writing and may need
-    adjusting for a different Velero version or cluster setup.
-
-    **Tested with**: Velero 1.15.
+Backups stored on the same volume as Home Assistant do not protect against
+losing that volume. Keep a separate copy outside the cluster, and store the
+matching encryption key separately in a secure location. The operator does not
+create off-cluster copies for you.
 
 ## Restore
 
