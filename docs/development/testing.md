@@ -277,6 +277,63 @@ the chart/manager and creates the disposable source/target fixture. This
 separation prevents ordinary local e2e runs from accidentally operating a
 user's cluster.
 
+### Migration validation record
+
+These are historical test results, not a claim that every version or a
+released artifact is supported. The current policy is in the
+[compatibility reference](../reference/compatibility.md#migration-backup-archive-validation).
+
+- An isolated **2026.11.0** qualification used Home Assistant Container,
+  `backup.local`, a short-lived worker Job and a separate archive PVC. It
+  validated the historical `ha-container-2026.11.0-securetar-v3` profile.
+  Supervisor Apps, additional folders, external databases and external backup
+  agents were not qualified by this run.
+- **2026-12-13:** the packaged CLI migration E2E passed on **2026.12.2** in a
+  disposable k3d cluster (`HA_VERSION=2026.12.2 make test-e2e-migration-cli`),
+  including backup, upload, restore and verification through the operator and
+  worker Jobs.
+- **2026-12-23**, on migration branch commit `161ba04`, before integration
+  with the newer `dev`: a **2026.11.0** run reached `BackupReady` but remained
+  `Unknown` before restore and data verification because the fixture's restore
+  worker lacked permission to read the target. It was not retried in place.
+  After fixing fixture RBAC, a new cluster passed the full packaged CLI scenario
+  for **2026.11.0** (307.5 seconds). Separate fresh clusters also passed for
+  **2026.12.2** (303.0 seconds) and **2026.10.4** (302.7 seconds). The
+  2026.10.4 result does not add that version to the current target allowlist.
+- **2026-12-25**, after integration with `dev`: the packaged CLI scenario
+  passed for **2026.11.0** with uncommitted changes based on `66a39e8`
+  (301.219 seconds). The disposable cluster used an HTTPS source and a
+  fixture-specific CA trusted by the CLI, manager and workers. It covered
+  backup, upload, restore and restored-data verification. It did not repeat the
+  other versions after integration or establish a released artifact.
+
+The branch runs used that checkout's operator and worker images, the packaged
+CLI, Home Assistant Container, `backup.local` and fixture-owned resources.
+They do not establish compatibility with untested environments.
+
+In a separate archive qualification, the operation reached `BackupReady`,
+stopped its disposable source, lost operation status and its descriptor, and
+reconstructed readiness by authenticating the same PVC file in a read-only
+Job. Instrumented Home Assistant traffic contained exactly one backup
+generation request, sent over WebSocket, and no upload or restore. The test
+also checked allowed and denied NetworkPolicy clients, blocked source egress
+and worker RBAC without Secret list or watch access.
+
+### Migration adoption validation record
+
+Controller tests cover read-only adoption of manually prepared Floor, Area,
+Label, Scene, Script and storage Dashboard declarations against simulated Home
+Assistant responses. They do not establish end-to-end or version compatibility
+for every kind.
+
+On Home Assistant Container **2026.11.0**, a manually prepared Floor was
+tested end-to-end for conflict, restart, status reconstruction, disappearance
+and safe CR deletion. Related Area and Label objects, Scene, Script and storage
+Dashboard declarations were also tested for read-only adoption and safe CR
+deletion, including restart, status reconstruction, conflict and disappearance.
+The Floor scan and paused import were tested end-to-end; this does not
+establish scanner import for the other kinds.
+
 ### Migration waiting-state noise record
 
 - **2026-12-13:** a disposable k3d cluster ran the operator (chart defaults,

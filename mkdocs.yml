@@ -117,7 +117,9 @@ nav:
     - Model your house structure: how-to/model-house-structure.md
     - Install HACS-compatible extensions: how-to/install-community-repositories.md
     - Configure backups: how-to/configure-backups.md
+    - Recover a native backup: how-to/recover-native-backup.md
     - Migrate an existing instance (experimental): how-to/migrate-existing-instance.md
+    - Resolve an unknown migration outcome: how-to/resolve-unknown-migration-outcome.md
     - Expose with TLS: how-to/expose-with-tls.md
     - Enforce Pod Security Standards: how-to/enforce-pod-security.md
     - Verify signed releases: how-to/verify-signed-releases.md
@@ -141,6 +143,7 @@ nav:
     - Who owns the generated resources: explanation/resource-ownership.md
     - What spec.alpha means: explanation/alpha-lifecycle.md
     - The security model: explanation/security-model.md
+    - How migration works: explanation/migration.md
   - Ecosystem Guides:
     - Overview: ecosystem/index.md
     - Flux CD: ecosystem/flux.md

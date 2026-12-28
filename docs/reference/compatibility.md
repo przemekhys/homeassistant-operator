@@ -15,13 +15,11 @@ On Kubernetes 1.30–1.32, the migration CRD requires the default-enabled
 stable in Kubernetes 1.33. Clusters with that feature gate disabled cannot
 install the migration CRD.
 
-In profiles that enable the optional isolation webhook, migration workloads
-that use reserved proxy credentials require the Kubernetes Job and StatefulSet
-controllers to authenticate with their individual service accounts
-(`--use-service-account-credentials` on kube-controller-manager). The webhook
-then rejects credential-bound Pods created under a shared controller-manager
-identity. The homelab migration MVP does not require this webhook, NetworkPolicy
-or CNI probes, and does not claim cryptographic workload identity.
+The optional migration isolation webhook requires Kubernetes Job and
+StatefulSet controllers to use individual service accounts
+(`--use-service-account-credentials` on kube-controller-manager) for workloads
+using reserved proxy credentials. The trusted-homelab profile does not require
+this webhook, NetworkPolicy or CNI probes.
 
 ## Home Assistant
 
@@ -33,114 +31,94 @@ straight through to the image tag, and `stable` is the default.
 | `http:` managed through Home Assistant's API | **2026.8 and newer** |
 | `http:` managed in `configuration.yaml` | Older than 2026.8 |
 
+The operator probes the instance for API support; see
+[manage configuration](../how-to/manage-configuration.md#http-configuration-on-home-assistant-20268).
+
 ### Native backups
 
-Native `backup.local` creation, archive discovery, streamed protected-archive
-download, onboarding upload/info/restore, and a near-term automatic schedule
-were exercised against Home Assistant Container **2026.11.0**. Native recovery on fresh Container targets
-also preserved a Local To-do integration, entity identity, and item. A selected
-local recorder state was recovered when the database was included and was
-absent when it was excluded; the Local To-do file survived both cases.
+The native backup support policy covers Home Assistant Container **2026.11.0
+and newer** with operator **1.8.0 or newer**. We do not support earlier Home
+Assistant versions under this policy. They may work, but the minimum version
+at which native backups work has not been established. This is a support
+boundary, not a claim that the operator blocks older versions or that backups
+cannot work with them.
 
-It does not qualify Home Assistant OS Apps, external databases, external backup
-agents/services, credential validity after restore, MFA recovery, a full HA OS
-migration, or configuration-object adoption. The migration scan currently
-reports integrations as unsupported because the full secret-safe config-flow
-export and adoption protocol has not been verified.
-See [recover a native backup](../how-to/recover-native-backup.md) for the
-manual, isolated recovery procedure; a successful backup observation is not a
-claim that recovery has been verified.
+The operator could already configure a backup schedule before version 1.8.0.
+Version 1.8.0 added the documented native backup capabilities including
+one-shot requests, status observations and encryption-key retention. A support
+policy covering newer Home Assistant versions is not a guarantee that every
+future release has been tested.
 
-### Migration backup archive validation
+Native backup and recovery were tested on Home Assistant Container
+**2026.10.4**; this individual result does not establish an exhaustive
+compatibility matrix. See the
+[native backup validation record](../development/testing.md#native-backup-validation-record).
 
-The isolated qualification scenario exercises Home Assistant Container
-**2026.11.0**, `backup.local`, an actual short-lived worker Job and an independent
-archive PVC. Its validated profile is
-`ha-container-2026.11.0-securetar-v3`: outer TAR metadata version 2 and one
-encrypted Home Assistant SecureTar v3 gzip/TAR payload. Supervisor Apps,
-additional folders, external databases and external backup agents are not
-qualified by this result.
+These results do not qualify external databases, external backup agents or
+services, credential validity after restore, or MFA recovery. A successful
+backup observation does not prove recovery. For the manual, isolated procedure, see
+[recover a native backup](../how-to/recover-native-backup.md).
 
-Historical version-specific descriptors for **2026.11.0** and **2026.12.2**
-remain recognised when their bindings and validator evidence are complete.
-New archive validation identifies the format from the archive and its evidence,
-rather than accepting an archive solely because its version is listed. A
-read-only target check cannot prove runtime restore capability. 2026.11.0 is covered by the manual
-qualification above. 2026.12.2 passed the packaged CLI migration E2E on a
-disposable k3d cluster on 2026-12-13 (`HA_VERSION=2026.12.2 make
-test-e2e-migration-cli`), including protected-archive backup, upload, restore,
-and verification through the real operator and worker Jobs.
+<a id="experimental-migration-restore"></a>
+<a id="migration-backup-archive-validation"></a>
+### Migration compatibility
 
-The runs below were performed on the migration branch at commit `161ba04`,
-before integration with the newer `dev` branch. On 2026-12-23 the 2026.11.0 disposable-cluster run reached
-`BackupReady`, but did not complete restore or data verification: the restore
-worker could not read the target HomeAssistant through the test fixture's
-RBAC and the operation remained `Unknown`. After the fixture was given `get`
-access to that named target, a fresh run on a new k3d cluster passed the
-packaged CLI E2E for **2026.11.0** (307.5 seconds of test execution), including
-backup, upload, restore and restored-data verification. A fresh
-**2026.12.2** run also passed the full packaged CLI E2E on 2026-12-23
-(303.0 seconds of test execution). The failed run remains separate evidence
-and was not retried in place. On the same date, **2026.10.4**, which was not
-in the historical exact-version table, passed the same complete scenario on
-another disposable k3d cluster (302.7 seconds of test execution).
+Migration uses both format and capability checks **and** a target-version
+allowlist. Passing one check does not imply that the others will pass.
 
-These runs used that migration checkout's operator and worker image and the
-packaged CLI, with HA Container, `backup.local`, and fixture-owned resources.
-They do not establish compatibility with every version or with external
-backup agents, Supervisor Apps, or other untested environments. In particular,
-the integrated `dev` version uses a different source-profile read path and has
-now repeated the packaged CLI E2E for **2026.11.0** on 2026-12-25 with
-uncommitted changes based on `66a39e8` (301.219 seconds). That disposable
-cluster used a fixture-specific CA trusted by the CLI, manager and workers and
-an HTTPS source endpoint. This run covered the packaged CLI migration through
-backup, upload, restore and restored-data verification. It does not qualify the
-other versions again after integration or establish a released artifact.
+| What is checked | Current requirement |
+|---|---|
+| Source | The operator can read the source version and protected backup settings. The source version must have the comparable stable form `YYYY.M.P`. The observed settings and recovery key must match the approved backup scope. |
+| Target version | The declared target version must be in the operator's qualified version table: **2026.11.0** or **2026.12.2**. It must not be older than the source. |
+| Running target | Before restore, the operator checks that the running version matches the declaration and observes a restore route advertising POST. This read-only observation is not proof that restore will succeed. |
+| Archive | New archives are checked against the actual format and source evidence, not accepted solely because their version is listed. The detected profile is `ha-metadata-v2-securetar-v3-gzip-tar-v1`: outer TAR metadata version 2 and an authenticated SecureTar v3 gzip/TAR payload. |
 
-The target version must be listed in the operator's qualified version table.
-The restore decision also compares normalised stable `YYYY.M.P` source and target
-versions and rejects an older target, custom tags and prereleases. Comparison
-alone does not establish archive or restore compatibility. Real backup and
-restore evidence is still required for an additional qualified version.
+Custom tags and prereleases are not comparable stable versions and cannot pass
+the version checks. `ha-operator-migrate version --output json` reports the
+qualified versions for that CLI; use the CLI from the same release as the
+operator.
 
-Preflight reports `Pass`, `Fail`, or `Unknown` per check, with stage and reason.
-Before backup the missing archive is `Unknown` / `ArchivePending`, not a
-validated archive. The command availability check may remain `Unknown` for a
-single backup attempt only after explicit acknowledgement and independently
-required checks. A timeout or unknown dispatch outcome does not permit an
-automatic retry. Historical version-specific descriptors are not rewritten;
-their profile and validator must match their bound evidence. Missing or
-incomplete evidence is not sufficient for restore.
-When the accepted dispatch receipt and source evidence remain complete, but
-the original immutable descriptor has missing validation fields, a read-only
-worker may revalidate the existing archive and publish a separate immutable
-descriptor bound to the same request. Contradictory identities or digests are
-not repaired this way; the original descriptor is never overwritten.
-New backup receipts record the source version independently before dispatch,
-and archive metadata must match it. Historical receipts without that version
-cannot establish this binding and are blocked pending independent
-revalidation; their immutable descriptors are not rewritten. An automated
-revalidation path for a missing historical source-version observation is not
-implemented.
+Older descriptors using the version-specific profiles for **2026.11.0** and
+**2026.12.2** remain recognised when their bindings and validation evidence
+are complete. A recognised format or a listed target version alone does not
+prove that a backup can be restored or that integrations will work afterwards.
 
-A controller older than backup-command acknowledgement cannot resume an
-accepted request that includes that acknowledgement. Older releases also
-cannot validate the 2026.12.2 archive profile or the detected-format profile
-`ha-metadata-v2-securetar-v3-gzip-tar-v1`. In particular, a descriptor written
-with the detected-format profile may be rejected after rollback even when its
-source version was previously qualified. Rollback compatibility for new
-source-version receipt bindings and revalidated descriptors is not established.
-Preserve the migration and its
-evidence and return to a compatible operator release; do not remove accepted
-history or retry a backup to force a downgrade.
+The available migration evidence covers Home Assistant Container and
+`backup.local` in disposable environments. Migration from Home Assistant OS,
+including Apps and their data, is not qualified. Additional folders, external
+databases and external backup agents are also outside the qualified scope;
+the evidence does not cover every Home Assistant version. The
+[migration validation record](../development/testing.md#migration-validation-record)
+distinguishes tests on the migration branch from tests after integration; it
+does not establish a released artifact.
 
-The worker binds the accepted request to the exact HA job/backup ID and agent,
-persists final source evidence before downloading, and authenticates the full
-local payload, including its final tag. It checks gzip CRC, TAR structure and
-metadata against the observed source result without extracting plaintext.
-SHA-256 and size cover the same locally reopened file. Neither a hash alone nor
-source-side recovery-key checking establishes local archive validity. The outer
-metadata is not described as cryptographically signed.
+Preflight reports `Pass`, `Fail` or `Unknown`. A required unknown check can
+block its stage; before backup, `archive-profile` can be `Unknown` with
+`ArchivePending`. An unconfirmed backup command requires explicit
+acknowledgement for one attempt and does not waive other required checks.
+See [how migration checks and approvals work](../explanation/migration.md#checks-and-approvals-have-different-jobs).
+
+#### Existing evidence and downgrade compatibility
+
+| Case | Compatibility |
+|---|---|
+| Historical descriptor with a supported version-specific profile | Recognised only with matching bindings, profile, validator and complete evidence. |
+| Descriptor missing validation fields | A read-only worker can publish a separate validated descriptor only when the original accepted receipt and source evidence are complete. Contradictory identities or digests are not repaired. |
+| Historical receipt without a source version | Blocked pending independent revalidation; automated revalidation of this missing observation is not implemented. |
+| Accepted request with backup-command acknowledgement | A controller predating acknowledgement cannot resume it. |
+| Detected-format or 2026.12.2 descriptor on an older controller | The older controller may reject it, including after a downgrade. Compatibility with new source-version receipt bindings and revalidated descriptors is not established. |
+| Accepted request with explicit archive StorageClass | An operator predating StorageClass selection cannot resume it. |
+
+Preserve the operation and its evidence and return to a compatible operator
+version. Do not edit accepted history or retry a backup to force a downgrade.
+
+#### Archive limits
+
+The worker validates the archive against the source evidence, including its
+metadata, authenticated payload, gzip CRC and TAR structure. A hash or
+source-side recovery-key check alone is not sufficient. The outer metadata is
+not described as cryptographically signed. See
+[how migration works](../explanation/migration.md#why-an-archive-needs-more-than-a-checksum).
 
 | Bound | Limit |
 |-------|-------|
@@ -154,19 +132,8 @@ metadata is not described as cryptographically signed.
 
 Absolute/traversing paths, duplicate entries, links, unsupported entry types,
 GNU TAR extensions and unrecognised metadata are rejected. Standard PAX
-path/size/time fields are accepted. Worker Jobs use `Never`, zero backoff and no
-history TTL. A recreated descriptor cannot reuse a previous Job's success:
-the validation Pod's termination message binds the exact descriptor UID and
-archive digest. Recovery-key references pin Secret UID and resourceVersion;
-neither key values nor key hashes are recorded in evidence.
-
-The qualification test reached `BackupReady`, stopped its disposable source,
-lost operation status and the descriptor, and reconstructed readiness by
-authenticating the same file from the PVC in another read-only Job. Instrumented
-HA traffic contained exactly one backup-generation request and no upload or
-restore. Generation uses HA's WebSocket API, not an HTTP POST. Network-policy
-enforcement was checked with allowed and denied clients and blocked source
-egress; worker RBAC did not permit listing or watching Secrets.
+path/size/time fields are accepted. Worker Jobs use `Never`, zero backoff and
+no history TTL.
 
 `BackupReady` describes a verified restore input, not a successful restore or
 working integrations. Backup settings and key stability remain an explicit
@@ -175,86 +142,48 @@ operational requirement, not an atomic HA lock.
 #### Trusted-homelab migration scope
 
 Migration execution is an experimental, default-off profile for one trusted
-Kubernetes cluster. It was exercised with Home Assistant Container **2026.11.0**,
-the versions listed above, a fresh target PVC, and manual source stop and traffic
-cutover. It uses bounded internal HTTP for target verification; that transport
-does not provide mTLS or confidentiality and is not suitable for shared or
-untrusted clusters.
-
-The supported CLI path is `scan`, `import`, `preflight`, bound stage
-`approve`, `status`, `verify`, and `cancel`. `verify` reads
-the controller-published result rather than opening HA's port directly.
-`resume` and `manual-cutover` are separate approvals. The operator never
-changes source replicas or routing.
-
-External-backup observation, diagnostic export, the packaged full CLI E2E
-runner, release artifacts/signatures, and the complete acceptance matrix remain
-unqualified or deferred. This profile does not qualify HA OS, external
-databases or backup agents, shared-cluster isolation, automatic rollback, or
-automatic traffic cutover.
+Kubernetes cluster. Target verification uses internal HTTP without mTLS or
+confidentiality; it is not suitable for shared or untrusted clusters.
+Automatic rollback and automatic traffic cutover are not supported.
+Backup-outcome observation and the full acceptance matrix remain experimental.
+The release pipeline packages migration CLI binaries and their guide with
+signed checksums; see [verify signed releases](../how-to/verify-signed-releases.md).
+For the tested scope, see the
+[migration validation record](../development/testing.md#migration-validation-record).
 
 ### Migration CLI and operator version
 
 The migration CLI (`ha-operator-migrate`) is supported only with the operator
 release of the same tag and commit; mixing versions is unsupported. The packaged
-CLI reports its operator version, commit and HA profile through
-`ha-operator-migrate version`, and those values must match the installed
-operator's `appVersion` and commit. The qualified Home Assistant version remains
-Container **2026.11.0** (see above). Pre-publication local artifacts are not a
-versioned release and must not be presented as one.
-
-### Experimental migration restore
-
-One full disposable-cluster scenario passed on HA Container **2026.11.0** with
-an independent archive PVC, an isolated one-shot worker and a fresh target. It
-proved exactly one backup generation, upload and restore request; source stop;
-restored token/data verification; then separate `resume` and `manual-cutover`
-approvals. The target Core restart during restore was included. This does not
-qualify HA OS, external databases/agents, MFA recovery, a production network
-policy setup, or automatic traffic cutover.
-
-Archive PVCs, archive descriptors, worker Jobs/receipts and migration-created
-credentials are owned by `HomeAssistantMigration`. Cancellation or deletion
-stops local worker Pods before their finalizer permits garbage collection. An
-already accepted Home Assistant request is not rolled back. `Unknown` must be
-resolved by observation of bound evidence or explicitly aborted; it must not be
-retried as a new mutation.
+CLI reports its version, commit and HA profile through
+`ha-operator-migrate version`. Use the matching operator release; local
+development artifacts are not a versioned release.
 
 ### Migration adoption
 
-The scanner currently qualifies only complete, unambiguous Floor objects for
-import; production migration backup and restore remain disabled. Read-only adoption of manually prepared Floor,
-Area, Label, Scene, Script and storage Dashboard resources is covered by
-controller tests against simulated HA responses; it does not establish full
-end-to-end or version compatibility for all kinds. A manually prepared Floor
-was additionally tested end-to-end on HA Container **2026.11.0**, including
-conflict, restart, status reconstruction, disappearance and safe CR deletion.
-Read-only adoption and safe CR deletion of manually prepared related Area and
-Label objects, Scene, Script and storage Dashboard were also tested on that
-version, including restart, status reconstruction, conflict, disappearance and
-safe CR deletion. The scan and paused import of Floor were tested end-to-end; import of
-the other kinds remains unsupported.
-Automation and Integration remain blocked
-when their full managed configuration cannot be verified. Adoption never
-enables update or delete in HA; removing an imported CR leaves the HA object in
-place, including when the migration owner is garbage-collected. See the
-[migration guide](../how-to/migrate-existing-instance.md) for approval and
-current limitations.
+| Resource | Current scope |
+|---|---|
+| Floor | The scanner can mark complete, unambiguous floors as importable. Import creates paused declarations. |
+| Integration | The scanner marks entries with an ID as unsupported; entries without an ID are incomplete. Adoption remains blocked because complete configuration cannot be verified. |
+| Area, Label, Scene, Script and storage Dashboard | Read-only adoption of manually prepared resources is covered by controller tests; the scanner does not import these kinds. |
+| Automation | Adoption remains blocked when its complete managed configuration cannot be verified; the scanner does not import it. |
 
-The operator detects which of the two applies at runtime, on every reconcile, so
-upgrading or rolling back Home Assistant needs no change on your side. See
-[manage configuration](../how-to/manage-configuration.md#http-configuration-on-home-assistant-20268).
+Adoption does not enable normal updates or deletion in Home Assistant. For
+ownership boundaries, see
+[who owns the generated resources](../explanation/resource-ownership.md#migration-resources).
+The [adoption validation record](../development/testing.md#migration-adoption-validation-record)
+distinguishes controller and end-to-end coverage.
 
 ## Container image architectures
 
 The operator image is published for `linux/arm64`, `linux/amd64`, `linux/s390x`
-and `linux/ppc64le`.
+and `linux/ppc64le`. The migration CLI is packaged separately for Linux
+`amd64` and `arm64`.
 
 ## Optional cluster components
 
-None of these are required to install the operator. Each one unlocks a feature,
-and its absence is reported as a status condition rather than an error — see
-[the reconciliation model](../explanation/reconciliation-model.md).
+These components affect particular features or workloads. They are not all
+required to install the operator; their absence has the effects listed below.
 
 | Component | Needed for | Without it |
 |-----------|-----------|------------|
