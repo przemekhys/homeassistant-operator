@@ -19,6 +19,7 @@ operator has any special support for these tools.
 |-------|----------------|
 | **[Flux CD](flux.md)** | Deploying the operator and its resources from Git, and auto-updating the Home Assistant image with a policy you control |
 | **[External secret management](secrets-management.md)** | Sourcing Home Assistant's secrets from External Secrets Operator, Sealed Secrets or Vault instead of `kubectl create secret` |
+| **[Kyverno](kyverno.md)** | Verifying operator image signatures at admission time |
 | **[hass_ingress](hass-ingress.md)** | Putting an independently deployed Kubernetes application in the Home Assistant sidebar behind Home Assistant authentication |
 
 ## What belongs here
@@ -37,7 +38,5 @@ A tool does **not** qualify if:
 
 Some third-party tools appear inside a how-to guide rather than here, because
 they are one way of finishing a task rather than a topic of their own — cluster
-backups in [configure backups](../how-to/configure-backups.md), and admission
-policy in [verify signed releases](../how-to/verify-signed-releases.md). Those
-sections carry the same support boundary as a full page: where the content sits
-does not change what it promises.
+backups in [configure backups](../how-to/configure-backups.md), for example.
+Those sections carry the same support boundary as a full page.
