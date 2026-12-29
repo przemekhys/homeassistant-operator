@@ -46,7 +46,11 @@ cluster.
 !!! warning "Protect persistent data"
     By default, deleting the `HomeAssistant` resource can delete its PVC and,
     depending on the StorageClass reclaim policy, its data. To retain the PVC,
-    set `spec.storage.retainPVC: true` before deleting the instance. See
+    set `spec.storage.retainPVC: true` and wait for reconciliation before
+    deleting the instance. Check `kubectl get pvc home-data -o yaml` and
+    confirm that `metadata.ownerReferences` no longer contains the UID shown by
+    `kubectl get ha home -o jsonpath='{.metadata.uid}'`. Review any other
+    owner references too; they can independently affect PVC garbage collection. See
     [keep the data when the resource is deleted](configure-instance.md#keep-the-data-when-the-resource-is-deleted).
 
 ```sh
