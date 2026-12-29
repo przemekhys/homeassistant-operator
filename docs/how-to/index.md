@@ -26,6 +26,7 @@ see the [explanations](../explanation/index.md).
 - [Manage scenes](manage-scenes.md)
 - [Manage scripts](manage-scripts.md)
 - [Register integrations](register-integrations.md)
+- [Configure a multi-step integration](configure-multi-step-integration.md)
 - [Model your house structure](model-house-structure.md)
 - [Install HACS-compatible extensions](install-community-repositories.md)
 

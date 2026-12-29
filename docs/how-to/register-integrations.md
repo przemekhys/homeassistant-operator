@@ -17,11 +17,11 @@
 
 ## MQTT example
 
-```yaml
-# 1. Deploy broker (e.g. via Helm)
-# helm install mosquitto eclipse-mosquitto/mosquitto
+Create `mqtt-credentials` in the same namespace as the integration resource,
+with `username` and `password` keys. Save the following manifest as
+`mqtt-integration.yaml`, adjusting the instance name and broker address:
 
-# 2. Register integration
+```yaml
 apiVersion: ha.homeassistant.io/v1
 kind: HomeAssistantIntegration
 metadata:
@@ -45,6 +45,18 @@ spec:
         key: password
 ```
 
+Apply it and inspect the result:
+
+```sh
+kubectl apply -f mqtt-integration.yaml
+kubectl get haint mqtt
+kubectl describe haint mqtt
+```
+
+`Ready=True` means the operator has created or adopted an entry. Check the
+integration in Home Assistant as well. If it is not ready, inspect the condition
+reason; see the [conditions reference](../reference/conditions.md#homeassistantintegration).
+
 ## Recorder example
 
 ```yaml
@@ -65,143 +77,20 @@ spec:
 
 ## Multi-step Config Flows
 
-Some integrations ask more than one question: a first form chooses a connection
-type, or a menu chooses how to sign in, and the next form asks for the details.
-Answer these steps in `spec.steps`, keyed by the `step_id` Home Assistant reports:
+For forms and menus requiring multiple answers, see
+[configure a multi-step integration](configure-multi-step-integration.md).
 
-- a **menu** step takes `menuOption`, the option to choose;
-- a **form** step takes `configuration`, with the same value types as
-  `spec.configuration` (`value`, `jsonValue`, `secretKeyRef`, `fileSecretKeyRef`).
-  A form step with neither field submits a form that has no fields.
-
-`spec.configuration` answers the first step, whatever its `step_id`. You can answer
-the first step in `spec.steps` instead, but not in both: the API server rejects a
-non-empty `configuration` next to a step called `user`, the usual first step, and
-the operator reports the conflict for any other name.
-
-The step IDs and field names come from the integration's Config Flow. To find
-them, start the flow by hand with the REST API and read `step_id`, `type`,
-`data_schema` and `menu_options` from each response:
-
-```sh
-curl -s -X POST -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" \
-  -d '{"handler": "unifiprotect"}' https://<HA_HOST>/api/config/config_entries/flow
-```
-
-Delete the flow afterwards with
-`curl -s -X DELETE -H "Authorization: Bearer <TOKEN>" https://<HA_HOST>/api/config/config_entries/flow/<FLOW_ID>`.
-
-### A form followed by a form
-
-The Omnik Inverter integration first asks for the connection type, then for the
-TCP settings. Numeric fields take a `jsonValue` so Home Assistant receives a number:
-
-```yaml
-apiVersion: ha.homeassistant.io/v1
-kind: HomeAssistantIntegration
-metadata:
-  name: omnik-inverter
-spec:
-  homeAssistantRef:
-    name: home
-  domain: omnik_inverter
-  steps:
-    - stepId: user
-      configuration:
-        type:
-          value: TCP
-    - stepId: setup_tcp
-      configuration:
-        name:
-          value: Omnik
-        host:
-          value: "192.0.2.10"
-        serial:
-          jsonValue: "123456789"
-```
-
-### A menu followed by a form
-
-UniFi Protect opens with a menu that chooses between a full login and an API
-key, then asks for the console's details:
-
-```yaml
-apiVersion: ha.homeassistant.io/v1
-kind: HomeAssistantIntegration
-metadata:
-  name: unifiprotect
-spec:
-  homeAssistantRef:
-    name: home
-  domain: unifiprotect
-  steps:
-    - stepId: user
-      menuOption: full
-    - stepId: full
-      configuration:
-        host:
-          value: "192.0.2.1"
-        port:
-          jsonValue: "443"
-        verify_ssl:
-          jsonValue: "false"
-        username:
-          value: homeassistant
-        password:
-          secretKeyRef:
-            name: unifi-credentials
-            key: password
-        api_key:
-          secretKeyRef:
-            name: unifi-credentials
-            key: api-key
-```
-
-### When a step fails
-
-The `Ready` condition names the step and the error keys Home Assistant returned,
-for example `Home Assistant rejected config flow step "setup_tcp": base=cannot_connect`.
-Free text is withheld, because it can contain submitted values; look in the Home
-Assistant log for it.
-
-Each step is submitted once per flow. If Home Assistant asks for the same step
-again, or for one that `spec.steps` does not list, the operator aborts the flow and
-starts a new one after 30 seconds. The delay doubles with every failure, up to one
-hour. Changing the spec or a referenced Secret tries again at once.
-
-### When the outcome is unknown
-
-If the connection is lost after a step was submitted, or no answer arrives within two
-minutes, Home Assistant may or may not have created the config entry. The operator then reports
-`ConfigFlowOutcomeUnknown` and stops: it neither repeats the flow nor adopts an entry.
-
-1. Look in Home Assistant under **Settings → Devices & services** for a new entry.
-2. Delete that entry if you want the operator to create its own. Leave it if you want
-   the operator to adopt it.
-3. Change the spec or a referenced Secret, or delete and re-create the
-   `HomeAssistantIntegration`. The operator then continues.
-
-### Adopted entries
-
-If the domain already has one config entry that no other `HomeAssistantIntegration`
-holds, the operator adopts it instead of running a flow. With several it does not
-choose, and reports `AdoptionAmbiguous`.
-
-`status.entryOrigin` shows whether an entry was `Created` by the operator or
-`Adopted`. With `spec.steps`, the operator never deletes an entry it did not create,
-which includes entries recorded before `entryOrigin` existed:
-
-- When the configuration changes, it keeps the entry and reports `AdoptedEntryKept`.
-  Delete the entry in Home Assistant to let the operator create a new one, or revert
-  the change.
-- When you delete the `HomeAssistantIntegration`, the entry stays in Home Assistant.
-
-This protection only applies while `spec.steps` is set. Without it, the operator
-replaces and deletes adopted entries too.
+<a id="a-form-followed-by-a-form"></a>
+<a id="a-menu-followed-by-a-form"></a>
+<a id="when-a-step-fails"></a>
+<a id="when-the-outcome-is-unknown"></a>
+<a id="adopted-entries"></a>
+That guide includes examples, recovery from an unknown outcome and the different
+handling of adopted entries.
 
 ## Reconfiguring
 
-To change the integration configuration, update `spec.configuration` or `spec.steps`. The operator detects the hash change, removes the existing config entry, and runs a new Config Flow. A changed Secret has the same effect. With `spec.steps`, only an entry the operator created is replaced; see [adopted entries](#adopted-entries).
+To change the integration configuration, update `spec.configuration` or `spec.steps`. The operator detects the hash change, removes the existing config entry, and runs a new Config Flow. A changed Secret has the same effect. With `spec.steps`, only an entry the operator created is replaced; see [adopted entries](configure-multi-step-integration.md#adopted-entries-and-later-changes).
 
 ```sh
 kubectl patch haint mqtt --type=merge \
@@ -212,26 +101,47 @@ kubectl patch haint mqtt --type=merge \
     Many integrations refuse a second entry for the same device, so the operator has to
     delete the old entry first. If a step of the new flow then fails, the integration
     is not configured until a later flow succeeds. With `spec.steps` the condition
-    message says that the previous entry was removed.
+    message says that the previous entry was removed. Without `spec.steps`,
+    this can also remove an adopted entry. Consider a backup before changing
+    the configuration.
 
 ## Limitations
 
-- Config Flows made of forms and menus are supported, through `spec.configuration`
-  and [`spec.steps`](#multi-step-config-flows). Generic Camera's `user_confirm`
-  preview step is confirmed automatically.
-- Flows that ask for the same step more than once, such as "add another device", are
-  not supported: `spec.steps` holds one answer per `step_id`
-- Steps that wait on something outside the flow, such as an OAuth login, a progress
-  step, or physical device interaction (ZHA, Zigbee2MQTT), are not automatable
-- The operator passes `spec.configuration` values as-is; field names must match what HA expects for that domain
+- A form can contain multiple fields. Without `spec.steps`, the operator submits
+  `spec.configuration` to the first step; it cannot generally answer another
+  form or a menu. With [`spec.steps`](#multi-step-config-flows), it can answer
+  multiple distinct form and menu steps, with at most 10 entries in `spec.steps`.
+  A flow that immediately creates an entry needs no answers.
+- Each `step_id` can be answered only once per flow. If Home Assistant returns
+  to a previously answered step, including when it rejects a form, the operator
+  stops that flow rather than submitting another answer.
+- In the multi-step path, flow response types other than form, menu,
+  `create_entry` and `abort` are not supported. For example, an external
+  authorisation or progress step cannot be completed by the operator. Device
+  setup requiring interaction outside the flow may still require manual action;
+  support depends on the integration's actual flow.
+- Generic Camera's `user_confirm` form can be confirmed automatically when its
+  schema matches the expected required Boolean `confirmed_ok` field. In the
+  multi-step path, an explicit `spec.steps` answer takes precedence.
+- Field names must match what Home Assistant expects. `value` and
+  `secretKeyRef` provide text; `jsonValue` is decoded as JSON and
+  `fileSecretKeyRef` uploads a file for a supported field.
 
 ## Deleting an integration
+
+Deleting the resource can also remove the integration entry and its entities
+from Home Assistant. Consider a backup before proceeding.
+
+- With `spec.steps`, the operator removes the entry only if it created it.
+  Adopted entries and entries with an unknown origin remain.
+- Without `spec.steps`, the operator can also remove an adopted entry.
 
 ```sh
 kubectl delete haint mqtt
 ```
 
-The finalizer calls `DELETE /api/config/config_entries/entry/{entryID}` before removing the CR. With `spec.steps`, it does so only for an entry the operator created. If HA is unavailable, the finalizer completes anyway (best-effort).
+If Home Assistant is unavailable, the Kubernetes resource can still be removed
+while the integration entry remains. Check Home Assistant to confirm the result.
 
 ## Verify
 
