@@ -9,9 +9,9 @@ operator has any special support for these tools.
 
 !!! note "Not part of the supported API"
     Unlike the rest of this documentation, these guides are **not** part of the
-    operator's supported API. Each one names the tool versions it was checked
-    against; a different version may need adjusting. They will not be updated in
-    step with those tools' releases.
+    operator's supported API. Guides identify tested tool versions where known
+    and call out unverified examples; a different version may need adjusting.
+    They will not be updated in step with those tools' releases.
 
 ## Available guides
 
@@ -19,6 +19,7 @@ operator has any special support for these tools.
 |-------|----------------|
 | **[Flux CD](flux.md)** | Deploying the operator and its resources from Git, and auto-updating the Home Assistant image with a policy you control |
 | **[External secret management](secrets-management.md)** | Sourcing Home Assistant's secrets from External Secrets Operator, Sealed Secrets or Vault instead of `kubectl create secret` |
+| **[Metrics collection](metrics-collection.md)** | Scraping operator metrics with Prometheus or OpenTelemetry Collector |
 | **[Kyverno](kyverno.md)** | Verifying operator image signatures at admission time |
 | **[hass_ingress](hass-ingress.md)** | Putting an independently deployed Kubernetes application in the Home Assistant sidebar behind Home Assistant authentication |
 
@@ -33,8 +34,7 @@ A tool does **not** qualify if:
   [how-to guides](../how-to/index.md);
 - the integration amounts to "it works, because these are ordinary Kubernetes
   resources" — there is nothing to write;
-- nobody has actually tried it. A page without verified versions breaks the one
-  promise these guides make.
+- its limitations and any missing verification cannot be clearly stated.
 
 Some third-party tools appear inside a how-to guide rather than here, because
 they are one way of finishing a task rather than a topic of their own — cluster

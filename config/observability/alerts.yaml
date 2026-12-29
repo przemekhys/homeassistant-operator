@@ -2,8 +2,8 @@
 #
 # This file is a portable Prometheus rule file (not a Kubernetes CRD), so it can
 # be loaded directly by Prometheus or wrapped in a PrometheusRule for the
-# Prometheus Operator. See docs/reference/conditions.md for both installation
-# paths.
+# Prometheus Operator. See docs/ecosystem/metrics-collection.md for both
+# installation paths.
 #
 # Source of truth is the operator's own gauge, derived from status.conditions:
 #   homeassistant_operator_resource_condition{kind,namespace,name,condition,status}

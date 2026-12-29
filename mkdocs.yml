@@ -147,6 +147,7 @@ nav:
     - Overview: ecosystem/index.md
     - Flux CD: ecosystem/flux.md
     - External secret management: ecosystem/secrets-management.md
+    - Collect operator metrics: ecosystem/metrics-collection.md
     - Verify images with Kyverno: ecosystem/kyverno.md
     - Expose Kubernetes applications in Home Assistant: ecosystem/hass-ingress.md
   - For Contributors:

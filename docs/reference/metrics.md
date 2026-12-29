@@ -222,6 +222,18 @@ no series and `homeassistant_operator_resource_observer_synced` is `0`.
 Each condition publishes three series (one per status value) so comparisons are
 simple: `status="true"` is `1` when the condition is true and `0` otherwise. A
 missing or stale `Ready` is published as `status="unknown"`, never as `true`.
+No other condition type is invented.
+
+Values come from `status.conditions` in the manager cache; scrapes do not read
+the API or parse logs. `reason`, `message`, UID and generation are not labels;
+the condition itself carries the reason and message. A deleted resource
+disappears after the next snapshot. A re-created resource is rebuilt from its
+current conditions; a restarted observer starts with an empty snapshot.
+
+Each operator replica publishes its own snapshot independently of leader
+election. Series are scoped to the operator cache's configured namespaces; no
+series are produced outside `WATCH_NAMESPACES`. A missing scrape or incomplete
+snapshot is missing telemetry, not evidence that resources are healthy.
 
 ## Cardinality
 

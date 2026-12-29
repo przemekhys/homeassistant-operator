@@ -384,8 +384,8 @@ one day. The only age information in the resource itself is the condition's
 
 These windows are **operational thresholds, not service-level objectives**: they damp
 normal reconciliation and are not a guarantee, an SLO or a supported availability target.
-The same windows and their tuning are described in
-[Status conditions](conditions.md#installing-alerts-and-the-dashboard).
+For installation and tuning, see
+[metrics collection](../ecosystem/metrics-collection.md#install-example-alerts-and-dashboard).
 
 Two further distinctions matter when the state persists:
 
