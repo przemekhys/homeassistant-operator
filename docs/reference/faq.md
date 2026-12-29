@@ -25,10 +25,13 @@ input. See
 ## Will a configuration change restart Home Assistant?
 
 Only if the change touches something Home Assistant cannot reload at runtime.
-Automations, scripts, scenes, groups, logger, timers, counters and the `input_*`
-helpers reload in place; `homeassistant:` and `mqtt:` need a restart, and so do
-`template:` and `zone:`, which the operator does not reload in place. If one change touches both
-kinds, the operator restarts. See
+Automations, scripts, scenes, the `input_*` helpers, timers, counters, zones and
+persons reload in place; `template:` and `group:` use
+`homeassistant.reload_all` once their integration is already loaded. Under
+`homeassistant:`, `name`, `time_zone`, `auth_providers`, `auth_mfa_modules` and
+`packages` need a new process. `logger:`, `http:` on older Home Assistant
+versions, the first `template:`/`group:` section, and other sections without a
+reload service also restart. See
 [hot reload versus restart](../explanation/reload-vs-restart.md).
 
 ## Can I still use the Home Assistant UI?

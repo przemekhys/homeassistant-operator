@@ -10,8 +10,11 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -25,8 +28,10 @@ const (
 
 // Client is a client for Home Assistant API
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
+	baseURL             string
+	httpClient          *http.Client
+	wsReadLimit         int64
+	requireSecureSource bool
 }
 
 // NewClient creates a new Home Assistant API client
@@ -34,14 +39,57 @@ func NewClient(baseURL string) *Client {
 	return &Client{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
 		httpClient: &http.Client{
-			Timeout: defaultTimeout,
-			Transport: instrumentTransport(&http.Transport{
-				TLSHandshakeTimeout:   10 * time.Second,
-				ResponseHeaderTimeout: 20 * time.Second,
-				ExpectContinueTimeout: 1 * time.Second,
-			}),
+			Timeout:   defaultTimeout,
+			Transport: instrumentTransport(newTransport(20 * time.Second)),
 		},
 	}
+}
+
+func newTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	return &http.Transport{
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: responseHeaderTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+// ForSlowRequests returns a client for the same Home Assistant whose requests may
+// take up to limit to be answered. Connecting stays limited as in NewClient. The
+// client it is called on does not change.
+func (c *Client) ForSlowRequests(limit time.Duration) *Client {
+	transport := newTransport(limit)
+	// NewClient bounds the dial only through the request timeout, which is longer here.
+	transport.DialContext = (&net.Dialer{Timeout: defaultTimeout}).DialContext
+	transport.ForceAttemptHTTP2 = true // a custom dialer turns it off
+	// The client is short-lived, so it must not leave idle connections behind.
+	transport.DisableKeepAlives = true
+	return &Client{
+		baseURL:    c.baseURL,
+		httpClient: &http.Client{Timeout: limit, Transport: instrumentTransport(transport)},
+	}
+}
+
+// NewMigrationSourceReadClient prevents redirects from moving a source token to
+// an endpoint other than the one bound to the migration.
+func NewMigrationSourceReadClient(baseURL string) *Client {
+	c := NewClient(baseURL).WithTimeout(10 * time.Second)
+	c.requireSecureSource = true
+	c.httpClient.Transport = secureSourceTransport{next: c.httpClient.Transport}
+	// Bound every WebSocket message, including the unauthenticated greeting.
+	c.wsReadLimit = 4 << 20
+	c.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return c
+}
+
+type secureSourceTransport struct{ next http.RoundTripper }
+
+func (t secureSourceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" {
+		return nil, fmt.Errorf("migration source requires HTTPS")
+	}
+	return t.next.RoundTrip(req)
 }
 
 // WithTimeout sets a custom timeout for the HTTP client
@@ -503,6 +551,12 @@ func (c *Client) LoginWithCredentials(
 func (c *Client) wsAuthConnect(ctx context.Context, token string) (conn *websocket.Conn, err error) {
 	start := time.Now()
 	defer func() { observeWebSocketOperation(ctx, operationAuth, start, err) }()
+	if c.requireSecureSource {
+		u, parseErr := url.Parse(c.baseURL)
+		if parseErr != nil || u.Scheme != "https" || u.Host == "" {
+			return nil, &Error{Type: ErrorTypeHTTP, Message: "migration source requires HTTPS"}
+		}
+	}
 
 	wsURL := strings.Replace(c.baseURL, "http://", "ws://", 1)
 	wsURL = strings.Replace(wsURL, "https://", "wss://", 1)
@@ -525,6 +579,9 @@ func (c *Client) wsAuthConnect(ctx context.Context, token string) (conn *websock
 		return nil, &Error{Type: ErrorTypeHTTP, Message: "failed to connect to websocket", Err: err}
 	}
 
+	if c.wsReadLimit > 0 {
+		conn.SetReadLimit(c.wsReadLimit)
+	}
 	// Set deadlines from context or fallback to defaultTimeout
 	deadline, ok := ctx.Deadline()
 	if !ok {
@@ -1065,32 +1122,36 @@ func (c *Client) CheckConfig(ctx context.Context, token string) error {
 		// Check for "errors" field (array)
 		if errors, ok := resultObj["errors"].([]interface{}); ok && len(errors) > 0 {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation errors: %v", errors),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation errors: %v", errors),
+				InvalidConfiguration: true,
 			}
 		}
 
 		// Check for "errors" field (string)
 		if errorStr, ok := resultObj["errors"].(string); ok && errorStr != "" {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation error: %s", errorStr),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation error: %s", errorStr),
+				InvalidConfiguration: true,
 			}
 		}
 
 		// Check for "error" field (string)
 		if errorStr, ok := resultObj["error"].(string); ok && errorStr != "" {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation error: %s", errorStr),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation error: %s", errorStr),
+				InvalidConfiguration: true,
 			}
 		}
 
 		// Check for "message" field (string)
 		if message, ok := resultObj["message"].(string); ok && message != "" {
 			return &Error{
-				Type:    ErrorTypeHTTP,
-				Message: fmt.Sprintf("config validation message: %s", message),
+				Type:                 ErrorTypeHTTP,
+				Message:              fmt.Sprintf("config validation message: %s", message),
+				InvalidConfiguration: true,
 			}
 		}
 
@@ -1158,6 +1219,20 @@ func (c *Client) postServiceWithToken(
 	return nil
 }
 
+// CallService invokes a Home Assistant service with an empty JSON body.
+// It is used for idempotent reload actions selected from a configuration diff.
+func (c *Client) CallService(
+	ctx context.Context,
+	token, domain, service string,
+) error {
+	return c.postServiceWithToken(
+		ctx,
+		fmt.Sprintf("/api/services/%s/%s", domain, service),
+		token,
+		fmt.Sprintf("failed to call %s.%s", domain, service),
+	)
+}
+
 // ReloadCoreConfig triggers a hot-reload of Home Assistant core
 // configuration. Returns nil if reload successful, error if failed.
 // Requires authenticated API call with long-lived token.
@@ -1218,9 +1293,17 @@ func (c *Client) ReloadScripts(
 	)
 }
 
+const (
+	maxConfigResponseBytes        = 1 << 20
+	maxConfigProfileResponseBytes = 4 << 20
+	maxConfigErrorBodyBytes       = 4 << 10
+)
+
 // GetConfig returns Home Assistant configuration including loaded components.
 // This is useful for checking if specific integrations are loaded.
-// Requires authenticated API call with long-lived token.
+// Requires authenticated API call with long-lived token. Response bodies are
+// bounded on both success and error paths so a misbehaving endpoint cannot
+// exhaust operator memory.
 func (c *Client) GetConfig(ctx context.Context, token string) (*ConfigResponse, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/api/config", nil)
 	if err != nil {
@@ -1244,16 +1327,31 @@ func (c *Client) GetConfig(ctx context.Context, token string) (*ConfigResponse, 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxConfigErrorBodyBytes))
 		return nil, &Error{
 			Type:       ErrorTypeHTTP,
-			Message:    fmt.Sprintf("failed to get config: %s", string(bodyBytes)),
+			Message:    "failed to get config",
 			StatusCode: resp.StatusCode,
 		}
 	}
 
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxConfigResponseBytes+1))
+	if err != nil {
+		return nil, &Error{
+			Type:    ErrorTypeInvalidResponse,
+			Message: "failed to read config response",
+			Err:     err,
+		}
+	}
+	if len(body) > maxConfigResponseBytes {
+		return nil, &Error{
+			Type:    ErrorTypeInvalidResponse,
+			Message: fmt.Sprintf("config response exceeds %d bytes", maxConfigResponseBytes),
+		}
+	}
+
 	var config ConfigResponse
-	if err := json.NewDecoder(resp.Body).Decode(&config); err != nil {
+	if err := json.Unmarshal(body, &config); err != nil {
 		return nil, &Error{
 			Type:    ErrorTypeInvalidResponse,
 			Message: "failed to decode config response",
@@ -1262,6 +1360,49 @@ func (c *Client) GetConfig(ctx context.Context, token string) (*ConfigResponse, 
 	}
 
 	return &config, nil
+}
+
+// ConfigProfile is the version-only profile of a Home Assistant instance.
+type ConfigProfile struct {
+	Version string `json:"version"`
+}
+
+// GetConfigProfile reads the version field from GET /api/config with a
+// separate finite response budget that admits large configuration payloads
+// while keeping memory bounded, so migration profile checks are not rejected
+// by the tighter integration-observation budget.
+func (c *Client) GetConfigProfile(ctx context.Context, token string) (*ConfigProfile, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/config", nil)
+	if err != nil {
+		return nil, &Error{Type: ErrorTypeHTTP, Message: "failed to create config request", Err: err}
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+	httpReq.Header.Set("User-Agent", userAgent)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, &Error{Type: ErrorTypeNotReady, Message: "failed to get config", Err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxConfigErrorBodyBytes))
+		return nil, &Error{Type: ErrorTypeHTTP, Message: "failed to get config", StatusCode: resp.StatusCode}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxConfigProfileResponseBytes+1))
+	if err != nil {
+		return nil, &Error{Type: ErrorTypeInvalidResponse, Message: "failed to read config response", Err: err}
+	}
+	if len(body) > maxConfigProfileResponseBytes {
+		return nil, &Error{
+			Type:    ErrorTypeInvalidResponse,
+			Message: fmt.Sprintf("config profile response exceeds %d bytes", maxConfigProfileResponseBytes),
+		}
+	}
+	var profile ConfigProfile
+	if err := json.Unmarshal(body, &profile); err != nil {
+		return nil, &Error{Type: ErrorTypeInvalidResponse, Message: "failed to decode config response", Err: err}
+	}
+	return &profile, nil
 }
 
 // postConfig sends a POST request to a HA config endpoint with JSON body.
@@ -1413,7 +1554,7 @@ func (c *Client) getJSON(ctx context.Context, token, path string, target interfa
 func (c *Client) ListConfigEntries(ctx context.Context, token string) ([]ConfigEntry, error) {
 	var entries []ConfigEntry
 	if err := c.getJSON(ctx, token, "/api/config/config_entries/entry", &entries); err != nil {
-		return nil, err
+		return nil, withoutResponseBody("list config entries failed", err)
 	}
 	return entries, nil
 }
@@ -1430,6 +1571,40 @@ func (c *Client) IsIntegrationConfigured(ctx context.Context, token, domain stri
 		}
 	}
 	return false, nil
+}
+
+// configEntriesHTTPError describes a rejected config entry request by its status
+// and, for a schema violation, the rejected field names. The response body itself
+// is left out because it can echo submitted values.
+func configEntriesHTTPError(operation string, resp *http.Response) *Error {
+	message := fmt.Sprintf("%s: HTTP %d", operation, resp.StatusCode)
+	if resp.StatusCode == http.StatusBadRequest {
+		var body struct {
+			Errors map[string]json.RawMessage `json:"errors"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err == nil && len(body.Errors) > 0 {
+			fields := make([]string, 0, len(body.Errors))
+			for field := range body.Errors {
+				fields = append(fields, field)
+			}
+			sort.Strings(fields)
+			message += ", rejected fields: " + strings.Join(fields, ", ")
+		}
+	}
+	return &Error{Type: ErrorTypeHTTP, Message: message, StatusCode: resp.StatusCode}
+}
+
+// withoutResponseBody replaces the message of an HTTP status error from a shared
+// request helper, which includes the response body.
+func withoutResponseBody(operation string, err error) error {
+	if haErr, ok := err.(*Error); ok && haErr.Type == ErrorTypeHTTP && haErr.StatusCode != 0 {
+		return &Error{
+			Type:       haErr.Type,
+			Message:    fmt.Sprintf("%s: HTTP %d", operation, haErr.StatusCode),
+			StatusCode: haErr.StatusCode,
+		}
+	}
+	return err
 }
 
 // StartConfigFlow initiates a config entry flow for the given integration domain.
@@ -1458,12 +1633,7 @@ func (c *Client) StartConfigFlow(ctx context.Context, token, domain string) (*Fl
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, &Error{
-			Type:       ErrorTypeHTTP,
-			Message:    fmt.Sprintf("start config flow failed: %s", string(bodyBytes)),
-			StatusCode: resp.StatusCode,
-		}
+		return nil, configEntriesHTTPError("start config flow failed", resp)
 	}
 
 	var flowResp FlowResponse
@@ -1502,12 +1672,7 @@ func (c *Client) UploadFile(ctx context.Context, token, fileName string, data []
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return "", &Error{
-			Type:       ErrorTypeHTTP,
-			Message:    fmt.Sprintf("file upload failed: %s", string(bodyBytes)),
-			StatusCode: resp.StatusCode,
-		}
+		return "", configEntriesHTTPError("file upload failed", resp)
 	}
 	var result struct {
 		FileID string `json:"file_id"`
@@ -1542,15 +1707,13 @@ func (c *Client) DeleteUploadedFile(ctx context.Context, token, fileID string) e
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound {
 		return nil
 	}
-	bodyBytes, _ := io.ReadAll(resp.Body)
-	return &Error{
-		Type:       ErrorTypeHTTP,
-		Message:    fmt.Sprintf("file cleanup failed: %s", string(bodyBytes)),
-		StatusCode: resp.StatusCode,
-	}
+	return configEntriesHTTPError("file cleanup failed", resp)
 }
 
-// SubmitConfigFlow submits data to a config entry flow step.
+// SubmitConfigFlow submits data to a config entry flow step. A step can create the
+// config entry, so an error that leaves the outcome open (the request reached Home
+// Assistant but was not answered with a flow response or a 4xx) is reported as
+// ErrorTypeOutcomeUnknown. ErrorTypeNotReady means the request was never sent.
 func (c *Client) SubmitConfigFlow(
 	ctx context.Context, token, flowID string, data map[string]interface{},
 ) (*FlowResponse, error) {
@@ -1568,26 +1731,58 @@ func (c *Client) SubmitConfigFlow(
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("User-Agent", userAgent)
 
+	var connected atomic.Bool
+	httpReq = httpReq.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
+		if connected.Load() {
+			return nil, &Error{Type: ErrorTypeOutcomeUnknown, Message: "no answer to the submitted config flow step", Err: err}
+		}
 		return nil, &Error{Type: ErrorTypeNotReady, Message: "failed to submit config flow", Err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK && (resp.StatusCode < 400 || resp.StatusCode >= 500) {
 		return nil, &Error{
-			Type:       ErrorTypeHTTP,
-			Message:    fmt.Sprintf("submit config flow failed: %s", string(bodyBytes)),
+			Type:       ErrorTypeOutcomeUnknown,
+			Message:    fmt.Sprintf("submit config flow failed: HTTP %d", resp.StatusCode),
 			StatusCode: resp.StatusCode,
 		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, configEntriesHTTPError("submit config flow failed", resp)
 	}
 
 	var flowResp FlowResponse
 	if err := json.NewDecoder(resp.Body).Decode(&flowResp); err != nil {
-		return nil, &Error{Type: ErrorTypeInvalidResponse, Message: "failed to decode flow response", Err: err}
+		return nil, &Error{Type: ErrorTypeOutcomeUnknown, Message: "failed to decode flow response", Err: err}
+	}
+	if flowResp.Type == "" {
+		return nil, &Error{Type: ErrorTypeOutcomeUnknown, Message: "flow response has no type"}
 	}
 	return &flowResp, nil
+}
+
+// AbortConfigFlow aborts an in-progress config entry flow. A flow that no longer exists is already gone.
+func (c *Client) AbortConfigFlow(ctx context.Context, token, flowID string) error {
+	path := "/api/config/config_entries/flow/" + url.PathEscape(flowID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+path, nil)
+	if err != nil {
+		return &Error{Type: ErrorTypeHTTP, Message: "failed to create flow abort request", Err: err}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return &Error{Type: ErrorTypeNotReady, Message: "failed to abort config flow", Err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	return configEntriesHTTPError("abort config flow failed", resp)
 }
 
 // SubmitConfigFlowUntilDone submits config flow steps until the flow reaches
@@ -1654,7 +1849,8 @@ func ParseConfigEntryResult(resp *FlowResponse) (*ConfigEntryResult, error) {
 // RemoveConfigEntry deletes a config entry by its entry ID.
 // Returns nil if the entry does not exist (404 treated as success).
 func (c *Client) RemoveConfigEntry(ctx context.Context, token, entryID string) error {
-	return c.deleteConfig(ctx, token, "/api/config/config_entries/entry/"+url.PathEscape(entryID))
+	return withoutResponseBody("remove config entry failed",
+		c.deleteConfig(ctx, token, "/api/config/config_entries/entry/"+url.PathEscape(entryID)))
 }
 
 // IsComponentLoaded checks if a specific component/integration is loaded in Home Assistant.

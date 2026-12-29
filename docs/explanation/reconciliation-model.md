@@ -26,7 +26,7 @@ reloaded in place:
 | `HomeAssistantAutomation` | `POST /api/config/automation/config/{id}` | `DELETE` on the same path | `POST /api/services/automation/reload` |
 | `HomeAssistantScene` | `POST /api/config/scene/config/{id}` | `DELETE` on the same path | `POST /api/services/scene/reload` |
 | `HomeAssistantScript` | `POST /api/config/script/config/{id}` | `DELETE` on the same path | none needed — Home Assistant applies it immediately |
-| `HomeAssistantIntegration` | Config Flow: start, then submit the answers | `DELETE` of the config entry | none — the entry is live once created |
+| `HomeAssistantIntegration` | Config Flow: start, then submit the answers step by step | `DELETE` of the config entry | none — the entry is live once created |
 | `HomeAssistantFloor` / `Label` / `Area` | WebSocket registry calls | WebSocket registry calls | none |
 
 Home Assistant uses `POST` rather than `PUT` for those config endpoints, and it

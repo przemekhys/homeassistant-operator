@@ -115,3 +115,151 @@ concatenation.
 {{- define "homeassistant-operator.metricsIssuerName" -}}
 {{- printf "%s-metrics-selfsigned-issuer" (include "homeassistant-operator.fullname" .) }}
 {{- end }}
+
+{{/*
+Validate webhook and metrics listener ports in one place so every template
+fails with the same message before rendering a Deployment that cannot start.
+*/}}
+{{- define "homeassistant-operator.validatePorts" -}}
+{{- $webhookPort := int .Values.webhook.port -}}
+{{- if or (lt $webhookPort 1) (gt $webhookPort 65535) -}}
+{{- fail (printf "webhook.port must be between 1 and 65535, got %v" .Values.webhook.port) -}}
+{{- end -}}
+{{- if .Values.webhook.enabled -}}
+{{- if eq $webhookPort 8081 -}}
+{{- fail "webhook.port conflicts with the fixed health probe port 8081" -}}
+{{- end -}}
+{{- $metrics := .Values.metrics | default dict -}}
+{{- if $metrics.enabled -}}
+{{- $bindAddress := printf "%v" ($metrics.bindAddress | default "") -}}
+{{- if ne $bindAddress "0" -}}
+{{- if not (contains ":" $bindAddress) -}}
+{{- fail (printf "metrics.bindAddress must use host:port form or 0, got %q" $bindAddress) -}}
+{{- end -}}
+{{- $bindPortText := last (splitList ":" $bindAddress) -}}
+{{- if not (regexMatch "^[0-9]+$" $bindPortText) -}}
+{{- fail (printf "metrics.bindAddress must end with a numeric port, got %q" $bindAddress) -}}
+{{- end -}}
+{{- $bindPort := int $bindPortText -}}
+{{- if or (lt $bindPort 1) (gt $bindPort 65535) -}}
+{{- fail (printf "metrics.bindAddress port must be between 1 and 65535, got %v" $bindPort) -}}
+{{- end -}}
+{{- if eq $webhookPort $bindPort -}}
+{{- fail (printf "webhook.port %d conflicts with metrics.bindAddress port %d" $webhookPort $bindPort) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Reject HA settings that demonstrably conflict with the required per-release
+hostname anti-affinity. Unknown namespaceSelector labels and unsupported
+matchExpressions operators are left to the scheduler instead of guessing.
+*/}}
+{{- define "homeassistant-operator.validateHighAvailability" -}}
+{{- $ha := .Values.highAvailability | default dict -}}
+{{- if $ha.enabled }}
+{{- if ne (int .Values.replicaCount) 3 }}
+{{- fail (printf "highAvailability.enabled requires replicaCount=3, got %v" .Values.replicaCount) }}
+{{- end }}
+{{- $releaseNamespace := .Release.Namespace }}
+{{- $haLabels := dict "app.kubernetes.io/name" (include "homeassistant-operator.name" .) "app.kubernetes.io/instance" .Release.Name "control-plane" "controller-manager" }}
+{{- $podAffinity := index (.Values.affinity | default dict) "podAffinity" | default dict }}
+{{- range $term := index $podAffinity "requiredDuringSchedulingIgnoredDuringExecution" | default list }}
+{{- $selectorValue := index $term "labelSelector" }}
+{{- $hasSelector := and (hasKey $term "labelSelector") (not (kindIs "invalid" $selectorValue)) }}
+{{- $selectsOperator := false }}
+{{- if $hasSelector }}
+{{- $selector := $selectorValue | default dict }}
+{{- $matchLabels := index $selector "matchLabels" | default dict }}
+{{- $matchExpressions := index $selector "matchExpressions" | default list }}
+{{- $candidate := true }}
+{{- range $key, $value := $matchLabels }}
+{{- if or (not (hasKey $haLabels $key)) (ne (index $haLabels $key) $value) }}
+{{- $candidate = false }}
+{{- end }}
+{{- end }}
+{{- range $expr := $matchExpressions }}
+{{- $key := index $expr "key" | default "" }}
+{{- $op := index $expr "operator" | default "" }}
+{{- $values := index $expr "values" | default list }}
+{{- if eq $op "In" }}
+{{- if or (not (hasKey $haLabels $key)) (not (has (index $haLabels $key) $values)) }}
+{{- $candidate = false }}
+{{- end }}
+{{- else if eq $op "NotIn" }}
+{{- if and (hasKey $haLabels $key) (has (index $haLabels $key) $values) }}
+{{- $candidate = false }}
+{{- end }}
+{{- else if eq $op "Exists" }}
+{{- if not (hasKey $haLabels $key) }}
+{{- $candidate = false }}
+{{- end }}
+{{- else if eq $op "DoesNotExist" }}
+{{- if hasKey $haLabels $key }}
+{{- $candidate = false }}
+{{- end }}
+{{- else }}
+{{- $candidate = false }}
+{{- end }}
+{{- end }}
+{{- $selectsOperator = $candidate }}
+{{- end }}
+{{- $namespaces := index $term "namespaces" | default list }}
+{{- $nsSelectorValue := index $term "namespaceSelector" }}
+{{- $hasNSSelector := and (hasKey $term "namespaceSelector") (not (kindIs "invalid" $nsSelectorValue)) }}
+{{- $scopeIncludesRelease := false }}
+{{- if gt (len $namespaces) 0 }}
+{{- if has $releaseNamespace $namespaces }}
+{{- $scopeIncludesRelease = true }}
+{{- end }}
+{{- else if not $hasNSSelector }}
+{{- $scopeIncludesRelease = true }}
+{{- end }}
+{{- if $hasNSSelector }}
+{{- $nsSelector := $nsSelectorValue | default dict }}
+{{- $nsLabels := index $nsSelector "matchLabels" | default dict }}
+{{- $nsExpressions := index $nsSelector "matchExpressions" | default list }}
+{{- $nsCandidate := true }}
+{{- $nsDefinite := true }}
+{{- range $key, $value := $nsLabels }}
+{{- if eq $key "kubernetes.io/metadata.name" }}
+{{- if ne $value $releaseNamespace }}
+{{- $nsCandidate = false }}
+{{- end }}
+{{- else }}
+{{- $nsDefinite = false }}
+{{- end }}
+{{- end }}
+{{- range $expr := $nsExpressions }}
+{{- if eq (index $expr "key" | default "") "kubernetes.io/metadata.name" }}
+{{- $op := index $expr "operator" | default "" }}
+{{- $values := index $expr "values" | default list }}
+{{- if eq $op "In" }}
+{{- if not (has $releaseNamespace $values) }}
+{{- $nsCandidate = false }}
+{{- end }}
+{{- else if eq $op "NotIn" }}
+{{- if has $releaseNamespace $values }}
+{{- $nsCandidate = false }}
+{{- end }}
+{{- else if eq $op "DoesNotExist" }}
+{{- $nsCandidate = false }}
+{{- else if ne $op "Exists" }}
+{{- $nsCandidate = false }}
+{{- end }}
+{{- else }}
+{{- $nsDefinite = false }}
+{{- end }}
+{{- end }}
+{{- if and $nsCandidate $nsDefinite }}
+{{- $scopeIncludesRelease = true }}
+{{- end }}
+{{- end }}
+{{- if and (eq (index $term "topologyKey" | default "") "kubernetes.io/hostname") $selectsOperator $scopeIncludesRelease }}
+{{- fail "highAvailability.enabled conflicts with a required podAffinity term on kubernetes.io/hostname; each replica must run on a different node" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

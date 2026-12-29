@@ -32,6 +32,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: HomeAssistantMigration records the intent and observed state
+          of an experimental migration.
         properties:
           apiVersion:
             description: |-
@@ -51,33 +53,57 @@ spec:
           metadata:
             type: object
           spec:
-            description: |-
-              HomeAssistantMigrationSpec is durable intent for one migration. It never stores
-              tokens, recovery keys, archive contents, or a decision only in status.
+            description: Spec holds the durable migration intent and execution records.
             properties:
               approvals:
+                description: Approvals records user decisions bound to the reviewed
+                  operation inputs.
                 items:
                   description: MigrationApproval binds a user decision to the exact
                     observed operation inputs.
                   properties:
                     approved:
+                      description: Approved records the user's decision for this action.
                       type: boolean
                     archiveDigest:
+                      description: ArchiveDigest binds a restore approval to the selected
+                        archive.
                       maxLength: 128
                       type: string
+                    backupCommandAcknowledged:
+                      description: |-
+                        BackupCommandAcknowledged records explicit consent to an unconfirmed
+                        backup creation command. It does not confirm command availability.
+                      type: boolean
                     digest:
+                      description: Digest identifies the reviewed report or decision
+                        associated with the approval.
                       maxLength: 128
                       type: string
                     id:
+                      description: ID identifies the action being approved.
                       maxLength: 64
                       type: string
+                    operationUID:
+                      description: |-
+                        OperationUID binds new execution approvals to the operation reviewed.
+                        Historical approvals without it remain readable but cannot authorise a
+                        new backup dispatch without an explicit renewed approval.
+                      maxLength: 128
+                      type: string
                     scopeDigest:
+                      description: ScopeDigest binds the approval to the reviewed
+                        backup or restore scope.
                       maxLength: 128
                       type: string
                     sourceUID:
+                      description: SourceUID binds the approval to the identified
+                        source workload when present.
                       maxLength: 128
                       type: string
                     targetUID:
+                      description: TargetUID binds the approval to the target HomeAssistant
+                        UID.
                       maxLength: 128
                       type: string
                     verificationDigest:
@@ -99,10 +125,14 @@ spec:
                   one exact archive and declared restore scope.
                 properties:
                   agentID:
+                    description: AgentID identifies the backup agent holding the archive.
                     type: string
                   backupID:
+                    description: BackupID identifies the native backup in Home Assistant.
                     type: string
                   digest:
+                    description: Digest identifies the archive contents used by the
+                      migration.
                     type: string
                 required:
                 - agentID
@@ -110,14 +140,26 @@ spec:
                 - digest
                 type: object
               archiveStorage:
-                description: MigrationArchiveStorage names the independent archive
-                  volume and descriptor.
+                description: ArchiveStorage identifies the archive PVC and descriptor
+                  used by the operation.
                 properties:
                   descriptorName:
+                    description: DescriptorName is the name of the archive descriptor
+                      ConfigMap in the migration namespace.
                     maxLength: 253
                     minLength: 1
                     type: string
                   pvcName:
+                    description: PVCName is the name of the independent archive PVC
+                      in the migration namespace.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  storageClassName:
+                    description: |-
+                      StorageClassName selects the class for an operator-created archive PVC.
+                      It is required only when the cluster has zero or multiple default
+                      classes. Existing bound PVCs remain validated by ownership and isolation.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -131,17 +173,26 @@ spec:
                   It must be rechecked against the source before any backup is submitted.
                 type: string
               cancelRequested:
+                description: |-
+                  CancelRequested asks the controller to stop owned local work; it does not
+                  undo an accepted external request or restore the source.
                 type: boolean
               executionAttempts:
+                description: ExecutionAttempts records stage attempts to prevent unsafe
+                  replay.
                 items:
                   description: MigrationExecutionAttempt prevents lost Jobs or receipts
                     from permitting another POST.
                   properties:
                     requestID:
+                      description: RequestID identifies the accepted request for the
+                        stage.
                       maxLength: 71
                       pattern: ^sha256:[a-f0-9]{64}$
                       type: string
                     stage:
+                      description: Stage identifies the backup, upload or restore
+                        stage.
                       enum:
                       - backup
                       - upload
@@ -165,10 +216,14 @@ spec:
                     from permitting another POST.
                   properties:
                     requestID:
+                      description: RequestID identifies the accepted request for the
+                        stage.
                       maxLength: 71
                       pattern: ^sha256:[a-f0-9]{64}$
                       type: string
                     stage:
+                      description: Stage identifies the backup, upload or restore
+                        stage.
                       enum:
                       - backup
                       - upload
@@ -191,28 +246,38 @@ spec:
                 - v1
                 type: string
               executionRequests:
+                description: |-
+                  ExecutionRequests contains accepted immutable snapshots of stage inputs.
+                  A request does not by itself prove the stage was executed.
                 items:
                   description: MigrationExecutionRequest is an accepted immutable
                     snapshot, not proof of execution.
                   properties:
                     archiveDigest:
+                      description: ArchiveDigest identifies the archive bound to an
+                        upload or restore request.
                       maxLength: 71
                       pattern: ^sha256:[a-f0-9]{64}$
                       type: string
                     archivePVCUID:
+                      description: ArchivePVCUID identifies the PVC holding the archive
+                        for upload or restore.
                       maxLength: 128
                       minLength: 1
                       type: string
                     archiveRef:
-                      description: MigrationObjectReference identifies one particular
-                        namespaced object.
+                      description: ArchiveRef identifies the archive descriptor for
+                        an upload or restore request.
                       properties:
                         name:
+                          description: Name is the object's name in the migration
+                            namespace.
                           maxLength: 253
                           minLength: 1
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                           type: string
                         uid:
+                          description: UID identifies the specific object instance.
                           maxLength: 128
                           minLength: 1
                           type: string
@@ -221,14 +286,26 @@ spec:
                       - uid
                       type: object
                     archiveStorage:
-                      description: MigrationArchiveStorage names the independent archive
-                        volume and descriptor.
+                      description: ArchiveStorage identifies the archive storage for
+                        a backup request.
                       properties:
                         descriptorName:
+                          description: DescriptorName is the name of the archive descriptor
+                            ConfigMap in the migration namespace.
                           maxLength: 253
                           minLength: 1
                           type: string
                         pvcName:
+                          description: PVCName is the name of the independent archive
+                            PVC in the migration namespace.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        storageClassName:
+                          description: |-
+                            StorageClassName selects the class for an operator-created archive PVC.
+                            It is required only when the cluster has zero or multiple default
+                            classes. Existing bound PVCs remain validated by ownership and isolation.
                           maxLength: 253
                           minLength: 1
                           type: string
@@ -236,27 +313,39 @@ spec:
                       - descriptorName
                       - pvcName
                       type: object
+                    backupCommandAcknowledged:
+                      description: |-
+                        BackupCommandAcknowledged binds a new backup request to the explicit
+                        acknowledgement. Legacy accepted requests may omit this field.
+                      type: boolean
                     operationUID:
+                      description: OperationUID binds the request to the migration
+                        object's UID.
                       maxLength: 128
                       minLength: 1
                       type: string
                     recoveryKey:
-                      description: MigrationSecretIdentity pins credentials without
-                        storing their values.
+                      description: RecoveryKey pins the recovery-key Secret for a
+                        backup or restore request.
                       properties:
                         key:
+                          description: Key is the Secret data key containing the credential.
                           maxLength: 253
                           minLength: 1
                           type: string
                         name:
+                          description: Name is the Secret name in the migration namespace.
                           maxLength: 253
                           minLength: 1
                           type: string
                         resourceVersion:
+                          description: ResourceVersion pins the observed version of
+                            the Secret.
                           maxLength: 128
                           minLength: 1
                           type: string
                         uid:
+                          description: UID identifies the specific Secret object.
                           maxLength: 128
                           minLength: 1
                           type: string
@@ -267,41 +356,54 @@ spec:
                       - uid
                       type: object
                     reportID:
+                      description: ReportID identifies the source scan report bound
+                        to the request.
                       maxLength: 128
                       minLength: 1
                       type: string
                     requestID:
+                      description: RequestID identifies the immutable stage request.
                       maxLength: 71
                       pattern: ^sha256:[a-f0-9]{64}$
                       type: string
                     scopeDigest:
+                      description: ScopeDigest identifies the approved backup or restore
+                        scope.
                       maxLength: 71
                       pattern: ^sha256:[a-f0-9]{64}$
                       type: string
                     sourceEndpoint:
+                      description: SourceEndpoint is the approved source endpoint
+                        used by a backup request.
                       maxLength: 2048
                       type: string
                     sourceID:
+                      description: SourceID identifies the approved migration source.
                       maxLength: 2048
                       minLength: 1
                       type: string
                     sourceToken:
-                      description: MigrationSecretIdentity pins credentials without
-                        storing their values.
+                      description: SourceToken pins the source API token Secret for
+                        a backup request.
                       properties:
                         key:
+                          description: Key is the Secret data key containing the credential.
                           maxLength: 253
                           minLength: 1
                           type: string
                         name:
+                          description: Name is the Secret name in the migration namespace.
                           maxLength: 253
                           minLength: 1
                           type: string
                         resourceVersion:
+                          description: ResourceVersion pins the observed version of
+                            the Secret.
                           maxLength: 128
                           minLength: 1
                           type: string
                         uid:
+                          description: UID identifies the specific Secret object.
                           maxLength: 128
                           minLength: 1
                           type: string
@@ -312,20 +414,24 @@ spec:
                       - uid
                       type: object
                     sourceWorkload:
-                      description: |-
-                        MigrationSourceWorkload identifies a source workload in the migration's
-                        namespace. The operator observes it but never modifies it.
+                      description: SourceWorkload identifies the workload whose stop
+                        is checked when supplied.
                       properties:
                         kind:
+                          description: Kind is the source workload's Kubernetes kind.
                           enum:
                           - Deployment
                           - StatefulSet
                           type: string
                         name:
+                          description: Name is the source workload's name in the migration
+                            namespace.
                           maxLength: 253
                           minLength: 1
                           type: string
                         uid:
+                          description: UID identifies the specific source workload
+                            instance.
                           maxLength: 128
                           minLength: 1
                           type: string
@@ -335,20 +441,26 @@ spec:
                       - uid
                       type: object
                     stage:
+                      description: Stage identifies the requested backup, upload or
+                        restore stage.
                       enum:
                       - backup
                       - upload
                       - restore
                       type: string
                     target:
-                      description: MigrationTarget identifies an immutable HomeAssistant
-                        target by name and UID.
+                      description: Target identifies the destination HomeAssistant
+                        and its UID.
                       properties:
                         name:
+                          description: Name is the target HomeAssistant resource name
+                            in the migration namespace.
                           maxLength: 253
                           minLength: 1
                           type: string
                         uid:
+                          description: UID is the Kubernetes UID of that target, binding
+                            the operation to this instance.
                           maxLength: 128
                           minLength: 1
                           type: string
@@ -357,14 +469,19 @@ spec:
                       - uid
                       type: object
                     uploadRequestID:
+                      description: UploadRequestID binds a restore request to its
+                        accepted upload request.
                       maxLength: 71
                       pattern: ^sha256:[a-f0-9]{64}$
                       type: string
                     verificationDigest:
+                      description: VerificationDigest identifies the approved set
+                        of post-restore checks.
                       maxLength: 71
                       pattern: ^sha256:[a-f0-9]{64}$
                       type: string
                     version:
+                      description: Version identifies the request protocol version.
                       enum:
                       - v1
                       type: string
@@ -403,15 +520,17 @@ spec:
                   without its values.
                 properties:
                   bundle:
-                    description: MigrationObjectReference identifies one particular
-                      namespaced object.
+                    description: Bundle identifies the Secret containing the proxy
+                      credential bundle.
                     properties:
                       name:
+                        description: Name is the object's name in the migration namespace.
                         maxLength: 253
                         minLength: 1
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
                       uid:
+                        description: UID identifies the specific object instance.
                         maxLength: 128
                         minLength: 1
                         type: string
@@ -420,19 +539,23 @@ spec:
                     - uid
                     type: object
                   bundleResourceVersion:
+                    description: BundleResourceVersion pins the observed version of
+                      the bundle.
                     maxLength: 128
                     minLength: 1
                     type: string
                   claim:
-                    description: MigrationObjectReference identifies one particular
-                      namespaced object.
+                    description: Claim identifies the ConfigMap binding the credentials
+                      to the operation and request.
                     properties:
                       name:
+                        description: Name is the object's name in the migration namespace.
                         maxLength: 253
                         minLength: 1
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
                       uid:
+                        description: UID identifies the specific object instance.
                         maxLength: 128
                         minLength: 1
                         type: string
@@ -441,9 +564,12 @@ spec:
                     - uid
                     type: object
                   requestID:
+                    description: RequestID identifies the accepted upload request
+                      bound to the credentials.
                     pattern: ^sha256:[a-f0-9]{64}$
                     type: string
                   version:
+                    description: Version identifies the binding protocol version.
                     enum:
                     - v1
                     type: string
@@ -481,41 +607,54 @@ spec:
                 type: object
                 x-kubernetes-map-type: atomic
               reportID:
+                description: ReportID identifies the approved source scan report.
                 maxLength: 128
                 type: string
               resolutions:
+                description: Resolutions records decisions about ambiguous execution
+                  requests.
                 items:
                   description: MigrationResolution records an administrator's decision
                     about an ambiguous request.
                   properties:
                     decision:
+                      description: Decision records whether to observe supplied evidence
+                        or abort the operation.
                       enum:
                       - ObserveExternalResult
                       - Abort
                       type: string
                     evidenceRef:
-                      description: MigrationEvidenceReference only permits a data
-                        key of a ConfigMap in this namespace.
+                      description: EvidenceRef identifies the evidence used by an
+                        ObserveExternalResult decision.
                       properties:
                         apiVersion:
+                          description: APIVersion is the evidence object's Kubernetes
+                            API version, v1.
                           enum:
                           - v1
                           type: string
                         key:
+                          description: Key identifies the ConfigMap data entry containing
+                            the evidence.
                           maxLength: 253
                           minLength: 1
                           pattern: ^[-._a-zA-Z0-9]+$
                           type: string
                         kind:
+                          description: Kind is the evidence object kind, ConfigMap.
                           enum:
                           - ConfigMap
                           type: string
                         name:
+                          description: Name is the ConfigMap name in the migration
+                            namespace.
                           maxLength: 253
                           minLength: 1
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                           type: string
                         uid:
+                          description: UID identifies the specific ConfigMap instance.
                           maxLength: 128
                           minLength: 1
                           type: string
@@ -527,16 +666,20 @@ spec:
                       - uid
                       type: object
                     requestID:
+                      description: RequestID identifies the accepted request whose
+                        outcome is being resolved.
                       maxLength: 71
                       pattern: ^sha256:[a-f0-9]{64}$
                       type: string
                     stage:
+                      description: Stage identifies the request stage.
                       enum:
                       - backup
                       - upload
                       - restore
                       type: string
                     version:
+                      description: Version identifies the resolution protocol version.
                       enum:
                       - v1
                       type: string
@@ -555,12 +698,40 @@ spec:
                 type: array
                 x-kubernetes-list-type: set
               restoreScopeDigest:
+                description: RestoreScopeDigest identifies the restore scope bound
+                  to the archive approval.
                 type: string
+              retryOf:
+                description: |-
+                  RetryOf binds an explicitly acknowledged new operation to its original
+                  attempt. The original operation and its evidence remain untouched.
+                properties:
+                  name:
+                    description: Name is the name of the original migration operation.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  requestID:
+                    description: RequestID identifies the original backup request.
+                    maxLength: 71
+                    pattern: ^sha256:[a-f0-9]{64}$
+                    type: string
+                  uid:
+                    description: UID is the Kubernetes UID of the original operation.
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - requestID
+                - uid
+                type: object
               sourceEndpoint:
                 description: SourceEndpoint is the endpoint observed in the approved
                   scan, without credentials.
                 type: string
               sourceID:
+                description: SourceID identifies the migration source and is immutable.
                 maxLength: 2048
                 type: string
               sourceTokenSecretRef:
@@ -594,15 +765,19 @@ spec:
                   stopped and have no running or terminating selected Pods before cutover.
                 properties:
                   kind:
+                    description: Kind is the source workload's Kubernetes kind.
                     enum:
                     - Deployment
                     - StatefulSet
                     type: string
                   name:
+                    description: Name is the source workload's name in the migration
+                      namespace.
                     maxLength: 253
                     minLength: 1
                     type: string
                   uid:
+                    description: UID identifies the specific source workload instance.
                     maxLength: 128
                     minLength: 1
                     type: string
@@ -612,14 +787,18 @@ spec:
                 - uid
                 type: object
               target:
-                description: MigrationTarget identifies an immutable HomeAssistant
-                  target by name and UID.
+                description: Target identifies the destination HomeAssistant resource
+                  and its UID.
                 properties:
                   name:
+                    description: Name is the target HomeAssistant resource name in
+                      the migration namespace.
                     maxLength: 253
                     minLength: 1
                     type: string
                   uid:
+                    description: UID is the Kubernetes UID of that target, binding
+                      the operation to this instance.
                     maxLength: 128
                     minLength: 1
                     type: string
@@ -633,18 +812,23 @@ spec:
                   without placing its value in the operation.
                 properties:
                   key:
+                    description: Key is the Secret data key containing the credential.
                     maxLength: 253
                     minLength: 1
                     type: string
                   name:
+                    description: Name is the Secret name in the migration namespace.
                     maxLength: 253
                     minLength: 1
                     type: string
                   resourceVersion:
+                    description: ResourceVersion pins the observed version of the
+                      Secret.
                     maxLength: 128
                     minLength: 1
                     type: string
                   uid:
+                    description: UID identifies the specific Secret object.
                     maxLength: 128
                     minLength: 1
                     type: string
@@ -655,6 +839,8 @@ spec:
                 - uid
                 type: object
               verification:
+                description: Verification lists the non-secret items to check after
+                  restoring the target.
                 items:
                   description: MigrationVerificationItem identifies a non-secret datum
                     to verify after restore.
@@ -666,10 +852,13 @@ spec:
                       pattern: ^sha256:[a-f0-9]{64}$
                       type: string
                     id:
+                      description: ID identifies the datum within the selected kind.
                       maxLength: 256
                       minLength: 1
                       type: string
                     kind:
+                      description: Kind identifies the type of non-secret datum to
+                        verify.
                       enum:
                       - EntityRegistryIdentity
                       - IntegrationEntryIdentity
@@ -691,10 +880,11 @@ spec:
             - target
             type: object
           status:
-            description: HomeAssistantMigrationStatus contains only observations that
-              can be rebuilt.
+            description: Status reports rebuildable observations of the migration.
             properties:
               conditions:
+                description: Conditions report the observed readiness, progress and
+                  degradation states.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -760,39 +950,66 @@ spec:
                   requests, attempts, dispatches and approvals remain in spec.
                 properties:
                   nextActions:
+                    description: NextActions lists informational actions available
+                      to the user.
                     items:
                       description: |-
                         MigrationNextAction describes a possible next user-visible action. It is
                         informational and cannot authorize controller execution by itself.
                       properties:
                         id:
+                          description: ID identifies a possible next action.
                           type: string
                         reason:
+                          description: Reason explains why the action is suggested.
                           type: string
                       required:
                       - id
                       type: object
                     type: array
                   observedGeneration:
+                    description: ObservedGeneration is the migration generation reflected
+                      in this status.
                     format: int64
                     type: integer
                   preflight:
-                    description: |-
-                      MigrationPreflightStatus reports whether all preparation checks are proven.
-                      Unknown is intentionally distinct from Fail: missing evidence is never Pass.
+                    description: Preflight reports preparation checks and their results.
                     properties:
                       checks:
+                        description: Checks lists the individual readiness observations.
                         items:
                           description: MigrationPreflightCheck is a non-secret readiness
                             observation.
                           properties:
                             id:
+                              description: ID identifies the readiness check.
                               type: string
                             reason:
+                              description: Reason gives the machine-readable reason
+                                for the result.
                               type: string
                             remediation:
+                              description: Remediation describes a possible action
+                                for the user.
                               type: string
                             result:
+                              description: Result is the observed check outcome, such
+                                as Pass, Fail or Unknown.
+                              type: string
+                            stage:
+                              description: Stage identifies when this check is relevant;
+                                older observations may omit it.
+                              enum:
+                              - all
+                              - preparation
+                              - backup
+                              - upload
+                              - restore
+                              type: string
+                            subjectUID:
+                              description: SubjectUID is set only when the observed
+                                subject identity was verified.
+                              maxLength: 128
                               type: string
                           required:
                           - id
@@ -800,30 +1017,44 @@ spec:
                           type: object
                         type: array
                       ready:
+                        description: Ready indicates whether the required preparation
+                          checks passed.
                         type: boolean
                     required:
                     - ready
                     type: object
                   verification:
-                    description: |-
-                      MigrationVerificationStatus records the exact restore result that may bind
-                      a later resume approval. It never contains projections or credentials.
+                    description: Verification describes the observed restore verification
+                      result.
                     properties:
                       accessVerified:
+                        description: AccessVerified reports whether target access
+                          was verified.
                         type: boolean
                       archiveDigest:
+                        description: ArchiveDigest identifies the archive checked
+                          by the restore.
                         type: string
                       restoreRequestID:
+                        description: RestoreRequestID identifies the restore request
+                          that produced this result.
                         type: string
                       resultDigest:
+                        description: ResultDigest identifies the resulting verification
+                          evidence.
                         type: string
                       targetUID:
+                        description: TargetUID identifies the target checked after
+                          restore.
                         type: string
                       verificationDigest:
+                        description: VerificationDigest identifies the approved set
+                          of checks.
                         type: string
                     type: object
                 type: object
               phase:
+                description: Phase is the observed migration lifecycle state.
                 type: string
             type: object
         type: object
@@ -866,6 +1097,14 @@ spec:
           rule: '!has(oldSelf.spec.executionDispatches) || (has(self.spec.executionDispatches)
             && oldSelf.spec.executionDispatches.all(r, self.spec.executionDispatches.exists(n,
             n == r)))'
+        - message: retry origin is immutable
+          rule: '!has(oldSelf.spec.retryOf) || (has(self.spec.retryOf) && self.spec.retryOf
+            == oldSelf.spec.retryOf)'
+        - message: retry origin must be bound before execution
+          rule: '!has(self.spec.retryOf) || has(oldSelf.spec.retryOf) || ((!has(oldSelf.spec.executionRequests)
+            || size(oldSelf.spec.executionRequests) == 0) && (!has(oldSelf.spec.executionAttempts)
+            || size(oldSelf.spec.executionAttempts) == 0) && (!has(oldSelf.spec.executionDispatches)
+            || size(oldSelf.spec.executionDispatches) == 0))'
         - message: proxy credential binding is immutable
           rule: '!has(oldSelf.spec.proxyCredentialBinding) || (has(self.spec.proxyCredentialBinding)
             && self.spec.proxyCredentialBinding == oldSelf.spec.proxyCredentialBinding)'
@@ -917,6 +1156,20 @@ spec:
             && a.scopeDigest == r.scopeDigest && has(a.verificationDigest) && a.verificationDigest
             == r.verificationDigest && (r.stage == ''backup'' ? a.digest == r.reportID
             : (has(a.archiveDigest) && a.archiveDigest == r.archiveDigest)))))'
+        - message: new backup requests require explicit backup command acknowledgement
+          rule: '!has(self.spec.executionRequests) || self.spec.executionRequests.all(r,
+            (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o,
+            o == r)) || r.stage != ''backup'' || (has(r.backupCommandAcknowledged)
+            && r.backupCommandAcknowledged && has(self.spec.approvals) && self.spec.approvals.exists(a,
+            a.id == ''backup'' && a.approved && has(a.backupCommandAcknowledged) &&
+            a.backupCommandAcknowledged)))'
+        - message: new backup approvals must bind the request operation
+          rule: '!has(self.spec.executionRequests) || self.spec.executionRequests.all(r,
+            (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o,
+            o == r)) || r.stage != ''backup'' || (has(self.spec.approvals) && self.spec.approvals.exists(a,
+            a.id == ''backup'' && a.approved && has(a.operationUID) && a.operationUID
+            == r.operationUID) && self.spec.approvals.exists(a, a.id == ''backup-settings-stable''
+            && a.approved && has(a.operationUID) && a.operationUID == r.operationUID)))'
         - message: new requests require settings stability or source stop consent
           rule: '!has(self.spec.executionRequests) || self.spec.executionRequests.all(r,
             (has(oldSelf.spec.executionRequests) && oldSelf.spec.executionRequests.exists(o,

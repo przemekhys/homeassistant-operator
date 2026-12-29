@@ -979,6 +979,7 @@ _Appears in:_
 | `logger` _[LoggerConfig](#loggerconfig)_ | Logger component configuration (optional typed section) |  | Optional: \{\} <br /> |
 | `recorder` _[RecorderConfig](#recorderconfig)_ | Recorder component configuration (optional typed section) |  | Optional: \{\} <br /> |
 | `mqtt` _[MQTTConfig](#mqttconfig)_ | MQTT component configuration (optional typed section) |  | Optional: \{\} <br /> |
+| `pruneOrphanedHelpers` _boolean_ | PruneOrphanedHelpers enables best-effort removal of Home Assistant entity<br />registry entries for helpers that were defined in this configuration and<br />have since been removed. Only YAML-defined helpers in the input_* domains<br />plus timer, counter and template are eligible; entities provided by<br />integrations (for example MQTT, SUPLA or Shelly) are never touched.<br />Disabled by default: without this opt-in, removed helpers stay in the<br />registry as unavailable entities. |  | Optional: \{\} <br /> |
 
 
 #### HomeAssistantConfigurationStatus
@@ -1086,8 +1087,9 @@ _Appears in:_
 
 HomeAssistantIntegration manages a Home Assistant integration (config entry) via the Config Flow API.
 It supports create, adopt, reconfigure (delete+re-create on spec change), and cleanup via finalizer.
-It also supports the explicit Generic Camera user_confirm step; other multi-step
-Config Flows are not supported (e.g. ZHA, Zigbee2MQTT).
+Multi-step Config Flows are answered through spec.steps; the Generic Camera
+user_confirm step is confirmed automatically. Flows that need physical device
+interaction are not supported (e.g. ZHA, Zigbee2MQTT).
 
 
 
@@ -1136,7 +1138,8 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `homeAssistantRef` _[HomeAssistantReference](#homeassistantreference)_ | HomeAssistantRef references the HomeAssistant instance to configure |  | Required: \{\} <br /> |
 | `domain` _string_ | Domain is the integration name in Home Assistant (e.g. "mqtt", "esphome", "recorder") |  | MinLength: 1 <br />Required: \{\} <br /> |
-| `configuration` _object (keys:string, values:[IntegrationValue](#integrationvalue))_ | Configuration contains fields submitted to the initial Config Flow form.<br />Keys are field names from the data_schema; values are plain text or Secret references. |  | Optional: \{\} <br /> |
+| `configuration` _object (keys:string, values:[IntegrationValue](#integrationvalue))_ | Configuration contains fields submitted to the initial Config Flow form, whatever its step_id.<br />Keys are field names from the data_schema; values are plain text or Secret references.<br />It cannot be combined with a steps entry for the same step. |  | Optional: \{\} <br /> |
+| `steps` _[IntegrationFlowStep](#integrationflowstep) array_ | Steps answers Config Flow steps by their step_id: a menu with menuOption, a<br />form with configuration. The first step can be answered here or by<br />spec.configuration, not by both. Each entry is submitted at most once per flow.<br />With steps set, the operator only replaces or deletes a config entry it created<br />itself, and does not retry a flow whose outcome is unknown. |  | MaxItems: 10 <br />Optional: \{\} <br /> |
 
 
 #### HomeAssistantIntegrationStatus
@@ -1153,6 +1156,8 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `entryID` _string_ | EntryID is the Home Assistant config entry ID created or adopted by the Config Flow |  | Optional: \{\} <br /> |
+| `entryOrigin` _[IntegrationEntryOrigin](#integrationentryorigin)_ | EntryOrigin records whether the operator created the config entry or adopted an<br />existing one. Empty means unknown (recorded by an older operator version) and is<br />treated as Adopted. |  | Enum: [Created Adopted] <br />Optional: \{\} <br /> |
+| `flowAttempt` _[IntegrationFlowAttempt](#integrationflowattempt)_ | FlowAttempt describes the last unfinished Config Flow of a resource with spec.steps.<br />It is cleared once a config entry is configured. |  | Optional: \{\} <br /> |
 | `configHash` _string_ | ConfigHash is the SHA256 hash of the resolved configuration values.<br />Used to detect spec changes and trigger reconfiguration (delete + re-create). |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions represent the latest available observations of the integration state |  | Optional: \{\} <br /> |
 | `lastError` _string_ | LastError contains the error message from the last failed operation<br />Cleared when operation succeeds |  | Optional: \{\} <br /> |
@@ -1570,7 +1575,8 @@ _Appears in:_
 | `bootstrap` _[BootstrapSpec](#bootstrapspec)_ | Bootstrap configures automatic onboarding and API token creation<br />When enabled, the operator will automatically complete the Home Assistant<br />onboarding process and create a long-lived access token for API access |  | Optional: \{\} <br /> |
 | `backup` _[BackupSpec](#backupspec)_ | Backup configures automatic backups using Home Assistant's built-in backup system.<br />Requires bootstrap with API token enabled. |  | Optional: \{\} <br /> |
 | `disableDefaultTrustedProxies` _boolean_ | DisableDefaultTrustedProxies opts out of the operator's automatic<br />http.trusted_proxies / http.use_x_forwarded_for defaults. When Ingress or<br />Gateway API exposure is enabled, Home Assistant rejects every request<br />through that endpoint with 400 Bad Request until it trusts the proxy<br />forwarding the request. Unless this is set to true, and unless the user<br />has already set these keys themselves in HomeAssistantConfiguration (or<br />manages http: entirely externally, e.g. via an !include tag), the<br />operator injects the RFC1918 private address ranges (10.0.0.0/8,<br />172.16.0.0/12, 192.168.0.0/16) as sensible defaults — this cannot be a<br />reliable autodetection of the real cluster CIDR, only a conservative<br />guess, so this field exists to opt out entirely for clusters where it<br />doesn't apply (e.g. non-RFC1918 pod/service networks, or where other<br />workloads on the pod network should not be trusted to set<br />X-Forwarded-For for the actual Ingress/Gateway proxy). |  | Optional: \{\} <br /> |
-| `scheduling` _[SchedulingSpec](#schedulingspec)_ | Scheduling controls where the Home Assistant pod is eligible to run and<br />how it is treated under resource contention, using Kubernetes' own<br />well-tested scheduling primitives directly (node selector, node/pod<br />affinity and anti-affinity, tolerations, priority class) rather than a<br />project-specific abstraction. Ships on the stable spec (not<br />spec.alpha.*): the operator only passes these fields through to the<br />generated pod template unchanged, it does not implement any new<br />scheduling behavior of its own. |  | Optional: \{\} <br /> |
+| `scheduling` _[SchedulingSpec](#schedulingspec)_ | Scheduling controls where the Home Assistant pod is eligible to run and<br />how it is treated under resource contention, using Kubernetes' own<br />well-tested scheduling primitives directly (node selector, node/pod<br />affinity and anti-affinity, tolerations, topology spread constraints,<br />priority class) rather than a project-specific abstraction. Ships on the<br />stable spec (not spec.alpha.*): the operator only passes these fields<br />through to the generated pod template unchanged, it does not implement<br />any new scheduling behavior of its own. |  | Optional: \{\} <br /> |
+| `initContainers` _[UserInitContainer](#userinitcontainer) array_ | InitContainers run after the operator-managed init containers and before<br />Home Assistant starts. Volume mounts can reference pod volumes including<br />config and volumes declared in spec.additionalVolumes.<br />Names must be unique and must not use operator-reserved names. |  | MaxItems: 32 <br />Optional: \{\} <br /> |
 | `alpha` _[AlphaSpec](#alphaspec)_ | Alpha groups experimental, unstable fields. Fields here may change or be<br />removed without a deprecation notice. |  | Optional: \{\} <br /> |
 
 
@@ -1599,6 +1605,7 @@ _Appears in:_
 | `banRestartWindowStart` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | BanRestartWindowStart is the start of the current ban-recovery sliding window.<br />Nil means no window is active (no ban seen or window has expired). |  | Optional: \{\} <br /> |
 | `banRestartWindowCount` _integer_ | BanRestartWindowCount is the number of ban-recovery pod restarts within the<br />current sliding window. When it reaches banRestartMaxCount the operator stops<br />restarting and sets condition BanRecoveryFailed=True. |  | Optional: \{\} <br /> |
 | `backup` _[BackupStatus](#backupstatus)_ | Backup contains the latest bounded backup observations. It never contains<br />credentials, backup encryption keys, or a complete operation history. |  | Optional: \{\} <br /> |
+| `integrationObservation` _[IntegrationObservation](#integrationobservation)_ | IntegrationObservation is the last successful comparison of top-level<br />integration domains declared in configuration.yaml against the components<br />reported by Home Assistant's GET /api/config while it was running. The<br />field is cleared when no trustworthy current observation is available. |  | Optional: \{\} <br /> |
 
 
 #### IngressSpec
@@ -1657,6 +1664,24 @@ _Appears in:_
 | `tag` _string_ | Tag is the container image tag (e.g. "1.36", "latest") | 1.36 | Optional: \{\} <br /> |
 
 
+#### IntegrationEntryOrigin
+
+_Underlying type:_ _string_
+
+IntegrationEntryOrigin tells where the config entry of an integration comes from.
+
+_Validation:_
+- Enum: [Created Adopted]
+
+_Appears in:_
+- [HomeAssistantIntegrationStatus](#homeassistantintegrationstatus)
+
+| Field | Description |
+| --- | --- |
+| `Created` | IntegrationEntryCreated marks a config entry created by this resource's Config Flow.<br /> |
+| `Adopted` | IntegrationEntryAdopted marks a config entry that already existed in Home Assistant.<br /> |
+
+
 #### IntegrationFileSecretKeyRef
 
 
@@ -1673,6 +1698,73 @@ _Appears in:_
 | `name` _string_ | Name of the Secret. |  | MinLength: 1 <br /> |
 | `key` _string_ | Key within the Secret containing the file bytes. |  | MinLength: 1 <br /> |
 | `fileName` _string_ | FileName is the name presented to Home Assistant. Defaults to Key when omitted. |  | Optional: \{\} <br /> |
+
+
+#### IntegrationFlowAttempt
+
+
+
+IntegrationFlowAttempt records a Config Flow that did not produce a usable config
+entry, so that neither an operator restart nor an unrelated event repeats it early.
+It only applies while both ConfigHash and ObservedGeneration still match.
+
+
+
+_Appears in:_
+- [HomeAssistantIntegrationStatus](#homeassistantintegrationstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `configHash` _string_ | ConfigHash identifies the configuration, including Secret versions, that was attempted. |  |  |
+| `observedGeneration` _integer_ | ObservedGeneration is the generation of the resource that was attempted. |  |  |
+| `outcomeUnknown` _boolean_ | OutcomeUnknown is true when Home Assistant may have created a config entry without<br />the operator learning its ID. The flow is then neither retried nor is an entry<br />adopted until the spec or a referenced Secret changes. |  | Optional: \{\} <br /> |
+| `failures` _integer_ | Failures counts the failed flows for this configuration. |  | Optional: \{\} <br /> |
+| `nextAttemptTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | NextAttemptTime is the earliest time of the next flow. |  | Optional: \{\} <br /> |
+| `previousEntryRemoved` _boolean_ | PreviousEntryRemoved is true when the config entry this flow is meant to replace no<br />longer exists, whether the operator or someone else deleted it. |  | Optional: \{\} <br /> |
+| `reason` _string_ | Reason is the Ready condition reason of the failure. |  | Optional: \{\} <br /> |
+| `message` _string_ | Message is the Ready condition message of the failure. |  | Optional: \{\} <br /> |
+
+
+#### IntegrationFlowStep
+
+
+
+IntegrationFlowStep answers one Config Flow step, identified by its step_id.
+A step with menuOption answers a menu; any other step answers a form with its
+configuration, and a step with neither field submits a form that has no fields.
+
+
+
+_Appears in:_
+- [HomeAssistantIntegrationSpec](#homeassistantintegrationspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `stepId` _string_ | StepID is the Config Flow step_id this entry answers (e.g. "user", "setup_tcp"). |  | MaxLength: 255 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `menuOption` _string_ | MenuOption is the menu option to choose when the step is a menu (sent as next_step_id). |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `configuration` _object (keys:string, values:[IntegrationValue](#integrationvalue))_ | Configuration contains the fields submitted when the step is a form.<br />Omit it to submit a form that has no fields. |  | Optional: \{\} <br /> |
+
+
+#### IntegrationObservation
+
+
+
+IntegrationObservation records one successful check of YAML integration
+domains declared in the generated configuration.yaml.
+
+
+
+_Appears in:_
+- [HomeAssistantStatus](#homeassistantstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `configHash` _string_ | ConfigHash is the SHA-256 hash of the configuration.yaml content compared. |  |  |
+| `declared` _string array_ | Declared contains the sorted top-level integration domains declared in<br />configuration.yaml. |  | Optional: \{\} <br /> |
+| `missing` _string array_ | Missing contains the sorted declared domains absent from the running<br />instance's GET /api/config components list. |  | Optional: \{\} <br /> |
+| `podUID` _string_ | PodUID is the UID of the Home Assistant pod that produced this<br />observation. A replacement pod invalidates the stored comparison. |  |  |
+| `containerID` _string_ | ContainerID is the identity of the running home-assistant container that<br />produced this observation. A container restart in the same pod invalidates<br />the stored comparison. |  |  |
+| `observedGeneration` _integer_ | ObservedGeneration is the HomeAssistant generation observed for this check. |  |  |
 
 
 #### IntegrationSecretKeyRef
@@ -1703,6 +1795,7 @@ Exactly one source must be set.
 
 _Appears in:_
 - [HomeAssistantIntegrationSpec](#homeassistantintegrationspec)
+- [IntegrationFlowStep](#integrationflowstep)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -1937,6 +2030,7 @@ _Appears in:_
 | `nodeSelector` _object (keys:string, values:string)_ | NodeSelector restricts the pod to nodes matching all of these labels. |  | Optional: \{\} <br /> |
 | `affinity` _[Affinity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#affinity-v1-core)_ | Affinity declares node affinity/anti-affinity and pod<br />affinity/anti-affinity rules, using Kubernetes' own Affinity semantics<br />unchanged. Both node-level placement (e.g. "prefer nodes with local<br />NVMe storage") and pod-level positioning relative to other workloads<br />(e.g. "never share a node with this other deployment") are expressed<br />through this single field, matching how corev1.Affinity itself groups<br />NodeAffinity/PodAffinity/PodAntiAffinity together. |  | Optional: \{\} <br /> |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#toleration-v1-core) array_ | Tolerations allows the pod to be scheduled onto nodes with matching<br />taints that would otherwise repel it. |  | Optional: \{\} <br /> |
+| `topologySpreadConstraints` _[TopologySpreadConstraint](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#topologyspreadconstraint-v1-core) array_ | TopologySpreadConstraints spreads the pod across topology domains<br />(zones, nodes, or any other node label), using Kubernetes' own<br />TopologySpreadConstraint semantics unchanged. Each constraint counts<br />pods matching its labelSelector when the scheduler decides where to<br />place the Home Assistant pod, e.g. spreading the pods of several related<br />HomeAssistant instances across zones when they share a label selector.<br />labelSelector is required by<br />Kubernetes, so the operator's schema rejects a constraint without one. |  | Optional: \{\} <br /> |
 | `priorityClassName` _string_ | PriorityClassName assigns a PriorityClass to the pod, influencing<br />scheduling preemption and eviction order under resource contention.<br />Must name an existing PriorityClass — validated at admission time. |  | Optional: \{\} <br /> |
 
 
@@ -2077,6 +2171,29 @@ _Appears in:_
 | `initContainer` _[InitContainerSpec](#initcontainerspec)_ | InitContainer configures the init container that pre-creates required YAML files<br />(automations.yaml, scenes.yaml, scripts.yaml) on the PVC before Home Assistant starts.<br />This prevents HA from entering recovery mode when the !include directives are present<br />but the files do not yet exist. |  | Optional: \{\} <br /> |
 
 
+#### UserInitContainer
+
+
+
+UserInitContainer describes a user-provided initialization step.
+
+
+
+_Appears in:_
+- [HomeAssistantSpec](#homeassistantspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name is the Kubernetes container name. |  | MaxLength: 63 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br /> |
+| `image` _string_ | Image is the container image. |  | MinLength: 1 <br /> |
+| `imagePullPolicy` _[PullPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#pullpolicy-v1-core)_ | ImagePullPolicy defaults to IfNotPresent. |  | Enum: [Always IfNotPresent Never] <br />Optional: \{\} <br /> |
+| `command` _string array_ | Command overrides the image entrypoint. |  | Optional: \{\} <br /> |
+| `args` _string array_ | Args overrides the image arguments. |  | Optional: \{\} <br /> |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#envvar-v1-core) array_ | Env defines environment variables. |  | Optional: \{\} <br /> |
+| `volumeMounts` _[VolumeMount](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#volumemount-v1-core) array_ | VolumeMounts references volumes in the Home Assistant pod. |  | Optional: \{\} <br /> |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#resourcerequirements-v1-core)_ | Resources defines resource requests and limits. |  | Optional: \{\} <br /> |
+
+
 
 ## ha.homeassistant.io/v1alpha1
 
@@ -2201,7 +2318,7 @@ _Appears in:_
 
 
 
-
+HomeAssistantMigration records the intent and observed state of an experimental migration.
 
 
 
@@ -2213,15 +2330,15 @@ _Appears in:_
 | `apiVersion` _string_ | `ha.homeassistant.io/v1alpha1` | | |
 | `kind` _string_ | `HomeAssistantMigration` | | |
 | `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
-| `spec` _[HomeAssistantMigrationSpec](#homeassistantmigrationspec)_ |  |  |  |
-| `status` _[HomeAssistantMigrationStatus](#homeassistantmigrationstatus)_ |  |  |  |
+| `spec` _[HomeAssistantMigrationSpec](#homeassistantmigrationspec)_ | Spec holds the durable migration intent and execution records. |  |  |
+| `status` _[HomeAssistantMigrationStatus](#homeassistantmigrationstatus)_ | Status reports rebuildable observations of the migration. |  |  |
 
 
 #### HomeAssistantMigrationList
 
 
 
-
+HomeAssistantMigrationList contains a list of migrations.
 
 
 
@@ -2232,7 +2349,7 @@ _Appears in:_
 | `apiVersion` _string_ | `ha.homeassistant.io/v1alpha1` | | |
 | `kind` _string_ | `HomeAssistantMigrationList` | | |
 | `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
-| `items` _[HomeAssistantMigration](#homeassistantmigration) array_ |  |  |  |
+| `items` _[HomeAssistantMigration](#homeassistantmigration) array_ | Items contains the migrations in this list. |  |  |
 
 
 #### HomeAssistantMigrationSpec
@@ -2250,26 +2367,27 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `executionProtocol` _string_ | ExecutionProtocol has no default: legacy operations cannot be upgraded implicitly. |  | Enum: [v1] <br /> |
-| `executionRequests` _[MigrationExecutionRequest](#migrationexecutionrequest) array_ |  |  | MaxItems: 3 <br /> |
-| `executionAttempts` _[MigrationExecutionAttempt](#migrationexecutionattempt) array_ |  |  | MaxItems: 3 <br /> |
+| `executionRequests` _[MigrationExecutionRequest](#migrationexecutionrequest) array_ | ExecutionRequests contains accepted immutable snapshots of stage inputs.<br />A request does not by itself prove the stage was executed. |  | MaxItems: 3 <br /> |
+| `executionAttempts` _[MigrationExecutionAttempt](#migrationexecutionattempt) array_ | ExecutionAttempts records stage attempts to prevent unsafe replay. |  | MaxItems: 3 <br /> |
 | `executionDispatches` _[MigrationExecutionAttempt](#migrationexecutionattempt) array_ | ExecutionDispatches prevents a lost receipt from reopening a POST permit. |  | MaxItems: 3 <br /> |
+| `retryOf` _[MigrationRetryOrigin](#migrationretryorigin)_ | RetryOf binds an explicitly acknowledged new operation to its original<br />attempt. The original operation and its evidence remain untouched. |  | Optional: \{\} <br /> |
 | `proxyCredentialBinding` _[MigrationProxyCredentialBinding](#migrationproxycredentialbinding)_ | ProxyCredentialBinding pins operational TLS material without its values. |  | Optional: \{\} <br /> |
-| `sourceID` _string_ |  |  | MaxLength: 2048 <br /> |
+| `sourceID` _string_ | SourceID identifies the migration source and is immutable. |  | MaxLength: 2048 <br /> |
 | `sourceEndpoint` _string_ | SourceEndpoint is the endpoint observed in the approved scan, without credentials. |  |  |
-| `target` _[MigrationTarget](#migrationtarget)_ |  |  |  |
-| `reportID` _string_ |  |  | MaxLength: 128 <br /> |
+| `target` _[MigrationTarget](#migrationtarget)_ | Target identifies the destination HomeAssistant resource and its UID. |  |  |
+| `reportID` _string_ | ReportID identifies the approved source scan report. |  | MaxLength: 128 <br /> |
 | `backupScopeDigest` _string_ | BackupScopeDigest is the redacted scope observed in the approved report.<br />It must be rechecked against the source before any backup is submitted. |  | Optional: \{\} <br /> |
 | `sourceTokenSecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | SourceTokenSecretRef identifies the source API token without storing its<br />value in the migration operation. The Secret is in this namespace. |  | Optional: \{\} <br /> |
 | `targetVerificationCredential` _[MigrationSecretIdentity](#migrationsecretidentity)_ | TargetVerificationCredential pins an independently supplied target token<br />without placing its value in the operation. |  | Optional: \{\} <br /> |
 | `recoveryKeySecretRef` _[SecretKeySelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#secretkeyselector-v1-core)_ | RecoveryKeySecretRef identifies the separately stored backup recovery key.<br />The value is never copied to the migration object or its status. |  | Optional: \{\} <br /> |
 | `sourceWorkload` _[MigrationSourceWorkload](#migrationsourceworkload)_ | SourceWorkload is optional for external sources. When present, it must be<br />stopped and have no running or terminating selected Pods before cutover. |  | Optional: \{\} <br /> |
 | `archive` _[MigrationArchive](#migrationarchive)_ | Archive and RestoreScopeDigest bind the destructive restore approval to<br />one exact archive and declared restore scope. |  | Optional: \{\} <br /> |
-| `restoreScopeDigest` _string_ |  |  | Optional: \{\} <br /> |
-| `approvals` _[MigrationApproval](#migrationapproval) array_ |  |  | MaxItems: 16 <br /> |
-| `archiveStorage` _[MigrationArchiveStorage](#migrationarchivestorage)_ |  |  |  |
-| `verification` _[MigrationVerificationItem](#migrationverificationitem) array_ |  |  | MaxItems: 256 <br /> |
-| `resolutions` _[MigrationResolution](#migrationresolution) array_ |  |  | MaxItems: 64 <br /> |
-| `cancelRequested` _boolean_ |  |  |  |
+| `restoreScopeDigest` _string_ | RestoreScopeDigest identifies the restore scope bound to the archive approval. |  | Optional: \{\} <br /> |
+| `approvals` _[MigrationApproval](#migrationapproval) array_ | Approvals records user decisions bound to the reviewed operation inputs. |  | MaxItems: 16 <br /> |
+| `archiveStorage` _[MigrationArchiveStorage](#migrationarchivestorage)_ | ArchiveStorage identifies the archive PVC and descriptor used by the operation. |  |  |
+| `verification` _[MigrationVerificationItem](#migrationverificationitem) array_ | Verification lists the non-secret items to check after restoring the target. |  | MaxItems: 256 <br /> |
+| `resolutions` _[MigrationResolution](#migrationresolution) array_ | Resolutions records decisions about ambiguous execution requests. |  | MaxItems: 64 <br /> |
+| `cancelRequested` _boolean_ | CancelRequested asks the controller to stop owned local work; it does not<br />undo an accepted external request or restore the source. |  |  |
 
 
 #### HomeAssistantMigrationStatus
@@ -2285,9 +2403,9 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `phase` _string_ |  |  |  |
+| `phase` _string_ | Phase is the observed migration lifecycle state. |  |  |
 | `execution` _[MigrationExecutionStatus](#migrationexecutionstatus)_ | Execution contains rebuildable, non-secret observations for user-facing<br />migration tooling. It is deliberately not an authorization boundary:<br />requests, attempts, dispatches and approvals remain in spec. |  | Optional: \{\} <br /> |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions report the observed readiness, progress and degradation states. |  | Optional: \{\} <br /> |
 
 
 #### HomeAssistantReference
@@ -2319,14 +2437,16 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `id` _string_ |  |  | MaxLength: 64 <br /> |
-| `digest` _string_ |  |  | MaxLength: 128 <br /> |
-| `targetUID` _string_ |  |  | MaxLength: 128 <br /> |
-| `archiveDigest` _string_ |  |  | MaxLength: 128 <br /> |
+| `id` _string_ | ID identifies the action being approved. |  | MaxLength: 64 <br /> |
+| `operationUID` _string_ | OperationUID binds new execution approvals to the operation reviewed.<br />Historical approvals without it remain readable but cannot authorise a<br />new backup dispatch without an explicit renewed approval. |  | MaxLength: 128 <br /> |
+| `digest` _string_ | Digest identifies the reviewed report or decision associated with the approval. |  | MaxLength: 128 <br /> |
+| `targetUID` _string_ | TargetUID binds the approval to the target HomeAssistant UID. |  | MaxLength: 128 <br /> |
+| `archiveDigest` _string_ | ArchiveDigest binds a restore approval to the selected archive. |  | MaxLength: 128 <br /> |
 | `verificationDigest` _string_ | VerificationDigest binds the approved non-secret verification set. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
-| `scopeDigest` _string_ |  |  | MaxLength: 128 <br /> |
-| `sourceUID` _string_ |  |  | MaxLength: 128 <br /> |
-| `approved` _boolean_ |  |  |  |
+| `scopeDigest` _string_ | ScopeDigest binds the approval to the reviewed backup or restore scope. |  | MaxLength: 128 <br /> |
+| `sourceUID` _string_ | SourceUID binds the approval to the identified source workload when present. |  | MaxLength: 128 <br /> |
+| `approved` _boolean_ | Approved records the user's decision for this action. |  |  |
+| `backupCommandAcknowledged` _boolean_ | BackupCommandAcknowledged records explicit consent to an unconfirmed<br />backup creation command. It does not confirm command availability. |  |  |
 
 
 #### MigrationArchive
@@ -2343,9 +2463,9 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `backupID` _string_ |  |  |  |
-| `agentID` _string_ |  |  |  |
-| `digest` _string_ |  |  |  |
+| `backupID` _string_ | BackupID identifies the native backup in Home Assistant. |  |  |
+| `agentID` _string_ | AgentID identifies the backup agent holding the archive. |  |  |
+| `digest` _string_ | Digest identifies the archive contents used by the migration. |  |  |
 
 
 #### MigrationArchiveStorage
@@ -2362,8 +2482,9 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `pvcName` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br /> |
-| `descriptorName` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `pvcName` _string_ | PVCName is the name of the independent archive PVC in the migration namespace. |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `descriptorName` _string_ | DescriptorName is the name of the archive descriptor ConfigMap in the migration namespace. |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `storageClassName` _string_ | StorageClassName selects the class for an operator-created archive PVC.<br />It is required only when the cluster has zero or multiple default<br />classes. Existing bound PVCs remain validated by ownership and isolation. |  | MaxLength: 253 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 
 
 #### MigrationEvidenceReference
@@ -2379,11 +2500,11 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `apiVersion` _string_ |  |  | Enum: [v1] <br /> |
-| `kind` _string_ |  |  | Enum: [ConfigMap] <br /> |
-| `name` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br /> |
-| `uid` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
-| `key` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[-._a-zA-Z0-9]+$` <br /> |
+| `apiVersion` _string_ | APIVersion is the evidence object's Kubernetes API version, v1. |  | Enum: [v1] <br /> |
+| `kind` _string_ | Kind is the evidence object kind, ConfigMap. |  | Enum: [ConfigMap] <br /> |
+| `name` _string_ | Name is the ConfigMap name in the migration namespace. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br /> |
+| `uid` _string_ | UID identifies the specific ConfigMap instance. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `key` _string_ | Key identifies the ConfigMap data entry containing the evidence. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[-._a-zA-Z0-9]+$` <br /> |
 
 
 #### MigrationExecutionAttempt
@@ -2399,8 +2520,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `stage` _string_ |  |  | Enum: [backup upload restore] <br /> |
-| `requestID` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
+| `stage` _string_ | Stage identifies the backup, upload or restore stage. |  | Enum: [backup upload restore] <br /> |
+| `requestID` _string_ | RequestID identifies the accepted request for the stage. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
 
 
 #### MigrationExecutionRequest
@@ -2416,24 +2537,25 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `version` _string_ |  |  | Enum: [v1] <br /> |
-| `stage` _string_ |  |  | Enum: [backup upload restore] <br /> |
-| `operationUID` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
-| `requestID` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
-| `sourceID` _string_ |  |  | MaxLength: 2048 <br />MinLength: 1 <br /> |
-| `sourceEndpoint` _string_ |  |  | MaxLength: 2048 <br /> |
-| `reportID` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
-| `target` _[MigrationTarget](#migrationtarget)_ |  |  |  |
-| `scopeDigest` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
-| `verificationDigest` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
-| `archiveStorage` _[MigrationArchiveStorage](#migrationarchivestorage)_ |  |  |  |
-| `sourceToken` _[MigrationSecretIdentity](#migrationsecretidentity)_ |  |  |  |
-| `recoveryKey` _[MigrationSecretIdentity](#migrationsecretidentity)_ |  |  |  |
-| `archiveRef` _[MigrationObjectReference](#migrationobjectreference)_ |  |  |  |
-| `archiveDigest` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
-| `archivePVCUID` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
-| `sourceWorkload` _[MigrationSourceWorkload](#migrationsourceworkload)_ |  |  |  |
-| `uploadRequestID` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
+| `version` _string_ | Version identifies the request protocol version. |  | Enum: [v1] <br /> |
+| `stage` _string_ | Stage identifies the requested backup, upload or restore stage. |  | Enum: [backup upload restore] <br /> |
+| `operationUID` _string_ | OperationUID binds the request to the migration object's UID. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `requestID` _string_ | RequestID identifies the immutable stage request. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
+| `sourceID` _string_ | SourceID identifies the approved migration source. |  | MaxLength: 2048 <br />MinLength: 1 <br /> |
+| `sourceEndpoint` _string_ | SourceEndpoint is the approved source endpoint used by a backup request. |  | MaxLength: 2048 <br /> |
+| `reportID` _string_ | ReportID identifies the source scan report bound to the request. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `target` _[MigrationTarget](#migrationtarget)_ | Target identifies the destination HomeAssistant and its UID. |  |  |
+| `scopeDigest` _string_ | ScopeDigest identifies the approved backup or restore scope. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
+| `verificationDigest` _string_ | VerificationDigest identifies the approved set of post-restore checks. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
+| `backupCommandAcknowledged` _boolean_ | BackupCommandAcknowledged binds a new backup request to the explicit<br />acknowledgement. Legacy accepted requests may omit this field. |  |  |
+| `archiveStorage` _[MigrationArchiveStorage](#migrationarchivestorage)_ | ArchiveStorage identifies the archive storage for a backup request. |  |  |
+| `sourceToken` _[MigrationSecretIdentity](#migrationsecretidentity)_ | SourceToken pins the source API token Secret for a backup request. |  |  |
+| `recoveryKey` _[MigrationSecretIdentity](#migrationsecretidentity)_ | RecoveryKey pins the recovery-key Secret for a backup or restore request. |  |  |
+| `archiveRef` _[MigrationObjectReference](#migrationobjectreference)_ | ArchiveRef identifies the archive descriptor for an upload or restore request. |  |  |
+| `archiveDigest` _string_ | ArchiveDigest identifies the archive bound to an upload or restore request. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
+| `archivePVCUID` _string_ | ArchivePVCUID identifies the PVC holding the archive for upload or restore. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `sourceWorkload` _[MigrationSourceWorkload](#migrationsourceworkload)_ | SourceWorkload identifies the workload whose stop is checked when supplied. |  |  |
+| `uploadRequestID` _string_ | UploadRequestID binds a restore request to its accepted upload request. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
 
 
 #### MigrationExecutionStatus
@@ -2451,10 +2573,10 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `observedGeneration` _integer_ |  |  |  |
-| `preflight` _[MigrationPreflightStatus](#migrationpreflightstatus)_ |  |  |  |
-| `verification` _[MigrationVerificationStatus](#migrationverificationstatus)_ |  |  |  |
-| `nextActions` _[MigrationNextAction](#migrationnextaction) array_ |  |  |  |
+| `observedGeneration` _integer_ | ObservedGeneration is the migration generation reflected in this status. |  |  |
+| `preflight` _[MigrationPreflightStatus](#migrationpreflightstatus)_ | Preflight reports preparation checks and their results. |  |  |
+| `verification` _[MigrationVerificationStatus](#migrationverificationstatus)_ | Verification describes the observed restore verification result. |  |  |
+| `nextActions` _[MigrationNextAction](#migrationnextaction) array_ | NextActions lists informational actions available to the user. |  |  |
 
 
 #### MigrationNextAction
@@ -2471,8 +2593,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `id` _string_ |  |  |  |
-| `reason` _string_ |  |  |  |
+| `id` _string_ | ID identifies a possible next action. |  |  |
+| `reason` _string_ | Reason explains why the action is suggested. |  |  |
 
 
 #### MigrationObjectReference
@@ -2489,8 +2611,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `name` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br /> |
-| `uid` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `name` _string_ | Name is the object's name in the migration namespace. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br /> |
+| `uid` _string_ | UID identifies the specific object instance. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
 
 
 #### MigrationPreflightCheck
@@ -2506,10 +2628,12 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `id` _string_ |  |  |  |
-| `result` _string_ |  |  |  |
-| `reason` _string_ |  |  |  |
-| `remediation` _string_ |  |  |  |
+| `id` _string_ | ID identifies the readiness check. |  |  |
+| `result` _string_ | Result is the observed check outcome, such as Pass, Fail or Unknown. |  |  |
+| `reason` _string_ | Reason gives the machine-readable reason for the result. |  |  |
+| `remediation` _string_ | Remediation describes a possible action for the user. |  |  |
+| `stage` _string_ | Stage identifies when this check is relevant; older observations may omit it. |  | Enum: [all preparation backup upload restore] <br /> |
+| `subjectUID` _string_ | SubjectUID is set only when the observed subject identity was verified. |  | MaxLength: 128 <br /> |
 
 
 #### MigrationPreflightStatus
@@ -2526,8 +2650,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `ready` _boolean_ |  |  |  |
-| `checks` _[MigrationPreflightCheck](#migrationpreflightcheck) array_ |  |  |  |
+| `ready` _boolean_ | Ready indicates whether the required preparation checks passed. |  |  |
+| `checks` _[MigrationPreflightCheck](#migrationpreflightcheck) array_ | Checks lists the individual readiness observations. |  |  |
 
 
 #### MigrationProxyCredentialBinding
@@ -2544,11 +2668,11 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `version` _string_ |  |  | Enum: [v1] <br /> |
-| `requestID` _string_ |  |  | Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
-| `bundle` _[MigrationObjectReference](#migrationobjectreference)_ |  |  |  |
-| `bundleResourceVersion` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
-| `claim` _[MigrationObjectReference](#migrationobjectreference)_ |  |  |  |
+| `version` _string_ | Version identifies the binding protocol version. |  | Enum: [v1] <br /> |
+| `requestID` _string_ | RequestID identifies the accepted upload request bound to the credentials. |  | Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
+| `bundle` _[MigrationObjectReference](#migrationobjectreference)_ | Bundle identifies the Secret containing the proxy credential bundle. |  |  |
+| `bundleResourceVersion` _string_ | BundleResourceVersion pins the observed version of the bundle. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `claim` _[MigrationObjectReference](#migrationobjectreference)_ | Claim identifies the ConfigMap binding the credentials to the operation and request. |  |  |
 
 
 #### MigrationResolution
@@ -2564,11 +2688,30 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `version` _string_ |  |  | Enum: [v1] <br /> |
-| `requestID` _string_ |  |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
-| `stage` _string_ |  |  | Enum: [backup upload restore] <br /> |
-| `decision` _string_ |  |  | Enum: [ObserveExternalResult Abort] <br /> |
-| `evidenceRef` _[MigrationEvidenceReference](#migrationevidencereference)_ |  |  |  |
+| `version` _string_ | Version identifies the resolution protocol version. |  | Enum: [v1] <br /> |
+| `requestID` _string_ | RequestID identifies the accepted request whose outcome is being resolved. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
+| `stage` _string_ | Stage identifies the request stage. |  | Enum: [backup upload restore] <br /> |
+| `decision` _string_ | Decision records whether to observe supplied evidence or abort the operation. |  | Enum: [ObserveExternalResult Abort] <br /> |
+| `evidenceRef` _[MigrationEvidenceReference](#migrationevidencereference)_ | EvidenceRef identifies the evidence used by an ObserveExternalResult decision. |  |  |
+
+
+#### MigrationRetryOrigin
+
+
+
+MigrationRetryOrigin identifies the original backup attempt; it never
+authorises a repeated dispatch on the original operation.
+
+
+
+_Appears in:_
+- [HomeAssistantMigrationSpec](#homeassistantmigrationspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name is the name of the original migration operation. |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `uid` _string_ | UID is the Kubernetes UID of the original operation. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `requestID` _string_ | RequestID identifies the original backup request. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
 
 
 #### MigrationSecretIdentity
@@ -2585,10 +2728,10 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `name` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br /> |
-| `key` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br /> |
-| `uid` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
-| `resourceVersion` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `name` _string_ | Name is the Secret name in the migration namespace. |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `key` _string_ | Key is the Secret data key containing the credential. |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `uid` _string_ | UID identifies the specific Secret object. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `resourceVersion` _string_ | ResourceVersion pins the observed version of the Secret. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
 
 
 #### MigrationSourceWorkload
@@ -2606,9 +2749,9 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `kind` _string_ |  |  | Enum: [Deployment StatefulSet] <br /> |
-| `name` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br /> |
-| `uid` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `kind` _string_ | Kind is the source workload's Kubernetes kind. |  | Enum: [Deployment StatefulSet] <br /> |
+| `name` _string_ | Name is the source workload's name in the migration namespace. |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `uid` _string_ | UID identifies the specific source workload instance. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
 
 
 #### MigrationTarget
@@ -2625,8 +2768,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `name` _string_ |  |  | MaxLength: 253 <br />MinLength: 1 <br /> |
-| `uid` _string_ |  |  | MaxLength: 128 <br />MinLength: 1 <br /> |
+| `name` _string_ | Name is the target HomeAssistant resource name in the migration namespace. |  | MaxLength: 253 <br />MinLength: 1 <br /> |
+| `uid` _string_ | UID is the Kubernetes UID of that target, binding the operation to this instance. |  | MaxLength: 128 <br />MinLength: 1 <br /> |
 
 
 #### MigrationVerificationItem
@@ -2642,8 +2785,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `kind` _string_ |  |  | Enum: [EntityRegistryIdentity IntegrationEntryIdentity TodoItems] <br /> |
-| `id` _string_ |  |  | MaxLength: 256 <br />MinLength: 1 <br /> |
+| `kind` _string_ | Kind identifies the type of non-secret datum to verify. |  | Enum: [EntityRegistryIdentity IntegrationEntryIdentity TodoItems] <br /> |
+| `id` _string_ | ID identifies the datum within the selected kind. |  | MaxLength: 256 <br />MinLength: 1 <br /> |
 | `expectedDigest` _string_ | ExpectedDigest identifies the approved non-secret data to compare. |  | MaxLength: 71 <br />Pattern: `^sha256:[a-f0-9]{64}$` <br /> |
 
 
@@ -2661,9 +2804,9 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `restoreRequestID` _string_ |  |  |  |
-| `targetUID` _string_ |  |  |  |
-| `archiveDigest` _string_ |  |  |  |
-| `verificationDigest` _string_ |  |  |  |
-| `resultDigest` _string_ |  |  |  |
-| `accessVerified` _boolean_ |  |  |  |
+| `restoreRequestID` _string_ | RestoreRequestID identifies the restore request that produced this result. |  |  |
+| `targetUID` _string_ | TargetUID identifies the target checked after restore. |  |  |
+| `archiveDigest` _string_ | ArchiveDigest identifies the archive checked by the restore. |  |  |
+| `verificationDigest` _string_ | VerificationDigest identifies the approved set of checks. |  |  |
+| `resultDigest` _string_ | ResultDigest identifies the resulting verification evidence. |  |  |
+| `accessVerified` _boolean_ | AccessVerified reports whether target access was verified. |  |  |

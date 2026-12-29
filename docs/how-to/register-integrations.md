@@ -12,15 +12,16 @@
 
 - Register MQTT broker after deploying Mosquitto via Helm
 - Configure ESPHome, recorder, Generic Camera, or other supported integrations
+- Configure integrations whose Config Flow has several forms or a menu
 - Adopt an integration that was configured manually in the HA UI
 
 ## MQTT example
 
-```yaml
-# 1. Deploy broker (e.g. via Helm)
-# helm install mosquitto eclipse-mosquitto/mosquitto
+Create `mqtt-credentials` in the same namespace as the integration resource,
+with `username` and `password` keys. Save the following manifest as
+`mqtt-integration.yaml`, adjusting the instance name and broker address:
 
-# 2. Register integration
+```yaml
 apiVersion: ha.homeassistant.io/v1
 kind: HomeAssistantIntegration
 metadata:
@@ -44,6 +45,18 @@ spec:
         key: password
 ```
 
+Apply it and inspect the result:
+
+```sh
+kubectl apply -f mqtt-integration.yaml
+kubectl get haint mqtt
+kubectl describe haint mqtt
+```
+
+`Ready=True` means the operator has created or adopted an entry. Check the
+integration in Home Assistant as well. If it is not ready, inspect the condition
+reason; see the [conditions reference](../reference/conditions.md#homeassistantintegration).
+
 ## Recorder example
 
 ```yaml
@@ -62,30 +75,73 @@ spec:
         key: db_url
 ```
 
+## Multi-step Config Flows
+
+For forms and menus requiring multiple answers, see
+[configure a multi-step integration](configure-multi-step-integration.md).
+
+<a id="a-form-followed-by-a-form"></a>
+<a id="a-menu-followed-by-a-form"></a>
+<a id="when-a-step-fails"></a>
+<a id="when-the-outcome-is-unknown"></a>
+<a id="adopted-entries"></a>
+That guide includes examples, recovery from an unknown outcome and the different
+handling of adopted entries.
+
 ## Reconfiguring
 
-To change the integration configuration, update `spec.configuration`. The operator detects the hash change, removes the existing config entry, and runs a new Config Flow.
+To change the integration configuration, update `spec.configuration` or `spec.steps`. The operator detects the hash change, removes the existing config entry, and runs a new Config Flow. A changed Secret has the same effect. With `spec.steps`, only an entry the operator created is replaced; see [adopted entries](configure-multi-step-integration.md#adopted-entries-and-later-changes).
 
 ```sh
 kubectl patch haint mqtt --type=merge \
   -p '{"spec":{"configuration":{"port":{"value":"1884"}}}}'
 ```
 
+!!! warning "The old entry is gone before the new one exists"
+    Many integrations refuse a second entry for the same device, so the operator has to
+    delete the old entry first. If a step of the new flow then fails, the integration
+    is not configured until a later flow succeeds. With `spec.steps` the condition
+    message says that the previous entry was removed. Without `spec.steps`,
+    this can also remove an adopted entry. Consider a backup before changing
+    the configuration.
+
 ## Limitations
 
-- **Single-step** Config Flows are supported (MQTT, ESPHome, recorder, etc.).
-  Generic Camera is also supported through its explicit `user_confirm` preview step;
-  other multi-step flows are not supported.
-- Multi-step flows (ZHA, Zigbee2MQTT) require physical device interaction — not automatable
-- The operator passes `spec.configuration` values as-is; field names must match what HA expects for that domain
+- A form can contain multiple fields. Without `spec.steps`, the operator submits
+  `spec.configuration` to the first step; it cannot generally answer another
+  form or a menu. With [`spec.steps`](#multi-step-config-flows), it can answer
+  multiple distinct form and menu steps, with at most 10 entries in `spec.steps`.
+  A flow that immediately creates an entry needs no answers.
+- Each `step_id` can be answered only once per flow. If Home Assistant returns
+  to a previously answered step, including when it rejects a form, the operator
+  stops that flow rather than submitting another answer.
+- In the multi-step path, flow response types other than form, menu,
+  `create_entry` and `abort` are not supported. For example, an external
+  authorisation or progress step cannot be completed by the operator. Device
+  setup requiring interaction outside the flow may still require manual action;
+  support depends on the integration's actual flow.
+- Generic Camera's `user_confirm` form can be confirmed automatically when its
+  schema matches the expected required Boolean `confirmed_ok` field. In the
+  multi-step path, an explicit `spec.steps` answer takes precedence.
+- Field names must match what Home Assistant expects. `value` and
+  `secretKeyRef` provide text; `jsonValue` is decoded as JSON and
+  `fileSecretKeyRef` uploads a file for a supported field.
 
 ## Deleting an integration
+
+Deleting the resource can also remove the integration entry and its entities
+from Home Assistant. Consider a backup before proceeding.
+
+- With `spec.steps`, the operator removes the entry only if it created it.
+  Adopted entries and entries with an unknown origin remain.
+- Without `spec.steps`, the operator can also remove an adopted entry.
 
 ```sh
 kubectl delete haint mqtt
 ```
 
-The finalizer calls `DELETE /api/config/config_entries/entry/{entryID}` before removing the CR. If HA is unavailable, the finalizer completes anyway (best-effort).
+If Home Assistant is unavailable, the Kubernetes resource can still be removed
+while the integration entry remains. Check Home Assistant to confirm the result.
 
 ## Verify
 
@@ -105,7 +161,7 @@ Status:
   Entry ID:     abc123def456
   Config Hash:  sha256:...
   Conditions:
-    IntegrationReady: True (reason: IntegrationConfigured)
+    Ready: True (reason: IntegrationConfigured)
 ```
 
 ## Supply values, files, or Secrets

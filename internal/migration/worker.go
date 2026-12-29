@@ -52,11 +52,11 @@ func ReadWorkerRequest(ctx context.Context, reader client.Reader, namespace, nam
 type BackupWorkerSource interface {
 	BackupDispatcher
 	ReadMigrationVerification(context.Context, string, string, string) ([]byte, error)
-	GetConfig(context.Context, string) (*haclient.ConfigResponse, error)
+	GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error)
 }
 
 type backupProfileReader interface {
-	GetConfig(context.Context, string) (*haclient.ConfigResponse, error)
+	GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error)
 }
 
 func RunBackupWorker(ctx context.Context, kube client.Client, scheme *runtime.Scheme, namespace, name, requestID string, source BackupWorkerSource) error {
@@ -79,10 +79,14 @@ func RunBackupWorker(ctx context.Context, kube client.Client, scheme *runtime.Sc
 	if err := kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, op); err != nil || string(op.UID) != request.OperationUID {
 		return fmt.Errorf("worker operation unavailable or changed")
 	}
-	if !workerSettingsStable(op, *request) {
-		return fmt.Errorf("backup settings stability not confirmed")
+	if !workerSettingsStable(op, *request) || migrationprotocol.ValidateNewRequest(op, *request) != nil {
+		return fmt.Errorf("backup approval or settings unavailable or changed")
 	}
-	if err := observeWorkerProfile(ctx, source, string(token)); err != nil {
+	if err := VerifyBackupRetryOrigin(ctx, kube, op); err != nil {
+		return fmt.Errorf("backup retry origin unavailable or changed")
+	}
+	sourceVersion, err := observeWorkerProfileVersion(ctx, source, string(token))
+	if err != nil {
 		return err
 	}
 	for _, item := range op.Spec.Verification {
@@ -96,7 +100,7 @@ func RunBackupWorker(ctx context.Context, kube client.Client, scheme *runtime.Sc
 		}
 	}
 	store := &workerReceiptStore{kube: kube, scheme: scheme, operation: op, request: *request}
-	receipt := BackupDispatchReceipt{RequestID: request.RequestID, OperationUID: request.OperationUID, TargetUID: request.Target.UID, ReportID: request.ReportID, ScopeDigest: request.ScopeDigest}
+	receipt := BackupDispatchReceipt{RequestID: request.RequestID, OperationUID: request.OperationUID, TargetUID: request.Target.UID, ReportID: request.ReportID, ScopeDigest: request.ScopeDigest, SourceVersion: sourceVersion}
 	if _, err := DispatchBackupOnce(ctx, store, source, string(token), key, receipt); err != nil {
 		return fmt.Errorf("backup worker did not complete dispatch: %w", err)
 	}
@@ -106,31 +110,39 @@ func RunBackupWorker(ctx context.Context, kube client.Client, scheme *runtime.Sc
 // A new Pod can precede CNI policy convergence. Only this read-only preflight
 // is retried, before claiming a dispatch permit; POST is never retried.
 func observeWorkerProfile(ctx context.Context, source backupProfileReader, token string) error {
+	_, err := observeWorkerProfileVersion(ctx, source, token)
+	return err
+}
+
+func observeWorkerProfileVersion(ctx context.Context, source backupProfileReader, token string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var last error
 	for {
-		config, err := source.GetConfig(ctx, token)
+		config, err := source.GetConfigProfile(ctx, token)
 		if err == nil {
-			if config == nil || config.Version != "2026.11.0" {
-				return fmt.Errorf("UnsupportedArchiveProfile")
+			if config == nil {
+				return "", fmt.Errorf("source profile observation unavailable")
 			}
-			return nil
+			if CheckVersionDirection(config.Version, config.Version) != nil {
+				return "", fmt.Errorf("source version is unavailable or not comparable")
+			}
+			return config.Version, nil
 		}
 		last = fmt.Errorf("source profile observation unavailable")
 		var response *haclient.Error
 		if errors.As(err, &response) {
 			last = fmt.Errorf("source profile observation unavailable (%s, HTTP %d)", response.Type, response.StatusCode)
 			if response.Type == haclient.ErrorTypeInvalidResponse {
-				return last
+				return "", last
 			}
 			if response.StatusCode == 401 || response.StatusCode == 403 {
-				return last
+				return "", last
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return last
+			return "", last
 		case <-time.After(time.Second):
 		}
 	}

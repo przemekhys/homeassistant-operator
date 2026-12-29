@@ -183,3 +183,35 @@ func TestMigrationWorkerCreationRequiresIsolationAndNeverRecreates(t *testing.T)
 }
 
 func workerBool(b bool) *bool { return &b }
+
+func TestMigrationArchivePVCUsesSelectedClassAndRejectsClassDrift(t *testing.T) {
+	ctx := context.Background()
+	kube, op := requestTestObjects(t)
+	longhorn := "longhorn"
+	op.Spec.ArchiveStorage.StorageClassName = &longhorn
+	if err := kube.Update(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	r, err := acceptBackupRequest(ctx, kube, kube, op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(op), op); err != nil {
+		t.Fatal(err)
+	}
+	other := "local-path"
+	op.Spec.ArchiveStorage.StorageClassName = &other
+	if err := ensureMigrationArchivePVC(ctx, kube, kube.Scheme(), op, *r, resource.MustParse("1Gi"), archiveStorageClass(r.ArchiveStorage)); err != nil {
+		t.Fatal(err)
+	}
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := kube.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: "archive"}, pvc); err != nil {
+		t.Fatal(err)
+	}
+	if pvc.Spec.StorageClassName == nil || *pvc.Spec.StorageClassName != longhorn {
+		t.Fatalf("archive PVC class = %v, want longhorn", pvc.Spec.StorageClassName)
+	}
+	if err := ensureMigrationArchivePVC(ctx, kube, kube.Scheme(), op, *r, resource.MustParse("1Gi"), &other); err == nil {
+		t.Fatal("archive PVC class drift was accepted")
+	}
+}

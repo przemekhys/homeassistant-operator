@@ -7,10 +7,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
+	"time"
 
+	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // BackupScopeDigest identifies a complete, protected observed backup scope.
@@ -73,6 +79,99 @@ func canonicalBackupSelection(raw json.RawMessage) ([]string, error) {
 type backupPreflightReader interface {
 	GetBackupConfig(context.Context, string) (*haclient.BackupConfig, error)
 	ListBackupAgents(context.Context, string) ([]haclient.BackupAgent, error)
+}
+
+type sourcePreflightReader interface {
+	backupPreflightReader
+	GetConfig(context.Context, string) (*haclient.ConfigResponse, error)
+}
+
+// observeSourceBackupResources verifies the declared source workload and
+// endpoint before sending its credential to the source's read-only API.
+func observeSourceBackupResources(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration, factory func(string) sourcePreflightReader) ha.MigrationPreflightCheck {
+	check := ha.MigrationPreflightCheck{ID: "source-backup", Stage: "backup", Result: "Unknown",
+		Reason: "SourceBackupObservationUnavailable", Remediation: "verify source identity, access and protected backup settings"}
+	if ctx == nil || reader == nil || op == nil || factory == nil || op.Namespace == "" || op.Spec.SourceWorkload == nil ||
+		op.Spec.SourceWorkload.Name == "" || op.Spec.SourceWorkload.UID == "" || op.Spec.SourceTokenSecretRef == nil ||
+		op.Spec.SourceTokenSecretRef.Name == "" || op.Spec.SourceTokenSecretRef.Key == "" ||
+		op.Spec.SourceEndpoint == "" || op.Spec.SourceEndpoint != op.Spec.SourceID {
+		return check
+	}
+	endpoint, err := url.Parse(op.Spec.SourceEndpoint)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" ||
+		endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		check.Reason = "SecureSourceTransportRequired"
+		check.Remediation = "use a trusted HTTPS source; preserve existing migration evidence before deciding how to proceed"
+		return check
+	}
+	ref := op.Spec.SourceWorkload
+	key := client.ObjectKey{Namespace: op.Namespace, Name: ref.Name}
+	var object client.Object
+	switch ref.Kind {
+	case "Deployment":
+		object = &appsv1.Deployment{}
+	case "StatefulSet":
+		object = &appsv1.StatefulSet{}
+	default:
+		return check
+	}
+	if err := reader.Get(ctx, key, object); err != nil {
+		return check
+	}
+	if string(object.GetUID()) != ref.UID || !object.GetDeletionTimestamp().IsZero() {
+		check.Result, check.Reason = "Fail", "SourceWorkloadIdentityMismatch"
+		check.Remediation = "verify the source workload identity and create a new bound migration"
+		return check
+	}
+	check.SubjectUID = string(object.GetUID())
+	secret := &corev1.Secret{}
+	secretRef := op.Spec.SourceTokenSecretRef
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: secretRef.Name}, secret); err != nil ||
+		secret.UID == "" || len(secret.Data[secretRef.Key]) == 0 {
+		return check
+	}
+	observeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	check = observeSourceBackup(observeCtx, factory(op.Spec.SourceEndpoint), string(secret.Data[secretRef.Key]), op.Spec.BackupScopeDigest)
+	check.SubjectUID = string(object.GetUID())
+	return check
+}
+
+// ObserveSourceBackup performs a bounded, read-only observation after verifying
+// the source workload and credential binding from Kubernetes.
+func ObserveSourceBackup(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration) ha.MigrationPreflightCheck {
+	return observeSourceBackupResources(ctx, reader, op, func(endpoint string) sourcePreflightReader {
+		return haclient.NewMigrationSourceReadClient(endpoint)
+	})
+}
+
+// observeSourceBackup only confirms the readable protected scope; it never
+// infers that the separate backup creation command is registered.
+func observeSourceBackup(ctx context.Context, reader sourcePreflightReader, token, approvedDigest string) ha.MigrationPreflightCheck {
+	check := ha.MigrationPreflightCheck{
+		ID: "source-backup", Stage: "backup", Result: "Unknown", Reason: "SourceBackupObservationUnavailable",
+		Remediation: "verify source access and protected backup settings, then rerun preflight",
+	}
+	if reader == nil || strings.TrimSpace(token) == "" || strings.TrimSpace(approvedDigest) == "" {
+		return check
+	}
+	config, err := reader.GetConfig(ctx, token)
+	if err != nil || config == nil || CheckVersionDirection(config.Version, config.Version) != nil {
+		check.Reason = "SourceVersionUncomparableOrUnavailable"
+		return check
+	}
+	observation := observeBackupPreflight(ctx, reader, token)
+	digest, err := BackupScopeDigest(observation)
+	if err != nil {
+		return check
+	}
+	if digest != approvedDigest {
+		check.Result, check.Reason = "Fail", "SourceBackupScopeChanged"
+		check.Remediation = "review the changed source backup settings and obtain a new approval"
+		return check
+	}
+	check.Result, check.Reason, check.Remediation = "Pass", "ProtectedBackupScopeObserved", ""
+	return check
 }
 
 type recoveryKeyCheckingReader struct {
@@ -158,7 +257,7 @@ func observeBackupPreflight(ctx context.Context, reader backupPreflightReader, t
 	result := &BackupPreflight{Status: "Blocked", Limitations: []string{
 		"external databases and additional volumes require separate migration",
 		"archive recovery key must be retained independently",
-	}}
+	}, CommandAvailability: "Unknown"}
 	config, err := reader.GetBackupConfig(ctx, token)
 	if err != nil || config == nil {
 		result.Reason = "backup configuration unavailable"

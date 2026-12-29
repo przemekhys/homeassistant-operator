@@ -123,13 +123,23 @@ type HomeAssistantSpec struct {
 	// Scheduling controls where the Home Assistant pod is eligible to run and
 	// how it is treated under resource contention, using Kubernetes' own
 	// well-tested scheduling primitives directly (node selector, node/pod
-	// affinity and anti-affinity, tolerations, priority class) rather than a
-	// project-specific abstraction. Ships on the stable spec (not
-	// spec.alpha.*): the operator only passes these fields through to the
-	// generated pod template unchanged, it does not implement any new
-	// scheduling behavior of its own.
+	// affinity and anti-affinity, tolerations, topology spread constraints,
+	// priority class) rather than a project-specific abstraction. Ships on the
+	// stable spec (not spec.alpha.*): the operator only passes these fields
+	// through to the generated pod template unchanged, it does not implement
+	// any new scheduling behavior of its own.
 	// +optional
 	Scheduling *SchedulingSpec `json:"scheduling,omitempty"`
+
+	// InitContainers run after the operator-managed init containers and before
+	// Home Assistant starts. Volume mounts can reference pod volumes including
+	// config and volumes declared in spec.additionalVolumes.
+	// Names must be unique and must not use operator-reserved names.
+	// +optional
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:XValidation:rule="self.all(c, !(c.name in ['config-init', 'unban-operator-ip', 'community-repository-init', 'home-assistant', 'community-repository-sidecar', 'configuration-checksum', 'migration-verification-proxy', 'migration-onboarding-proxy']))",message="init container name is reserved by the operator"
+	// +kubebuilder:validation:XValidation:rule="self.all(c, self.filter(x, x.name == c.name).size() == 1)",message="init container names must be unique"
+	InitContainers []UserInitContainer `json:"initContainers,omitempty"`
 
 	// Alpha groups experimental, unstable fields. Fields here may change or be
 	// removed without a deprecation notice.
@@ -160,6 +170,18 @@ type SchedulingSpec struct {
 	// taints that would otherwise repel it.
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// TopologySpreadConstraints spreads the pod across topology domains
+	// (zones, nodes, or any other node label), using Kubernetes' own
+	// TopologySpreadConstraint semantics unchanged. Each constraint counts
+	// pods matching its labelSelector when the scheduler decides where to
+	// place the Home Assistant pod, e.g. spreading the pods of several related
+	// HomeAssistant instances across zones when they share a label selector.
+	// labelSelector is required by
+	// Kubernetes, so the operator's schema rejects a constraint without one.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self.all(c, has(c.labelSelector))",message="spec.scheduling.topologySpreadConstraints[*].labelSelector is required"
+	TopologySpreadConstraints []corev1.TopologySpreadConstraint `json:"topologySpreadConstraints,omitempty"`
 
 	// PriorityClassName assigns a PriorityClass to the pod, influencing
 	// scheduling preemption and eviction order under resource contention.
@@ -202,6 +224,37 @@ type AlphaSpec struct {
 	// actionable validation error instead of being silently pruned.
 	// +optional
 	TLS *RemovedNativeTLSSpec `json:"tls,omitempty"`
+}
+
+// UserInitContainer describes a user-provided initialization step.
+type UserInitContainer struct {
+	// Name is the Kubernetes container name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+	// Image is the container image.
+	// +kubebuilder:validation:MinLength=1
+	Image string `json:"image"`
+	// ImagePullPolicy defaults to IfNotPresent.
+	// +optional
+	// +kubebuilder:validation:Enum=Always;IfNotPresent;Never
+	ImagePullPolicy corev1.PullPolicy `json:"imagePullPolicy,omitempty"`
+	// Command overrides the image entrypoint.
+	// +optional
+	Command []string `json:"command,omitempty"`
+	// Args overrides the image arguments.
+	// +optional
+	Args []string `json:"args,omitempty"`
+	// Env defines environment variables.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+	// VolumeMounts references volumes in the Home Assistant pod.
+	// +optional
+	VolumeMounts []corev1.VolumeMount `json:"volumeMounts,omitempty"`
+	// Resources defines resource requests and limits.
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // MigrationRestoreAlphaSpec controls the experimental migration-restore gate.
@@ -824,6 +877,42 @@ type HomeAssistantStatus struct {
 	// credentials, backup encryption keys, or a complete operation history.
 	// +optional
 	Backup *BackupStatus `json:"backup,omitempty"`
+
+	// IntegrationObservation is the last successful comparison of top-level
+	// integration domains declared in configuration.yaml against the components
+	// reported by Home Assistant's GET /api/config while it was running. The
+	// field is cleared when no trustworthy current observation is available.
+	// +optional
+	IntegrationObservation *IntegrationObservation `json:"integrationObservation,omitempty"`
+}
+
+// IntegrationObservation records one successful check of YAML integration
+// domains declared in the generated configuration.yaml.
+type IntegrationObservation struct {
+	// ConfigHash is the SHA-256 hash of the configuration.yaml content compared.
+	ConfigHash string `json:"configHash,omitempty"`
+
+	// Declared contains the sorted top-level integration domains declared in
+	// configuration.yaml.
+	// +optional
+	Declared []string `json:"declared,omitempty"`
+
+	// Missing contains the sorted declared domains absent from the running
+	// instance's GET /api/config components list.
+	// +optional
+	Missing []string `json:"missing,omitempty"`
+
+	// PodUID is the UID of the Home Assistant pod that produced this
+	// observation. A replacement pod invalidates the stored comparison.
+	PodUID string `json:"podUID,omitempty"`
+
+	// ContainerID is the identity of the running home-assistant container that
+	// produced this observation. A container restart in the same pod invalidates
+	// the stored comparison.
+	ContainerID string `json:"containerID,omitempty"`
+
+	// ObservedGeneration is the HomeAssistant generation observed for this check.
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
 // BackupStatus is the operator's current view of native backups.

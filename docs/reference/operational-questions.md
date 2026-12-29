@@ -40,8 +40,8 @@ label in the standard metrics.
 | Controller (metric label) | Resource | Role | Calls Home Assistant |
 |---------------------------|----------|------|----------------------|
 | `homeassistant` | `HomeAssistant` | Instance lifecycle: PVC, StatefulSet, Service, NetworkPolicy, TLS/exposure, bootstrap and credentials, backup configuration and observation, ban recovery | Yes — REST and WebSocket |
-| `homeassistantsecrets` | `HomeAssistantSecrets` | Composes `secrets.yaml` into a generated ConfigMap and a StatefulSet hash annotation | No |
-| `homeassistantconfiguration` | `HomeAssistantConfiguration` | Generates `configuration.yaml`, chooses hot reload or restart, validates and reloads the core configuration | Yes — REST |
+| `homeassistantsecrets` | `HomeAssistantSecrets` | Composes `secrets.yaml` into a generated Secret and a StatefulSet hash annotation | No |
+| `homeassistantconfiguration` | `HomeAssistantConfiguration` | Generates `configuration.yaml`, chooses hot reload or restart, validates it and reloads the changed sections | Yes — REST |
 | `homeassistantautomation` | `HomeAssistantAutomation` | Writes one automation through the REST config API and removes it on delete | Yes — REST |
 | `homeassistantscene` | `HomeAssistantScene` | Writes one scene through the REST config API | Yes — REST |
 | `homeassistantscript` | `HomeAssistantScript` | Writes one script through the REST config API | Yes — REST |
@@ -57,7 +57,8 @@ Three components are **not** controllers and therefore have no `controller_*` se
 their own:
 
 - the resource-condition observer (a manager runnable that publishes the shared
-  condition gauges, Home Assistant readiness and managed-resource counts on every
+  condition gauges, Home Assistant readiness, declared integration loading and
+  managed-resource counts on every
   replica),
 - the bootstrap state machine and backup logic (methods of `HomeAssistantReconciler`,
   counted under `homeassistant`),
@@ -66,15 +67,15 @@ their own:
 
 ## Questions
 
-| ID | Topic | Question | Why it matters |
-|----|-------|----------|----------------|
-| `REC-1` | Reconcile outcome | Did the last reconciliation end in success, error, or a requeue? | Separates a hard fault from the operator's normal waiting. |
-| `REC-2` | Reconcile duration | How long does one reconciliation take, and is it getting slower? | Finds slow dependencies and reconcilers that block their worker. |
-| `API-1` | Home Assistant call volume | How many Home Assistant calls does this controller make, and at what rate? | Detects load and unexpected polling before Home Assistant suffers. |
-| `API-2` | Home Assistant call errors | Are Home Assistant calls failing, and why? | Separates a rejected request from a stalled or missing instance. |
-| `API-3` | Home Assistant call latency | How long does a Home Assistant call take? | Distinguishes a slow instance from a slow controller. |
-| `DEG-1` | Durable degradation | Is the resource durably degraded, rather than transiently waiting or missing data? | Prevents a stuck resource from being read as "still starting". |
-| `READY-1` | Change to readiness | How long does a change take to reach `Ready=True` for that same generation? | Measures the impact of a change and detects regressions. |
+| ID | Question | Primary evidence and limit |
+|----|----------|----------------------------|
+| `REC-1` | Did reconciliation succeed, fail or requeue? | `controller_runtime_reconcile_total` records outcomes, not the last individual pass or resource readiness. See [shared answer](#rec-1-answer). |
+| `REC-2` | How long does reconciliation take? | `controller_runtime_reconcile_time_seconds` measures the whole call. See [shared answer](#rec-2-answer). |
+| `API-1` | How many Home Assistant calls are made? | `homeassistant_operator_ha_api_requests_total`, grouped by `controller` and `operation`. See [shared answer](#api-1-answer). |
+| `API-2` | Are Home Assistant calls failing, and why? | The same counter with `result="failure"`, grouped by `status_class`; exact error details are not labels. See [shared answer](#api-2-answer). |
+| `API-3` | How long do Home Assistant calls take? | `homeassistant_operator_ha_api_request_duration_seconds` by controller and operation. See [shared answer](#api-3-answer). |
+| `DEG-1` | Is the resource durably degraded or waiting? | Conditions and alert persistence; not every kind reports `Degraded`. See [interpretation](#reconciling-waiting-and-failing). |
+| `READY-1` | How long did a change take to reach readiness? | Compare current-generation `Ready` and available timestamps. Later changes lack a recorded start time. See [change to readiness](#change-to-readiness). |
 
 ## Coverage matrix
 
@@ -104,6 +105,7 @@ the specific conditions, status fields and limits that apply to it.
 
 ### Shared answers
 
+<a id="rec-1-answer"></a>
 **REC-1 — available.** Read
 `controller_runtime_reconcile_total{controller="<name>",result=~"success|error|requeue|requeue_after"}`
 and `controller_runtime_reconcile_errors_total{controller="<name>"}`. `error` only
@@ -111,12 +113,14 @@ appears when the reconciler returned an error; `requeue_after` is this operator'
 normal waiting path. All four series exist from controller start, so an absent series
 means the controller is not running in that process.
 
+<a id="rec-2-answer"></a>
 **REC-2 — available.** Read
 `controller_runtime_reconcile_time_seconds{controller="<name>"}`. Use
 `rate(..._sum)/rate(..._count)` for an average, `histogram_quantile` on `_bucket`, or
 the native histogram directly. It measures the whole `Reconcile` call, including any
 sleep or retry loop inside it.
 
+<a id="api-1-answer"></a>
 **API-1 — available.** Read
 `homeassistant_operator_ha_api_requests_total{controller="<name>"}`. The rate over a
 window gives calls per second; group by `operation` to separate health, bootstrap,
@@ -124,6 +128,7 @@ config reads and writes, reloads, backups, registry calls and WebSocket commands
 Calls made without a reconcile context (tests and diagnostics) carry
 `controller="unknown"`.
 
+<a id="api-2-answer"></a>
 **API-2 — available with a bounded reason.** Read
 `homeassistant_operator_ha_api_requests_total{controller="<name>",result="failure"}` and
 group by `status_class` and `operation`. `4xx` separates rejected requests from `5xx`,
@@ -131,6 +136,7 @@ group by `status_class` and `operation`. `4xx` separates rejected requests from 
 text, so the exact rejected field is not in the metric; read `status.conditions` and the
 structured log for that.
 
+<a id="api-3-answer"></a>
 **API-3 — available.** Read
 `homeassistant_operator_ha_api_request_duration_seconds{controller="<name>",operation="..."}`.
 Use `histogram_quantile` over `_bucket`; an average hides the slow calls. The histogram
@@ -138,18 +144,20 @@ covers the whole HTTP request or WebSocket command, including the connection han
 for WebSocket operations.
 
 **READY-1 — partial.** You can confirm that readiness refers to the current generation:
-`Ready=True` together with `observedGeneration` equal to `metadata.generation`. Its
-`lastTransitionTime` is the end of the measurement. The operator does not record when
+`Ready=True` together with `observedGeneration` equal to `metadata.generation`.
+`lastTransitionTime` marks the latest change of condition value, not necessarily
+when the current generation became ready. The operator does not record when
 a generation was created, so a full elapsed time is only derivable for the initial
 creation (from `metadata.creationTimestamp`) and only while that first generation is
-still the current one. Any later change has no recorded start time — see
+still the current one; a later transition can make it only an upper bound. Any
+later change has no recorded start time — see
 [Change to readiness](#change-to-readiness).
 
 ### `homeassistant`
 
 *Metric label:* `homeassistant`. *Conditions:* `Ready`, `BootstrapReady`,
-`OperatorCredentialReady`, `Degraded`, `BanRecoveryFailed`, `DevicesReady`,
-`SchedulingReady`, `BackupConfigured`, `BackupObservationReady`,
+`OperatorCredentialReady`, `Degraded`, `IntegrationsReady`, `BanRecoveryFailed`,
+`DevicesReady`, `SchedulingReady`, `BackupConfigured`, `BackupObservationReady`,
 `BackupKeyProtected`, `BackupRequestReady`, `CertManagerAvailable`, `ExposureReady`.
 
 | Question | Status | How to answer | Limits |
@@ -159,12 +167,15 @@ still the current one. Any later change has no recorded start time — see
 | API-1 | available | Shared method. `operation` separates health, bootstrap, credential, backup and ban-recovery calls, so an unexpected polling loop is visible without reading logs. | Bootstrap and backup are methods of this reconciler and share `controller="homeassistant"` with the lifecycle pass; a worker Job is outside this process. |
 | API-2 | available | Shared method. `status_class` separates credential rejection (`4xx`) from an unavailable instance (`5xx`, `network`, `timeout`); `OperatorCredentialReady` names the credential cause. | The response body, URL and error text are not labels; an unmapped failure is visible only as a class. |
 | API-3 | available | Shared method, grouped by `operation`. | A connection that never establishes is classified as `network`/`timeout`, not as a latency sample. |
-| DEG-1 | available | `Degraded=True` for 10 minutes raises the degradation alert. `Degraded` covers credential health; `Ready=False` with `Reconciling=False` covers other hard failures. | `Degraded` is not a general health flag: a crash-looping pod reports `Ready=False`, not `Degraded=True`. Read both. |
+| DEG-1 | available | `Degraded=True` for 10 minutes raises the degradation alert. `Degraded` covers credential health; `IntegrationsReady=False` with reason `DeclaredIntegrationNotRunning` for 10 minutes raises `HomeAssistantOperatorDeclaredIntegrationNotRunning` (a desired-versus-running difference, which may be pending application or a setup failure) with the missing domains in the condition message. Its 10-minute window applies independently to each `(namespace, name, integration)` series: one integration must remain absent for the full 10 minutes, and gaps across different integrations do not combine. `Ready=False` with `Reconciling=False` covers other hard failures. | `Degraded` is not a general health flag: a crash-looping pod reports `Ready=False`, not `Degraded=True`. Read `Ready`, `Degraded` and `IntegrationsReady` together. |
 | READY-1 | partial | Shared method. `status.phase`, `status.bootstrap.*` and `status.backup.*` give supporting timestamps for individual phases. | None of them is a recorded CR-change time; the initial-creation approximation is the only complete measurement. |
 
 **Related signals:** alerts `HomeAssistantResourceNotReady`, `HomeAssistantResourceReadyUnknown`,
-`HomeAssistantResourceDegraded`, `HomeAssistantResourceReconcilingStuck`; dashboard
-panels `Ready`, `Not ready`, `Degraded`; events listed in [Events](events.md).
+`HomeAssistantResourceDegraded`, `HomeAssistantOperatorDeclaredIntegrationNotRunning`,
+`HomeAssistantResourceReconcilingStuck`; metric
+`homeassistant_operator_ha_integration_loaded` for declared YAML integration
+domains; dashboard panels `Ready`, `Not ready`, `Degraded`; events listed in
+[Events](events.md).
 
 ### `homeassistantsecrets`
 
@@ -173,13 +184,13 @@ panels `Ready`, `Not ready`, `Degraded`; events listed in [Events](events.md).
 
 | Question | Status | How to answer | Limits |
 |----------|--------|---------------|--------|
-| REC-1 | available | Shared method. `Ready=True` with reason `SecretsGenerated` means the ConfigMap was written. | The reconcile does not wait for Home Assistant to load the file. |
+| REC-1 | available | Shared method. `Ready=True` with reason `SecretsGenerated` means the Secret was written. | The reconcile does not wait for Home Assistant to load the file. |
 | REC-2 | available | Shared method. | The controller performs no network calls, so the value is dominated by Kubernetes API and cache work. |
-| API-1 | not applicable | This controller never contacts Home Assistant; it writes a `ConfigMap` and a `StatefulSet` annotation. The Home Assistant pod picks the file up on its next restart. | Calls made indirectly by the restart belong to `homeassistant`. |
+| API-1 | not applicable | This controller never contacts Home Assistant; it writes a `Secret` and a `StatefulSet` annotation. The Home Assistant pod picks the file up on its next restart. | Calls made indirectly by the restart belong to `homeassistant`. |
 | API-2 | not applicable | Same reason. A missing source `Secret` or key appears as `Ready=False`, reason `InvalidConfiguration`. | — |
 | API-3 | not applicable | Same reason. | — |
 | DEG-1 | partial | `Ready=False` with `Reconciling=False` is a hard failure; `Reconciling=True` means waiting for a referenced object. The 10-minute not-ready alert separates a transient state from a sustained one. | No `Degraded` condition exists on this kind. |
-| READY-1 | partial | Shared method. `status.lastUpdated` is the last successful composition; it is not the CR-change time. | `Ready=True` means the ConfigMap exists, not that the running pod has restarted with it. |
+| READY-1 | partial | Shared method. `status.lastUpdated` is the last successful composition; it is not the CR-change time. | `Ready=True` means the Secret exists, not that the running pod has restarted with it. |
 
 **Related signals:** `HomeAssistantResourceNotReady` alert; `Ready resources` dashboard panel.
 
@@ -191,7 +202,7 @@ panels `Ready`, `Not ready`, `Degraded`; events listed in [Events](events.md).
 | Question | Status | How to answer | Limits |
 |----------|--------|---------------|--------|
 | REC-1 | available | Shared method. `Ready=False` with reason `InvalidConfiguration` or `ReloadFailed` is a real failure; `HomeAssistantResourceNotReady` fires after 10 minutes. | `ReloadFailed` is only reported for an explicitly requested hot reload; under `auto` a failure falls back to restart and may end as `Ready=True`. |
-| REC-2 | available | Shared method. The hot-reload path polls for up to about 100 seconds while kubelet syncs the ConfigMap, so a long call here is expected and visible. | The histogram mixes the sync wait, validation and reload into one value. |
+| REC-2 | available | Shared method. The hot-reload path polls for up to about 200 seconds while kubelet syncs the ConfigMap and verifies the file's SHA-256 in the pod, so a long call here is expected and visible. | The histogram mixes the checksum wait, validation and reload into one value. |
 | API-1 | available | Shared method; `operation` separates `config_validate`, `reload` and HTTP-config reads/writes. | Each reconcile may call several operations; group by `operation` before reading the rate. |
 | API-2 | available | Shared method plus the condition reasons. A `4xx` reload rejection is distinguishable from `5xx`/`network`, and the `reload` result separates hot reload from restart. | A rejected reload and a broken configuration file can still share a reason; the node detail is not a label. |
 | API-3 | available | Shared method; `operation="reload"` measures the core reload call. | The histogram measures the HTTP call, not the kubelet sync wait inside the reconcile. |
@@ -223,11 +234,11 @@ successful reload is deliberately not a Kubernetes Event; see [Events](events.md
 ### `homeassistantintegration`
 
 *Metric label:* `homeassistantintegration`. *Condition:* `Ready`. *Status:*
-`entryID`, `configHash`, `lastError`.
+`entryID`, `entryOrigin`, `configHash`, `flowAttempt`, `lastError`.
 
 | Question | Status | How to answer | Limits |
 |----------|--------|---------------|--------|
-| REC-1 | available | Shared method. `Ready=True` with `IntegrationConfigured` or `AlreadyConfigured` means the entry exists. | Adoption and reconfiguration are both successes; the reason distinguishes them. |
+| REC-1 | available | Shared method. `Ready=True` with `IntegrationConfigured` or `AlreadyConfigured` means the entry exists. | Adoption and reconfiguration are both successes; the reason distinguishes them. With `spec.steps`, `flowAttempt` shows the failure count, the next attempt, or that the outcome is unknown and nothing is retried. |
 | REC-2 | available | Shared method. | A Config Flow call can dominate the value. |
 | API-1 | available | Shared method; flows are `operation="config_flow"`, entry reads `config_read`, writes `config_write`, removals `config_delete`. | Each reconcile may list entries before deciding, so a steady read rate is expected. |
 | API-2 | available | Shared method plus the condition reasons. `4xx` separates a rejected flow from `5xx`/`network`/`timeout`. | The flow step and the response body are not labels. |
@@ -349,10 +360,10 @@ of them.
 | Kind | `Ready=True` means | It does not mean |
 |------|--------------------|------------------|
 | `HomeAssistant` | The StatefulSet reports a ready replica | Bootstrap finished (`BootstrapReady`), the credential is healthy (`OperatorCredentialReady`), or backups ran (`BackupObservationReady`) |
-| `HomeAssistantSecrets` | The generated `secrets.yaml` ConfigMap was written | The running pod has restarted with it |
+| `HomeAssistantSecrets` | The generated `secrets.yaml` Secret was written | The running pod has restarted with it |
 | `HomeAssistantConfiguration` | `configuration.yaml` was generated and applied, or a restart was requested | The running pod has loaded the new file when a restart is still pending |
 | `HomeAssistantAutomation` / `Scene` / `Script` | Home Assistant accepted the REST write | A reload ran, or the automation fired |
-| `HomeAssistantIntegration` | A config entry exists and is owned by this resource | The integration is functioning or its devices are available |
+| `HomeAssistantIntegration` | A config entry exists and is held by this resource; `entryOrigin` tells whether it was created or adopted | The integration is functioning or its devices are available |
 | `HomeAssistantFloor` / `Label` / `Area` | The registry entry was created or updated | Entities reference the area, floor or label |
 | `HomeAssistantCommunityRepository` | The exact ref is installed and activation was confirmed | The extension behaves correctly at runtime |
 | `HomeAssistantDashboard` | The stored dashboard matches the desired content | The dashboard renders correctly in the browser |
@@ -380,8 +391,8 @@ one day. The only age information in the resource itself is the condition's
 
 These windows are **operational thresholds, not service-level objectives**: they damp
 normal reconciliation and are not a guarantee, an SLO or a supported availability target.
-The same windows and their tuning are described in
-[Status conditions](conditions.md#installing-alerts-and-the-dashboard).
+For installation and tuning, see
+[metrics collection](../ecosystem/metrics-collection.md#install-example-alerts-and-dashboard).
 
 Two further distinctions matter when the state persists:
 
@@ -401,9 +412,10 @@ separates "nothing is wrong" from "we cannot see anything".
 | Observation | Meaning |
 |-------------|---------|
 | `homeassistant_operator_resource_observer_synced == 1` | A complete snapshot of all managed kinds was read from the cache |
-| `homeassistant_operator_resource_observer_synced == 0` | At least one kind could not be listed; **the whole snapshot is cleared**, so no condition series appear for any kind |
+| `homeassistant_operator_resource_observer_synced == 0` | At least one kind could not be listed; **the whole snapshot is cleared**, so no condition, readiness or integration-loading series appear for any kind |
 | `absent(homeassistant_operator_resource_observer_synced)` | No scrape reached the operator, or metrics are disabled |
 | A single condition series missing | The resource has no such condition (for example, `Degraded` exists only on three kinds) |
+| An `integration` series missing from `homeassistant_operator_ha_integration_loaded` | Either no current successful observation is available (API, serving pod/container identity or instance readiness unavailable), the integration is not a top-level declared domain (for example includes, packages or config-entry-only integrations), or no top-level domains are declared and a successful current observation emits no series. A successful current observation with declared domains emits `0`/`1` for each domain; absence is not proof the integration is present. |
 | Counters reset to zero | The operator restarted; condition `lastTransitionTime` survives, series history does not |
 
 Consequences:
@@ -416,7 +428,14 @@ Consequences:
   watched namespaces has no data, which is not the same as being healthy.
 - With more than one replica, each publishes its own snapshot. Aggregating queries use
   `max by` to surface a problem and `min by` for the healthy view, so one replica cannot
-  override another.
+  override another. The supported HA profile uses three replicas with a
+  `minAvailable: 2` PDB; use the `a26346d9.homeassistant.io` Lease and pod readiness
+  to observe the active leader and surviving endpoints. Missing series or an
+  unsynchronized observer mean missing data, not a healthy state.
+- With `webhook.failurePolicy: Ignore`, an accepted write is not evidence that
+  admission validation ran while the webhook was unavailable; use `Fail` when
+  strict rejection is required. Migration-isolation and migration-execution
+  webhooks remain fail-closed regardless of the general setting.
 
 ## Change to readiness
 
@@ -473,32 +492,16 @@ stated explicitly rather than pointing at a single timestamp.
 All series below are exposed by the operator's metrics endpoint when it is enabled and
 scraped.
 
-| Metric | Type | Labels | Answers |
-|--------|------|--------|---------|
-| `controller_runtime_reconcile_total` | counter | `controller`, `result` | REC-1 |
-| `controller_runtime_reconcile_errors_total` | counter | `controller` | REC-1 |
-| `controller_runtime_terminal_reconcile_errors_total` | counter | `controller` | REC-1 |
-| `controller_runtime_reconcile_panics_total` | counter | `controller` | REC-1 |
-| `controller_runtime_reconcile_time_seconds` | histogram | `controller` | REC-2 |
-| `controller_runtime_max_concurrent_reconciles` | gauge | `controller` | REC-2 (saturation) |
-| `controller_runtime_active_workers` | gauge | `controller` | REC-2 (saturation) |
-| `workqueue_depth` | gauge | `name`, `controller`, `priority` | REC-1 / REC-2 (backlog) |
-| `workqueue_adds_total` | counter | `name`, `controller` | REC-1 / REC-2 (churn) |
-| `workqueue_queue_duration_seconds` | histogram | `name`, `controller` | REC-2 (wait before work) |
-| `workqueue_work_duration_seconds` | histogram | `name`, `controller` | REC-2 |
-| `workqueue_retries_total` | counter | `name`, `controller` | REC-1 (rate-limited retries) |
-| `leader_election_master_status` | gauge | `name` | REC-1 / REC-2 (which replica counts) |
-| `homeassistant_operator_reconcile_total` | counter | `controller`, `result` | REC-1 (same classification as controller-runtime) |
-| `homeassistant_operator_reconcile_duration_seconds` | histogram | `controller` | REC-2 |
-| `homeassistant_operator_ha_api_requests_total` | counter | `controller`, `operation`, `result`, `status_class` | API-1, API-2 |
-| `homeassistant_operator_ha_api_request_duration_seconds` | histogram | `controller`, `operation` | API-3 |
-| `homeassistant_reload_total` | counter | `component`, `result` | Reload outcome |
-| `homeassistant_reload_duration_seconds` | histogram | `component` | Reload duration |
-| `homeassistant_reload_retries_total` | counter | `component` | Reload retries |
-| `homeassistant_operator_homeassistant_ready` | gauge | `namespace`, `name` | DEG-1 (instance readiness) |
-| `homeassistant_operator_managed_resources` | gauge | `kind` | Inventory size per managed kind |
-| `homeassistant_operator_resource_condition` | gauge | `kind`, `namespace`, `name`, `condition`, `status` | DEG-1, READY-1 |
-| `homeassistant_operator_resource_observer_synced` | gauge | — | Whether condition data is complete |
+| Question or purpose | Signals |
+|---------------------|---------|
+| REC-1: outcomes | `controller_runtime_reconcile_total`, `controller_runtime_reconcile_errors_total`, `controller_runtime_terminal_reconcile_errors_total`, `controller_runtime_reconcile_panics_total`, `homeassistant_operator_reconcile_total` |
+| REC-2: duration and saturation | `controller_runtime_reconcile_time_seconds`, `controller_runtime_max_concurrent_reconciles`, `controller_runtime_active_workers`, `homeassistant_operator_reconcile_duration_seconds` |
+| REC-1 / REC-2: queue and leader | `workqueue_depth`, `workqueue_adds_total`, `workqueue_queue_duration_seconds`, `workqueue_work_duration_seconds`, `workqueue_retries_total`, `leader_election_master_status` |
+| API-1 / API-2: call volume and failures | `homeassistant_operator_ha_api_requests_total` |
+| API-3: call duration | `homeassistant_operator_ha_api_request_duration_seconds` |
+| Reload outcome, duration and retries | `homeassistant_reload_total`, `homeassistant_reload_duration_seconds`, `homeassistant_reload_retries_total` |
+| DEG-1 / READY-1: state and observation | `homeassistant_operator_homeassistant_ready`, `homeassistant_operator_ha_integration_loaded`, `homeassistant_operator_resource_condition`, `homeassistant_operator_resource_observer_synced` |
+| Inventory per kind | `homeassistant_operator_managed_resources` |
 
 `homeassistant_reload_total`, `homeassistant_reload_duration_seconds` and
 `homeassistant_reload_retries_total` are emitted by the real core-configuration
@@ -506,44 +509,8 @@ hot-reload path with `component="core_config"`. A restart does not increment the
 a configuration that falls back to restart produces no reload series. The other
 component values are reserved for future real reloads and are not emitted today.
 
-Useful queries:
-
-```promql
-# Reconcile results per controller over the last 15 minutes
-sum by (controller, result) (rate(controller_runtime_reconcile_total[15m]))
-
-# Reconcile error ratio
-sum by (controller) (rate(controller_runtime_reconcile_errors_total[15m]))
-  / sum by (controller) (rate(controller_runtime_reconcile_total{result=~"success|error|requeue|requeue_after"}[15m]))
-
-# Average reconcile duration
-rate(controller_runtime_reconcile_time_seconds_sum[15m])
-  / rate(controller_runtime_reconcile_time_seconds_count[15m])
-
-# Resources whose Ready is stale or missing (published as unknown)
-homeassistant_operator_resource_condition{condition="Ready",status="unknown"} == 1
-
-# Condition telemetry is incomplete
-min(homeassistant_operator_resource_observer_synced) == 0
-
-# Home Assistant call failures by controller and status class
-sum by (controller, status_class) (
-  rate(homeassistant_operator_ha_api_requests_total{result="failure"}[10m])
-)
-
-# p95 Home Assistant call duration by operation
-histogram_quantile(0.95,
-  sum by (le, controller, operation) (
-    rate(homeassistant_operator_ha_api_request_duration_seconds_bucket[10m])
-  )
-)
-
-# Home Assistant instances the operator reports as not ready
-min by (namespace, name) (homeassistant_operator_homeassistant_ready) == 0
-
-# Managed resources per kind, including zero for a synced empty fleet
-max by (kind) (homeassistant_operator_managed_resources)
-```
+For definitions, labels and example queries, see the
+[metrics reference](metrics.md#common-queries).
 
 ### Logs
 
@@ -567,38 +534,22 @@ histogram.
   after 10 minutes; reconciling for 30 minutes is informational; a separate alert fires
   when condition telemetry is missing. Domain alerts cover a high reconcile error ratio,
   sustained Home Assistant API failures (5xx/network/timeout), a Home Assistant instance
-  that is not ready, and repeated reload failures. The `for` windows are starting values
-  to tune, not service-level objectives.
+  that is not ready, a declared YAML integration absent from the running instance, and repeated
+  reload failures. The `for` windows are starting values to tune, not service-level
+  objectives.
 - The dashboard in `config/observability/dashboard.json` shows condition state only.
-  It has no reconcile or Home Assistant call panels; use the queries above for those.
+  It has no reconcile or Home Assistant call panels; use the
+  [metrics reference queries](metrics.md#common-queries) for those.
 - The rules and the dashboard are optional artifacts. They are not installed by the
   chart automatically, so their existence in this repository does not prove they run in
   your cluster. The chart exposes metrics only with `metrics.enabled=true`.
 
 ## Limits of this page
 
-- It reports what exists today. It does not add a signal, and a `gap` is not a promise
-  that a signal will be added.
-- Reconcile metrics are per process: a restart resets them, and with more than one
-  replica each replica reports its own. `leader_election_master_status` tells you which
-  replica is actually reconciling.
-- Home Assistant call metrics carry only closed labels: `controller`, `operation`,
-  `result` and `status_class`. They do not carry a URL, response body, raw status code or
-  error text, so the exact rejected field comes from `status.conditions` and the log.
-- A call made outside a reconcile context appears under `controller="unknown"`. That is
-  diagnostic traffic or a missing context, not a controller you can page.
-- Condition metrics come from `status.conditions` in the manager cache, refreshed every
-  15 seconds. A very recent change may not be visible yet; `observer_synced` tells you
-  whether the snapshot is complete. The same snapshot supplies
-  `homeassistant_operator_managed_resources` and
-  `homeassistant_operator_homeassistant_ready`; an unsynchronized snapshot publishes
-  neither.
-- `WATCH_NAMESPACES` scopes every condition and readiness series; a resource outside the
-  watched namespaces has no series at all.
-- Reload coverage is narrow. Only a configuration reload calls Home Assistant's core
-  reload; automations, scenes and scripts are written through the config API and report
-  `ReloadReady` for the write. This page does not claim that every component is reloaded
-  through Home Assistant's reload API.
+This page describes existing evidence; a `gap` is not a promise of a future
+signal. Metric labels, missing data, snapshot scope and integration observation
+limits are defined in the [metrics reference](metrics.md). Reload behaviour is
+described in [hot reload versus restart](../explanation/reload-vs-restart.md).
 
 ## See also
 
@@ -608,27 +559,6 @@ histogram.
 - [Hot reload versus restart](../explanation/reload-vs-restart.md) — what the operator
   reloads and what it writes.
 
-## Keeping this page current
-
-The inventory and the answers change when a controller is added, removed or renamed,
-when a condition reason changes, or when a new signal is proposed. The contributor
-procedure in [Contributing](../development/contributing.md#operational-signals)
-requires every new metric, log event, panel and alert to name at least one question
-from this page and explain how it helps answer it. If a needed question does not exist,
-it is added here first.
-
-To check the inventory against the code:
-
-```bash
-rg -n 'SetupWithManager|NewControllerManagedBy' cmd internal/controller
-go test ./internal/controller/ -run 'TestOperationalMap|TestConditionObserverCoversEveryRegisteredController' -count=1
-```
-
-The first command is the manual review the [contributing guide](../development/contributing.md#operational-signals)
-asks for: a match is a candidate, not proof. The second is the drift guard: it reads the
-registrations in the operator entry point and the metric names in the controller package,
-then fails if this page is missing a controller row, a question, a matching status or a
-metric name. The documentation workflow runs it directly and the test workflow runs it as
-part of the unit suite, so a code change that renames a controller or a metric cannot
-leave the reference silently wrong. It checks structure, not prose — whether an answer is
-still true remains a review decision.
+<a id="keeping-this-page-current"></a>
+For the maintenance procedure, see
+[maintaining the inventory](../development/contributing.md#maintaining-the-inventory).

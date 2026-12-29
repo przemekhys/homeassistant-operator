@@ -51,7 +51,6 @@ extra step is needed. Verify:
 ```bash
 kubectl -n homeassistant-operator-system rollout status \
   deploy -l control-plane=controller-manager
-kubectl get crds | grep homeassistant.io   # expect 10 CRDs
 ```
 
 ## Upgrade from the previous version
@@ -62,6 +61,12 @@ then the Helm release:
 
 Before applying the general procedure, check whether your source and target
 versions have [release-specific upgrade notes](#release-specific-upgrade-notes).
+
+If you change `webhook.port` and an ingress NetworkPolicy controls access to the
+webhook, allow both the old and new ports during the rollout. Keep the existing
+namespace restrictions and remove the old port only after the old endpoints
+have retired. Do not disable the policy as a shortcut: it also protects metrics.
+Use an operator image that supports `--webhook-port` when changing the default.
 
 ```bash
 # 1. Update the CRDs explicitly (Helm does NOT do this on upgrade).
@@ -79,7 +84,6 @@ helm upgrade homeassistant-operator \
 # 3. Verify the upgrade.
 kubectl -n homeassistant-operator-system rollout status \
   deploy -l control-plane=controller-manager
-kubectl get crds | grep homeassistant.io
 ```
 
 Your existing Custom Resources (`HomeAssistant`, `HomeAssistantConfiguration`,
@@ -124,6 +128,6 @@ operator more access than the release notes describe.
 The upgrade succeeded when:
 
 - `kubectl rollout status` reports the controller-manager Deployment is available;
-- `kubectl get crds | grep homeassistant.io` lists all 10 CRDs;
+- applying the target chart's CRDs completed successfully;
 - your existing Custom Resources are still present and reconciling
-  (`kubectl get ha,haconfig,hasec,haauto,hasc,hascp,haint,haarea,hafloor,halabel -A`).
+  (for example, `kubectl get ha,haconfig -A`; check other resource kinds you use).

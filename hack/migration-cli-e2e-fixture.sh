@@ -25,6 +25,10 @@ diagnose() {
 }
 trap diagnose ERR
 kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n "$namespace" create secret tls migration-source-tls \
+  --cert="${HA_MIGRATION_CLI_FIXTURE_DIR:?fixture directory is required}/tls.crt" \
+  --key="${HA_MIGRATION_CLI_FIXTURE_DIR}/tls.key" \
+  --dry-run=client -o yaml | kubectl apply -f -
 
 # The parent runner imports this image before calling the fixture.
 helm upgrade --install ha-operator "$root/charts/homeassistant-operator" \
@@ -149,6 +153,10 @@ rules:
     resources: ["homeassistantmigrations"]
     resourceNames: ["${name}"]
     verbs: ["get", "update"]
+  - apiGroups: ["ha.homeassistant.io"]
+    resources: ["homeassistants"]
+    resourceNames: ["migration-target"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: ["ha-source-token", "ha-recovery-key"]
@@ -262,6 +270,8 @@ metadata:
 data:
   proxy.py: |
 $(printf '%s\n' "$backup_proxy" | sed 's/^/    /')
+  tls-proxy.py: |
+$(sed 's/^/    /' "$root/hack/migration-cli-tls-proxy.py")
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -309,6 +319,19 @@ spec:
             - name: backup-proxy
               mountPath: /fixture
               readOnly: true
+        - name: tls-proxy
+          image: ghcr.io/home-assistant/home-assistant:${ha_version}
+          imagePullPolicy: Never
+          command: ["python", "/fixture/tls-proxy.py"]
+          ports:
+            - containerPort: 8125
+          volumeMounts:
+            - name: backup-proxy
+              mountPath: /fixture
+              readOnly: true
+            - name: source-tls
+              mountPath: /tls
+              readOnly: true
       volumes:
         - name: config
           persistentVolumeClaim:
@@ -322,6 +345,9 @@ spec:
         - name: backup-agent
           configMap:
             name: migration-source-backup-agent
+        - name: source-tls
+          secret:
+            secretName: migration-source-tls
 ---
 apiVersion: v1
 kind: Service
@@ -335,10 +361,13 @@ spec:
     - port: 8123
       name: home-assistant
       targetPort: 8123
-      nodePort: 30081
     - name: migration-api
       port: 8124
       targetPort: 8124
+    - name: migration-https
+      port: 8125
+      targetPort: 8125
+      nodePort: 30081
 EOF
 for attempt in $(seq 1 12); do
   if kubectl -n "$namespace" apply -f "$source_manifest"; then
@@ -419,7 +448,7 @@ EOF
   printf 'export HA_MIGRATION_CLI_NAMESPACE=%q\n' "$namespace"
   printf 'export HA_MIGRATION_CLI_NAME=%q\n' "$name"
   printf 'export HA_MIGRATION_CLI_HA_VERSION=%q\n' "$ha_version"
-  printf 'export HA_MIGRATION_CLI_SOURCE_URL=%q\n' "http://${HA_MIGRATION_CLI_SOURCE_HOST:?source host is required}:8123"
+  printf 'export HA_MIGRATION_CLI_SOURCE_URL=%q\n' "https://${HA_MIGRATION_CLI_SOURCE_HOST:?source host is required}:8123"
   printf 'export HA_MIGRATION_CLI_EXECUTION_CONFIG=%q\n' "${HA_MIGRATION_CLI_FIXTURE_DIR}/migration-input.yaml"
   printf 'export HA_MIGRATION_CLI_REPORT=%q\n' "${HA_MIGRATION_CLI_FIXTURE_DIR}/migration-report.json"
 } >"${HA_MIGRATION_CLI_FIXTURE_ENV:?fixture env path is required}"

@@ -19,3 +19,48 @@ tests:
           content:
             name: MIGRATION_EXECUTION_ENABLED
             value: "true"
+  - it: adds no interactive CLI identities by default
+    set:
+      migration.execution.enabled: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MIGRATION_CLI_USERS
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MIGRATION_CLI_GROUPS
+  - it: renders explicitly configured CLI identities and identity overrides
+    set:
+      migration.execution.enabled: true
+      migration.execution.cliUsers:
+        - alice
+      migration.execution.cliGroups:
+        - migration-approvers
+        - homelab-admins
+      migration.execution.cliServiceAccounts:
+        - home:cli
+      migration.execution.workerServiceAccounts:
+        - home:worker-backup
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MIGRATION_CLI_USERS
+            value: alice
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MIGRATION_CLI_GROUPS
+            value: migration-approvers,homelab-admins
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MIGRATION_CLI_SERVICE_ACCOUNTS
+            value: home:cli
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MIGRATION_WORKER_SERVICE_ACCOUNTS
+            value: home:worker-backup

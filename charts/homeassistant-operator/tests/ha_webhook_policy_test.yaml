@@ -1,0 +1,90 @@
+suite: webhook policy and listener
+templates:
+  - templates/webhook.yaml
+  - templates/deployment.yaml
+tests:
+  - it: keeps migration policies fail closed with general Ignore
+    template: templates/webhook.yaml
+    documentSelector:
+      path: kind
+      value: ValidatingWebhookConfiguration
+    set:
+      webhook.failurePolicy: Ignore
+    asserts:
+      - equal:
+          path: webhooks[0].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[3].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[4].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[5].failurePolicy
+          value: Ignore
+  - it: enables strict general validation without changing migration policies
+    template: templates/webhook.yaml
+    documentSelector:
+      path: kind
+      value: ValidatingWebhookConfiguration
+    set:
+      webhook.failurePolicy: Fail
+    asserts:
+      - equal:
+          path: webhooks[0].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[4].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[5].failurePolicy
+          value: Fail
+  - it: keeps default listener compatible with older images by omitting the custom port flag
+    template: templates/deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --webhook-port=9443
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 9443
+
+  - it: configures the listener when a custom webhook port is selected
+    template: templates/deployment.yaml
+    set:
+      webhook.port: 9444
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --webhook-port=9444
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 9444
+
+  - it: rejects a webhook port colliding with the health probe port
+    template: templates/deployment.yaml
+    set:
+      webhook.port: 8081
+    asserts:
+      - failedTemplate:
+          errorMessage: "webhook.port conflicts with the fixed health probe port 8081"
+
+  - it: rejects a webhook port colliding with the metrics bindAddress port
+    template: templates/deployment.yaml
+    set:
+      metrics.enabled: true
+      metrics.port: 8443
+      webhook.port: 8443
+    asserts:
+      - failedTemplate:
+          errorMessage: "webhook.port 8443 conflicts with metrics.bindAddress port 8443"
+
+  - it: rejects a malformed metrics bindAddress
+    template: templates/deployment.yaml
+    set:
+      metrics.enabled: true
+      metrics.bindAddress: "localhost"
+    asserts:
+      - failedTemplate:
+          errorMessage: "metrics.bindAddress must use host:port form or 0, got \"localhost\""

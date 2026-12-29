@@ -161,6 +161,16 @@ type HomeAssistantConfigurationSpec struct {
 	// MQTT component configuration (optional typed section)
 	// +optional
 	MQTT *MQTTConfig `json:"mqtt,omitempty"`
+
+	// PruneOrphanedHelpers enables best-effort removal of Home Assistant entity
+	// registry entries for helpers that were defined in this configuration and
+	// have since been removed. Only YAML-defined helpers in the input_* domains
+	// plus timer, counter and template are eligible; entities provided by
+	// integrations (for example MQTT, SUPLA or Shelly) are never touched.
+	// Disabled by default: without this opt-in, removed helpers stay in the
+	// registry as unavailable entities.
+	// +optional
+	PruneOrphanedHelpers *bool `json:"pruneOrphanedHelpers,omitempty"`
 }
 
 // HomeAssistantConfigurationStatus defines the observed state of HomeAssistantConfiguration

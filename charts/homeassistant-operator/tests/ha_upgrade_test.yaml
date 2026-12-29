@@ -1,0 +1,44 @@
+suite: HA upgrade compatibility rendering
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: keeps single-replica rendering compatible by default
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 1
+      - notExists:
+          path: spec.strategy
+      - notExists:
+          path: spec.template.spec.affinity
+
+  - it: keeps single-replica rendering compatible when explicitly configured
+    set:
+      replicaCount: 1
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 1
+      - notExists:
+          path: spec.strategy
+
+  - it: uses safe rolling update bounds for three-replica HA upgrades
+    set:
+      highAvailability.enabled: true
+      replicaCount: 3
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+      - equal:
+          path: spec.strategy.type
+          value: RollingUpdate
+      - equal:
+          path: spec.strategy.rollingUpdate.maxSurge
+          value: 0
+      - equal:
+          path: spec.strategy.rollingUpdate.maxUnavailable
+          value: 1
+      - lengthEqual:
+          path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          count: 1

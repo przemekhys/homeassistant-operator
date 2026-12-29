@@ -102,16 +102,24 @@ func validateHomeAssistant(ctx context.Context, cl client.Reader, ha *hav1.HomeA
 }
 
 var (
-	reservedVolumeNames = map[string]struct{}{
+	generatedConfigurationDir = "/config/configuration.d"
+	reservedVolumeNames       = map[string]struct{}{
 		"config": {}, "ha-configuration": {}, "ha-recorder-db": {},
 		"ha-secrets": {}, "community-repositories": {},
 	}
 	reservedMountPaths = map[string]struct{}{
-		"/config": {}, "/config/configuration.yaml": {},
+		"/config": {}, "/config/configuration.yaml": {}, generatedConfigurationDir: {},
 		"/config/recorder_db_url.yaml": {}, "/config/secrets.yaml": {},
 	}
 	deviceVolumeNamePattern = regexp.MustCompile(`^device-[0-9]+$`)
 )
+
+func isReservedMountPath(mountPath string) bool {
+	if _, reserved := reservedMountPaths[mountPath]; reserved {
+		return true
+	}
+	return strings.HasPrefix(mountPath, generatedConfigurationDir+"/")
+}
 
 // validateAdditionalVolumes protects the generated pod from duplicate,
 // dangling, and operator-owned volume and mount declarations.
@@ -137,6 +145,13 @@ func validateAdditionalVolumes(spec *hav1.HomeAssistantSpec) []string {
 		if count := volumeSourceCount(volume.VolumeSource); count != 1 {
 			errs = append(errs, fmt.Sprintf("%s must define exactly one volume source, got %d", path, count))
 		}
+		// Kubernetes rejects pods whose ephemeral volume has no claim template
+		// ("Required, must not be nil"), so the operator must not forward one:
+		// the generated StatefulSet would be refused and the desired state could
+		// never be realized.
+		if volume.Ephemeral != nil && volume.Ephemeral.VolumeClaimTemplate == nil {
+			errs = append(errs, fmt.Sprintf("%s.ephemeral.volumeClaimTemplate is required for ephemeral volumes", path))
+		}
 	}
 
 	seenMountPaths := make(map[string]int, len(spec.AdditionalVolumes.VolumeMounts))
@@ -153,7 +168,7 @@ func validateAdditionalVolumes(spec *hav1.HomeAssistantSpec) []string {
 				"%s.name %q does not reference a declared additional volume", fieldPath, mount.Name))
 		}
 
-		if _, reserved := reservedMountPaths[mountPath]; reserved {
+		if isReservedMountPath(mountPath) {
 			errs = append(errs, fmt.Sprintf("%s.mountPath %q is reserved by the operator", fieldPath, mountPath))
 		}
 		if previous, duplicate := seenMountPaths[mountPath]; duplicate {

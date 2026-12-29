@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	pathpkg "path"
 	"reflect"
 	"slices"
 	"strings"
@@ -66,6 +67,17 @@ const (
 	defaultInitRepository = "docker.io/library"
 	defaultInitImage      = "busybox"
 	defaultInitTag        = "1.36"
+
+	// generatedConfigurationVolumeName is the pod volume that projects the
+	// HomeAssistantConfiguration ConfigMap into the HA container.
+	generatedConfigurationVolumeName = "ha-configuration"
+	// generatedConfigurationMountPath is a directory mount, not a subPath file
+	// mount: kubelet refreshes a directory mount when the ConfigMap changes,
+	// while a subPath file mount never does. The init container links the
+	// stable /config/configuration.yaml path to the file inside this directory,
+	// so a ConfigMap update reaches the running HA process without a restart.
+	generatedConfigurationMountPath = "/config/configuration.d"
+	generatedConfigurationFilePath  = "/config/configuration.yaml"
 
 	// operatorIPConfigMapSuffix is appended to the HA name to form the ConfigMap
 	// that holds the operator's current pod IP for the unban init-container.
@@ -142,8 +154,8 @@ type HomeAssistantReconciler struct {
 	lastConfigHashSync sync.Map // map[string]time.Time
 
 	// cert-manager availability detection cache (guarded by certMgrMu). This is
-	// a pure optimization — its loss is safely recovered by the next reconcile
-	// (constitution principle IV). See tls_helpers.go.
+	// a pure optimization — its loss is safely recovered by the next reconcile.
+	// See tls_helpers.go.
 	certMgrMu        sync.Mutex
 	certMgrAvailable bool
 	certMgrCheckedAt time.Time
@@ -226,28 +238,45 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		return r.updateStatusFailed(ctx, ha, fmt.Errorf("failed to validate HomeAssistantConfiguration: %w", err))
 	}
 	if generatedConfigMapName == "" {
-		// HomeAssistantConfiguration doesn't exist yet - requeue to wait for it
-		log.Info("Waiting for HomeAssistantConfiguration to be created",
-			"homeassistant", ha.Name,
-			"namespace", ha.Namespace,
-			"expected-haconfig", ha.Name+"-config")
+		// HomeAssistantConfiguration doesn't exist yet. The condition is the
+		// named, actionable state; a low-frequency fallback requeue covers a
+		// missed watch without flooding logs or status writes.
+		changed := false
 		if err := r.updateHAStatusWithRetry(ctx, ha, func(h *hav1.HomeAssistant) bool {
-			h.Status.Phase = hav1.PhasePending
-			h.Status.Ready = false
-			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{
+			local := false
+			if h.Status.Phase != hav1.PhasePending {
+				h.Status.Phase = hav1.PhasePending
+				local = true
+			}
+			if h.Status.Ready {
+				h.Status.Ready = false
+				local = true
+			}
+			if meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{
 				Type:               conditionTypeReady,
 				Status:             metav1.ConditionFalse,
 				ObservedGeneration: h.Generation,
 				Reason:             "WaitingForConfiguration",
-				Message:            "Waiting for HomeAssistantConfiguration to be created",
-			})
-			setReconcilingTransition(&h.Status.Conditions, true,
-				"Waiting for HomeAssistantConfiguration to be created", h.Generation)
-			return true
+				Message:            "Waiting for HomeAssistantConfiguration " + ha.Name + "-config to be created",
+			}) {
+				local = true
+			}
+			if setReconcilingTransition(&h.Status.Conditions, true,
+				"Waiting for HomeAssistantConfiguration "+ha.Name+"-config to be created", h.Generation) {
+				local = true
+			}
+			changed = local
+			return local
 		}); err != nil {
 			log.Error(err, "Failed to update status")
 		}
-		return ctrl.Result{RequeueAfter: time.Second * 5}, nil
+		if changed {
+			log.Info("Waiting for HomeAssistantConfiguration to be created",
+				"homeassistant", ha.Name,
+				"namespace", ha.Namespace,
+				"expected-haconfig", ha.Name+"-config")
+		}
+		return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 	}
 
 	// The migration operation owns the fresh restore PVC. Keeping the normal HA
@@ -304,6 +333,13 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if tlsResult.RequeueAfter > 0 {
+		// Do not call Home Assistant from this early return: bootstrap health
+		// handling, including ban recovery, has not run yet. Clear any prior
+		// evidence so stale integration series are withheld while TLS waits.
+		if err := r.updateIntegrationObservation(ctx, ha, nil, metav1.ConditionUnknown,
+			reasonIntegrationObservationUnavailable, "Integration observation is paused while TLS is pending"); err != nil {
+			log.Error(err, "Failed to invalidate integration observation")
+		}
 		return tlsResult, nil
 	}
 
@@ -363,6 +399,12 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	statusResult, err := r.updateStatusFromStatefulSet(ctx, ha)
 	if err != nil {
 		return statusResult, err
+	}
+	// Observe declared YAML integrations after readiness and credential status
+	// are known. A temporary API failure only updates the auxiliary condition;
+	// it never turns the lifecycle reconcile into an error.
+	if err := r.observeDeclaredIntegrations(ctx, ha); err != nil {
+		log.Error(err, "Failed to update integration observation")
 	}
 	result = earliestRequeue(statusResult, backupResult)
 	if result.RequeueAfter > 0 {
@@ -614,8 +656,12 @@ func (r *HomeAssistantReconciler) reconcileStatefulSet(ctx context.Context, ha *
 			if err != nil {
 				return err
 			}
-			if err := r.syncConfigHashFromConfigMap(ctx, ha, attemptDesired); err != nil {
-				log.Error(err, "Failed to sync config hash from ConfigMap during StatefulSet update retry")
+			// Reuse the hash synced above: a second sync would fall inside its own
+			// debounce window and write the old hash back. An unchanged hash is not
+			// copied, because freshSts may already carry a newer one.
+			desiredHash := desired.Spec.Template.Annotations[configHashAnnotationKey]
+			if desiredHash != sts.Spec.Template.Annotations[configHashAnnotationKey] {
+				attemptDesired.Spec.Template.Annotations[configHashAnnotationKey] = desiredHash
 			}
 			freshSts.Spec = attemptDesired.Spec
 			freshSts.Annotations = attemptDesired.Annotations
@@ -772,6 +818,27 @@ func (r *HomeAssistantReconciler) getGeneratedSecretsName(
 	return "", nil
 }
 
+// validateGeneratedConfigurationMountConflict rejects an additional volume
+// mount that would overlap the operator-managed configuration directory. The
+// admission webhook enforces this for new writes; this check covers HomeAssistant
+// objects stored before the path became reserved.
+func validateGeneratedConfigurationMountConflict(ha *hav1.HomeAssistant) error {
+	if ha.Spec.AdditionalVolumes == nil {
+		return nil
+	}
+	for i, mount := range ha.Spec.AdditionalVolumes.VolumeMounts {
+		cleaned := pathpkg.Clean(mount.MountPath)
+		if cleaned == generatedConfigurationMountPath ||
+			strings.HasPrefix(cleaned, generatedConfigurationMountPath+"/") {
+			return fmt.Errorf(
+				"spec.additionalVolumes.volumeMounts[%d].mountPath %q conflicts with "+
+					"operator-managed %q; move it before upgrading",
+				i, mount.MountPath, generatedConfigurationMountPath)
+		}
+	}
+	return nil
+}
+
 // buildStatefulSet creates a StatefulSet spec for Home Assistant
 //
 //nolint:gocyclo // Validation and lifecycle branches are intentionally fail-closed.
@@ -809,6 +876,11 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 	// Resume releases managed HA resources, not ownership of restored files.
 	// Keep the migration mounts and verification sidecar while the opt-in is
 	// enabled so a reconciler restart cannot overlay recovered configuration.
+	if !restorePreparation {
+		if err := validateGeneratedConfigurationMountConflict(ha); err != nil {
+			return nil, err
+		}
+	}
 
 	// Build volume mounts
 	volumeMounts := []corev1.VolumeMount{
@@ -842,6 +914,7 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 	// Add ConfigMap volume for configuration.yaml
 	// HomeAssistantConfiguration CRD is REQUIRED - always add the volume
 	generatedConfigMapName := ""
+	configurationMounted := false
 	var configErr error
 	if !restorePreparation {
 		generatedConfigMapName, configErr = r.getGeneratedConfigMapName(ctx, ha)
@@ -853,7 +926,7 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 	} else if !restorePreparation {
 		// Always add the ConfigMap volume (ConfigMap is guaranteed to exist by HomeAssistantConfiguration controller)
 		volumes = append(volumes, corev1.Volume{
-			Name: "ha-configuration",
+			Name: generatedConfigurationVolumeName,
 			VolumeSource: corev1.VolumeSource{
 				ConfigMap: &corev1.ConfigMapVolumeSource{
 					LocalObjectReference: corev1.LocalObjectReference{
@@ -863,10 +936,11 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 			},
 		})
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
-			Name:      "ha-configuration",
-			MountPath: "/config/configuration.yaml",
-			SubPath:   "configuration.yaml",
+			Name:      generatedConfigurationVolumeName,
+			MountPath: generatedConfigurationMountPath,
+			ReadOnly:  true,
 		})
+		configurationMounted = true
 	}
 
 	// Add Secret volume for recorder_db_url.yaml when databaseSecretRef is configured.
@@ -1044,6 +1118,9 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 			SecurityContext: homeAssistantSecurityContext,
 		},
 	}
+	if configurationMounted {
+		containers = append(containers, r.buildConfigChecksumSidecar(ha))
+	}
 	hasCR := false
 	if !restorePreparation {
 		hasCR, err = hasCommunityRepositories(ctx, r.Client, ha)
@@ -1216,6 +1293,8 @@ func (r *HomeAssistantReconciler) buildStatefulSet(
 		sts.Spec.Template.Spec.NodeSelector = ha.Spec.Scheduling.NodeSelector
 		sts.Spec.Template.Spec.Affinity = ha.Spec.Scheduling.Affinity
 		sts.Spec.Template.Spec.Tolerations = ha.Spec.Scheduling.Tolerations
+		sts.Spec.Template.Spec.TopologySpreadConstraints = defaultTopologySpreadConstraintPolicies(
+			ha.Spec.Scheduling.TopologySpreadConstraints)
 		sts.Spec.Template.Spec.PriorityClassName = ha.Spec.Scheduling.PriorityClassName
 	}
 
@@ -1463,13 +1542,41 @@ func (r *HomeAssistantReconciler) buildNetworkPolicy(ha *hav1.HomeAssistant) *ne
 	}
 
 	// The operator's own namespace, so it can keep reaching the HA API
-	// (bootstrap, hot-reload, health checks). Uses the well-known
-	// kubernetes.io/metadata.name label present on every namespace.
+	// (bootstrap, hot-reload, health checks) and the configuration-checksum
+	// sidecar. Uses the well-known kubernetes.io/metadata.name label present on
+	// every namespace.
+	var operatorPeers []networkingv1.NetworkPolicyPeer
 	if operatorNamespace := os.Getenv("OPERATOR_NAMESPACE"); operatorNamespace != "" {
-		peers = append(peers, networkingv1.NetworkPolicyPeer{
+		operatorPeer := networkingv1.NetworkPolicyPeer{
 			NamespaceSelector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{
 					corev1.LabelMetadataName: operatorNamespace,
+				},
+			},
+		}
+		peers = append(peers, operatorPeer)
+		operatorPeers = append(operatorPeers, operatorPeer)
+	}
+
+	ingress := []networkingv1.NetworkPolicyIngressRule{
+		{
+			From: peers,
+			Ports: []networkingv1.NetworkPolicyPort{
+				{
+					Protocol: &protocol,
+					Port:     &tcpPort,
+				},
+			},
+		},
+	}
+	if len(operatorPeers) > 0 {
+		checksumPort := intstr.FromInt(int(configChecksumPort))
+		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
+			From: operatorPeers,
+			Ports: []networkingv1.NetworkPolicyPort{
+				{
+					Protocol: &protocol,
+					Port:     &checksumPort,
 				},
 			},
 		})
@@ -1486,17 +1593,7 @@ func (r *HomeAssistantReconciler) buildNetworkPolicy(ha *hav1.HomeAssistant) *ne
 				MatchLabels: labels,
 			},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{
-				{
-					From: peers,
-					Ports: []networkingv1.NetworkPolicyPort{
-						{
-							Protocol: &protocol,
-							Port:     &tcpPort,
-						},
-					},
-				},
-			},
+			Ingress:     ingress,
 		},
 	}
 }
@@ -1782,7 +1879,8 @@ func schedulingConstraintsDeclared(s *hav1.SchedulingSpec) bool {
 	if s == nil {
 		return false
 	}
-	return len(s.NodeSelector) > 0 || s.Affinity != nil || len(s.Tolerations) > 0 || s.PriorityClassName != ""
+	return len(s.NodeSelector) > 0 || s.Affinity != nil || len(s.Tolerations) > 0 ||
+		len(s.TopologySpreadConstraints) > 0 || s.PriorityClassName != ""
 }
 
 // publishSchedulingReadyEarly best-effort publishes SchedulingReady ahead of
@@ -1790,8 +1888,8 @@ func schedulingConstraintsDeclared(s *hav1.SchedulingSpec) bool {
 // (never reaching updateStatusFromStatefulSet, which republishes this same
 // condition as part of the full status update) as long as HA never becomes
 // ready — which never happens for a pod stuck Pending on an unsatisfiable
-// nodeSelector/affinity/toleration. Without this early publish, that state
-// would never surface on status at all.
+// nodeSelector/affinity/toleration/topology spread constraint. Without this
+// early publish, that state would never surface on status at all.
 func (r *HomeAssistantReconciler) publishSchedulingReadyEarly(ctx context.Context, ha *hav1.HomeAssistant) error {
 	if !schedulingConstraintsDeclared(ha.Spec.Scheduling) {
 		return nil
@@ -1980,7 +2078,7 @@ func needsUpdate(current, desired *appsv1.StatefulSet) bool {
 		return true
 	}
 
-	// Check spec.scheduling.* (NodeSelector/Affinity/Tolerations/PriorityClassName).
+	// Check spec.scheduling.* (NodeSelector/Affinity/Tolerations/TopologySpreadConstraints/PriorityClassName).
 	// Extracted to its own function to keep this function's cyclomatic
 	// complexity in check, matching the volumeContentDiffers precedent.
 	if schedulingFieldsDiffer(current, desired) {
@@ -2223,10 +2321,10 @@ func initContainersEqual(current, desired []corev1.Container) bool {
 		if !reflect.DeepEqual(c.Command, d.Command) || !reflect.DeepEqual(c.Args, d.Args) {
 			return false
 		}
-		if !reflect.DeepEqual(c.Env, d.Env) {
+		if !containerEnvEqual(c.Env, d.Env) {
 			return false
 		}
-		if !reflect.DeepEqual(c.VolumeMounts, d.VolumeMounts) {
+		if !equality.Semantic.DeepEqual(c.VolumeMounts, d.VolumeMounts) {
 			return false
 		}
 		if !resourcesEqual(c.Resources, d.Resources) {
@@ -2236,9 +2334,26 @@ func initContainersEqual(current, desired []corev1.Container) bool {
 	return true
 }
 
+// Field references default their API version when the pod is admitted.
+func containerEnvEqual(current, desired []corev1.EnvVar) bool {
+	normalize := func(env []corev1.EnvVar) []corev1.EnvVar {
+		result := make([]corev1.EnvVar, len(env))
+		for i := range env {
+			env[i].DeepCopyInto(&result[i])
+			if result[i].ValueFrom != nil && result[i].ValueFrom.FieldRef != nil &&
+				result[i].ValueFrom.FieldRef.APIVersion == "" {
+				result[i].ValueFrom.FieldRef.APIVersion = "v1"
+			}
+		}
+		return result
+	}
+	return equality.Semantic.DeepEqual(normalize(current), normalize(desired))
+}
+
 // resourcesEqual compares two ResourceRequirements
 func resourcesEqual(current, desired corev1.ResourceRequirements) bool {
-	return limitsEqual(current.Limits, desired.Limits) && limitsEqual(current.Requests, desired.Requests)
+	return limitsEqual(current.Limits, desired.Limits) && limitsEqual(current.Requests, desired.Requests) &&
+		equality.Semantic.DeepEqual(current.Claims, desired.Claims)
 }
 
 // limitsEqual compares two ResourceLists
@@ -2357,12 +2472,39 @@ func normalizeVolumeDefaults(volume corev1.Volume) corev1.Volume {
 	return volume
 }
 
-// schedulingFieldsDiffer compares spec.scheduling's four fields
-// (NodeSelector/Affinity/Tolerations/PriorityClassName) between the current
-// and desired pod templates. Kubernetes only evaluates these at pod
-// creation, so an edit here must trigger a rollout or it silently has no
-// effect on the already-running pod. Split out of needsUpdate to keep its
-// cyclomatic complexity in check, matching the volumeContentDiffers
+// defaultTopologySpreadConstraintPolicies materializes the documented
+// semantics of unset nodeAffinityPolicy/nodeTaintsPolicy fields: nil means
+// Honor for nodeAffinityPolicy and Ignore for nodeTaintsPolicy. Writing the
+// effective values into the desired StatefulSet keeps schedulingFieldsDiffer
+// stable if the API server or an admission plugin ever writes those defaults
+// back (nil vs the effective value would otherwise look like a change on
+// every reconcile and roll the pod forever). Explicitly supplied policies are
+// preserved.
+func defaultTopologySpreadConstraintPolicies(
+	in []corev1.TopologySpreadConstraint,
+) []corev1.TopologySpreadConstraint {
+	if in == nil {
+		return nil
+	}
+	out := make([]corev1.TopologySpreadConstraint, len(in))
+	copy(out, in)
+	for i := range out {
+		if out[i].NodeAffinityPolicy == nil {
+			out[i].NodeAffinityPolicy = ptr.To(corev1.NodeInclusionPolicyHonor)
+		}
+		if out[i].NodeTaintsPolicy == nil {
+			out[i].NodeTaintsPolicy = ptr.To(corev1.NodeInclusionPolicyIgnore)
+		}
+	}
+	return out
+}
+
+// schedulingFieldsDiffer compares spec.scheduling's fields
+// (NodeSelector/Affinity/Tolerations/TopologySpreadConstraints/PriorityClassName)
+// between the current and desired pod templates. Kubernetes only evaluates
+// these at pod creation, so an edit here must trigger a rollout or it
+// silently has no effect on the already-running pod. Split out of needsUpdate
+// to keep its cyclomatic complexity in check, matching the volumeContentDiffers
 // precedent.
 func schedulingFieldsDiffer(current, desired *appsv1.StatefulSet) bool {
 	currentSpec := current.Spec.Template.Spec
@@ -2377,10 +2519,20 @@ func schedulingFieldsDiffer(current, desired *appsv1.StatefulSet) bool {
 	// directly: unlike SchedulerName/container defaulting fields, neither the
 	// API server nor any admission plugin mutates Affinity/Tolerations at
 	// StatefulSet-persistence time, only at Pod-realization time.
+	// For TopologySpreadConstraints, buildStatefulSet materializes Kubernetes'
+	// effective defaults for unset nodeAffinityPolicy/nodeTaintsPolicy (Honor
+	// and Ignore) via defaultTopologySpreadConstraintPolicies. Use the
+	// semantic comparison here: a declared but empty collection (e.g.
+	// `topologySpreadConstraints: []`, or an empty nested label selector) is
+	// serialized away and reads back as nil, which reflect.DeepEqual would
+	// report as a change on every reconcile.
 	if !reflect.DeepEqual(currentSpec.Affinity, desiredSpec.Affinity) {
 		return true
 	}
 	if !reflect.DeepEqual(currentSpec.Tolerations, desiredSpec.Tolerations) {
+		return true
+	}
+	if !equality.Semantic.DeepEqual(currentSpec.TopologySpreadConstraints, desiredSpec.TopologySpreadConstraints) {
 		return true
 	}
 	return currentSpec.PriorityClassName != desiredSpec.PriorityClassName
@@ -2406,6 +2558,10 @@ func (r *HomeAssistantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&corev1.ConfigMap{},
 			handler.EnqueueRequestsFromMapFunc(r.findHomeAssistantForConfigMap),
+		).
+		Watches(
+			&corev1.Pod{},
+			handler.EnqueueRequestsFromMapFunc(r.findHomeAssistantForPod),
 		).
 		Watches(
 			&hav1.HomeAssistantCommunityRepository{},
@@ -2509,6 +2665,27 @@ func (r *HomeAssistantReconciler) findHomeAssistantForSecrets(
 	}
 }
 
+// findHomeAssistantForPod maps an operator-managed Home Assistant pod update,
+// including liveness container restarts, back to its owning HomeAssistant so
+// integration evidence and conditions are refreshed promptly.
+func (r *HomeAssistantReconciler) findHomeAssistantForPod(
+	_ context.Context,
+	obj client.Object,
+) []reconcile.Request {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok || pod.Labels[labelAppManagedBy] != "homeassistant-operator" ||
+		pod.Labels[labelAppName] != "homeassistant" {
+		return nil
+	}
+	name := pod.Labels[labelAppInstance]
+	if name == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{
+		Name: name, Namespace: pod.Namespace,
+	}}}
+}
+
 // findHomeAssistantForConfigMap finds the HomeAssistant associated with a ConfigMap
 // This triggers reconciliation when configuration ConfigMap is updated (e.g., config-hash annotation)
 func (r *HomeAssistantReconciler) findHomeAssistantForConfigMap(
@@ -2589,7 +2766,14 @@ func (r *HomeAssistantReconciler) buildInitContainers(
 					// it unconditionally, independent of whether any community
 					// repository CR exists, so "python_script:" in the user's own
 					// configuration.yaml always works.
-					"mkdir -p /config/python_scripts",
+					"mkdir -p /config/python_scripts; " +
+					// /config/configuration.yaml must be a symlink into the
+					// directory-mounted ConfigMap so kubelet can refresh the file
+					// while HA is running. Replacing any pre-existing regular file
+					// (from the previous subPath mount or an old installation) is
+					// safe: the HomeAssistantConfiguration is the source of truth.
+					"ln -sfn " + generatedConfigurationMountPath + "/" + configurationYamlKey +
+					" " + generatedConfigurationFilePath,
 			},
 			VolumeMounts: []corev1.VolumeMount{
 				{
@@ -2610,6 +2794,20 @@ func (r *HomeAssistantReconciler) buildInitContainers(
 	}
 	if hasCR {
 		containers = append(containers, r.buildCommunityRepositoryInitContainer(ha))
+	}
+
+	for _, user := range ha.Spec.InitContainers {
+		user := user.DeepCopy()
+		policy := user.ImagePullPolicy
+		if policy == "" {
+			policy = corev1.PullIfNotPresent
+		}
+		containers = append(containers, corev1.Container{
+			Name: user.Name, Image: user.Image, ImagePullPolicy: policy,
+			Command: append([]string(nil), user.Command...), Args: append([]string(nil), user.Args...),
+			Env: user.Env, VolumeMounts: user.VolumeMounts,
+			Resources: *user.Resources.DeepCopy(),
+		})
 	}
 
 	return containers, nil

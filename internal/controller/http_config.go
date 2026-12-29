@@ -95,7 +95,7 @@ func (r *HomeAssistantConfigurationReconciler) decideHTTPConfigPath(
 // httpConfigClient builds a Home Assistant client for the given instance, using
 // the reconciler's NewHAClient override when set (tests) or a plain client.
 func (r *HomeAssistantConfigurationReconciler) httpConfigClient(ha *hav1.HomeAssistant) *haclient.Client {
-	url := r.buildHomeAssistantURL(ha)
+	url := buildHomeAssistantURL(ha)
 	if r.NewHAClient != nil {
 		return r.NewHAClient(url)
 	}
@@ -103,10 +103,10 @@ func (r *HomeAssistantConfigurationReconciler) httpConfigClient(ha *hav1.HomeAss
 }
 
 // desiredHTTPConfig builds the configuration the operator wants Home Assistant to
-// hold, by merging three layers (see specs data-model): Home Assistant's own
-// reported defaults, then the keys of the current stable config the operator
-// does not recognise (passed through so a newer HA's options are not reset), then
-// the http: section from the resource. Trusted proxies are canonicalised so the
+// hold, by merging three layers: Home Assistant's own reported defaults, then the
+// keys of the current stable config the operator does not recognise (passed
+// through so a newer HA's options are not reset), then the http: section from the
+// resource. Trusted proxies are canonicalised so the
 // comparison in httpConfigEqual does not report a spurious difference.
 func desiredHTTPConfig(resp *haclient.HTTPConfigResponse, httpSection haclient.HTTPConfigData) haclient.HTTPConfigData {
 	out := make(haclient.HTTPConfigData)

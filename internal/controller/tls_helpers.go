@@ -161,7 +161,7 @@ func (r *HomeAssistantReconciler) deleteCertificate(
 // cluster, without importing cert-manager types or requiring RBAC on its
 // resources. The result is cached for certManagerDetectionTTL to avoid hitting
 // discovery on every reconcile; the cache is a pure optimization and its loss is
-// safely recovered by the next reconcile (constitution principle IV).
+// safely recovered by the next reconcile.
 //
 // Because the controller-runtime RESTMapper refreshes on a miss, a cert-manager
 // installed after the operator started is picked up once the TTL elapses — this
@@ -208,9 +208,9 @@ func certManagerRequired(ha *hav1.HomeAssistant) bool {
 // reconcileTLS is the cert-manager gate for edge TLS (Ingress / Gateway API).
 // When such a mode is requested but cert-manager is not installed, it records
 // CertManagerAvailable=False, emits an event and requeues — it never returns an
-// error, so the rest of the reconcile and other resources keep working
-// (constitution principle I). The Certificate objects themselves are provisioned
-// by reconcileExposure, layered on the gate established here.
+// error, so the rest of the reconcile and other resources keep working.
+// The Certificate objects themselves are provisioned by reconcileExposure,
+// layered on the gate established here.
 func (r *HomeAssistantReconciler) reconcileTLS(ctx context.Context, ha *hav1.HomeAssistant) (ctrl.Result, error) {
 	if !certManagerRequired(ha) {
 		return ctrl.Result{}, nil

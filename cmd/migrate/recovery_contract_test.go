@@ -42,7 +42,7 @@ func TestMigrationGuideDocumentsRecoveryAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"ha-operator-migrate cancel", "--confirm", "Unknown", "do not rerun backup, upload, or restore", "abort performs automatic rollback"} {
+	for _, required := range []string{"ha-operator-migrate cancel", "--confirm", "Unknown", "do not rerun backup, upload, or restore", "automatic rollback", "abort"} {
 		if !strings.Contains(string(guide), required) {
 			t.Fatalf("guide lacks recovery instruction %q", required)
 		}
@@ -55,11 +55,18 @@ func TestMigrationDocumentationDescribesCurrentWorkflowAndScope(t *testing.T) {
 			"--stage backup --confirm", "--stage source-stop --confirm",
 			"--stage restore --confirm", "ha-operator-migrate verify",
 			"--stage resume --confirm", "--stage manual-cutover --confirm",
-			"does not automate source stopping", "external-backup `observe`",
+			"does not automate source stopping", "resolve-unknown-migration-outcome.md",
+		},
+		filepath.Join("..", "..", "docs", "how-to", "resolve-unknown-migration-outcome.md"): {
+			"ha-operator-migrate backup-outcome observe",
+			"ha-operator-migrate backup-outcome retry", "--acknowledge-duplicate-risk",
+			"does not start a backup or replace fresh preflight", "Check the original backup attempt",
+			"Acknowledge a separate backup attempt", "receipt.json", `select(.phase == "Accepted")`,
+			"not proof of provenance",
 		},
 		filepath.Join("..", "..", "docs", "reference", "compatibility.md"): {
 			"Trusted-homelab migration scope", "default-off",
-			"release artifacts/signatures", "automatic traffic cutover",
+			"signed checksums", "automatic traffic cutover",
 		},
 		filepath.Join("..", "..", "docs", "explanation", "resource-ownership.md"): {
 			"Migration resources", "never adopts an existing target data PVC",

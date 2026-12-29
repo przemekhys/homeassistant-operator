@@ -26,6 +26,7 @@ func buildMigrationRequest(ctx context.Context, reader client.Reader, op *ha.Hom
 	}
 	r := ha.MigrationExecutionRequest{Version: "v1", Stage: stage, OperationUID: string(op.UID), SourceID: op.Spec.SourceID, ReportID: op.Spec.ReportID, Target: op.Spec.Target, VerificationDigest: vd}
 	if stage == "backup" {
+		r.BackupCommandAcknowledged = true
 		r.SourceEndpoint = op.Spec.SourceEndpoint
 		r.ScopeDigest = op.Spec.BackupScopeDigest
 		r.ArchiveStorage = op.Spec.ArchiveStorage

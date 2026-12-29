@@ -39,6 +39,11 @@ const (
 	// HomeAssistantConfiguration controllers
 	configHashAnnotationKey = "ha.homeassistant.io/config-hash"
 
+	// configReloadPendingAnnotationKey marks ConfigMap content restored by the
+	// operator after an external edit. It is cleared only after a reload or
+	// restart request has been issued, so a failed hot reload is retried.
+	configReloadPendingAnnotationKey = "ha.homeassistant.io/config-reload-pending"
+
 	// userAnnotationsAnnotationKey and userLabelsAnnotationKey - Used by HomeAssistant controller
 	userAnnotationsAnnotationKey = "ha.homeassistant.io/user-annotations"
 	userLabelsAnnotationKey      = "ha.homeassistant.io/user-labels"
@@ -75,6 +80,14 @@ const (
 	eventHTTPConfigRejected       = "HTTPConfigRejected"
 	eventHTTPConfigForeignChange  = "HTTPConfigForeignChange"
 
+	// Helper entity registry pruning (HomeAssistantConfiguration): condition and reasons.
+	conditionHelperPruneReady    = "HelperPruneReady"
+	reasonHelperPruneComplete    = "HelperPruneComplete"
+	reasonHelperPruneFailed      = "HelperPruneFailed"
+	reasonHelperPrunePending     = "HelperPrunePending"
+	reasonHelperPruneUnsupported = "HelperPruneUnsupported"
+	reasonHelperPruneWaiting     = "HelperPruneWaiting"
+
 	// TLS / cert-manager integration condition types
 	conditionCertManagerAvailable = "CertManagerAvailable"
 	conditionExposureReady        = "ExposureReady"
@@ -96,7 +109,7 @@ const (
 	certManagerKind    = "Certificate"
 
 	// certManagerDetectionTTL bounds how often the operator re-checks whether
-	// cert-manager CRDs are installed (a cache optimization; recoverable by
-	// reconcile per constitution principle IV).
+	// cert-manager CRDs are installed (a cache optimization, recoverable by
+	// reconcile).
 	certManagerDetectionTTL = 60 * time.Second
 )

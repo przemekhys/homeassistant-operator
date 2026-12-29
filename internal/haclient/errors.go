@@ -1,6 +1,7 @@
 package haclient
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 )
@@ -20,7 +21,7 @@ const (
 	ErrorTypeAuth            ErrorType = "Auth"            // Authentication error
 	ErrorTypeLoginNoUser     ErrorType = "LoginNoUser"     // Login flow returned type=form (no user exists yet)
 	ErrorTypeBanned          ErrorType = "Banned"          // Operator IP banned by HA ip_bans.yaml
-	// ErrorTypeOutcomeUnknown means a destructive request may have reached HA but
+	// ErrorTypeOutcomeUnknown means a destructive or creating request may have reached HA but
 	// its final result was not observed. Callers must not retry it automatically.
 	ErrorTypeOutcomeUnknown ErrorType = "OutcomeUnknown"
 )
@@ -35,6 +36,10 @@ type Error struct {
 	Message    string
 	StatusCode int
 	Err        error
+	// InvalidConfiguration marks a configuration validation failure parsed from
+	// a successful check_config response. It is a permanent rejection, not a
+	// transient transport error.
+	InvalidConfiguration bool
 }
 
 func (e *Error) Error() string {
@@ -54,6 +59,13 @@ func IsNotReady(err error) bool {
 		return haErr.Type == ErrorTypeNotReady
 	}
 	return false
+}
+
+// IsOutcomeUnknown returns true if the request may have taken effect in HA
+// although no usable answer was received.
+func IsOutcomeUnknown(err error) bool {
+	var haErr *Error
+	return errors.As(err, &haErr) && haErr.Type == ErrorTypeOutcomeUnknown
 }
 
 // IsOnboardingDone returns true if onboarding already completed

@@ -6,8 +6,11 @@ import (
 	"reflect"
 	"strings"
 
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	ha "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
+	migrationpkg "github.com/przemekhys/homeassistant-operator/internal/migration"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,7 +23,10 @@ import (
 )
 
 // ensureMigrationArchivePVC never adopts an existing volume. The caller must
-// choose capacity and storage class explicitly from the migration environment.
+// pass the same class used by preflight so the declared intention and the
+// created object cannot diverge. With WaitForFirstConsumer the PVC binds when
+// the worker Pod consumes it; preflight proves the provisioner, not an early
+// binding, and the execution path re-validates ownership and isolation.
 func ensureMigrationArchivePVC(ctx context.Context, kube client.Client, scheme *runtime.Scheme, op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest, size resource.Quantity, storageClass *string) error {
 	if ctx == nil || kube == nil || scheme == nil || op == nil || op.UID == "" || op.Namespace == "" || op.Spec.CancelRequested || !op.DeletionTimestamp.IsZero() || request.Stage != "backup" || request.ArchiveStorage == nil || request.OperationUID != string(op.UID) || request.ArchiveStorage.PVCName == op.Spec.Target.Name+"-data" || size.Sign() <= 0 || migrationprotocol.ValidateAccepted(op) != nil {
 		return fmt.Errorf("archive PVC inputs are invalid")
@@ -129,7 +135,7 @@ func startProductionMigrationWorker(ctx context.Context, kube client.Client, rea
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(op), fresh); err != nil || fresh.UID != op.UID {
 		return notReady("authoritative migration operation unavailable")
 	}
-	if err := MigrationExecutionGate(fresh); err != nil {
+	if err := MigrationExecutionGateForStage(fresh, request.Stage); err != nil {
 		return notReady("migration execution gate rejected request")
 	}
 	if request.Stage == "upload" || request.Stage == "restore" {
@@ -137,6 +143,18 @@ func startProductionMigrationWorker(ctx context.Context, kube client.Client, rea
 		if err != nil || !stopped {
 			return notReady("source stop is not verified")
 		}
+		if err := checkRestoreTargetCompatibility(ctx, reader, fresh, request); err != nil {
+			return notReady("target restore capability is unavailable or unconfirmed")
+		}
+	}
+	if err := migrationprotocol.ValidateNewRequest(fresh, request); err != nil {
+		return notReady("migration approval or bindings are unavailable or changed")
+	}
+	if request.Stage == "backup" && migrationpkg.VerifyBackupRetryOrigin(ctx, reader, fresh) != nil {
+		return notReady("backup retry origin is unavailable or changed")
+	}
+	if request.Stage == "backup" && verifyBackupSourceIdentity(ctx, reader, fresh) != nil {
+		return notReady("source identity is unavailable or changed")
 	}
 	jobOp := fresh.DeepCopy()
 	if op.Annotations["ha.homeassistant.io/migration-trusted-homelab-http"] == "true" {
@@ -146,6 +164,77 @@ func startProductionMigrationWorker(ctx context.Context, kube client.Client, rea
 		jobOp.Annotations["ha.homeassistant.io/migration-trusted-homelab-http"] = "true"
 	}
 	return startMigrationWorkerWithJobOperation(ctx, kube, scheme, fresh, jobOp, request, image, serviceAccount, pvcName, true)
+}
+
+func verifyBackupSourceIdentity(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration) error {
+	if reader == nil || op == nil || op.Spec.SourceWorkload == nil || op.Spec.SourceWorkload.UID == "" {
+		return fmt.Errorf("source identity unavailable")
+	}
+	ref := op.Spec.SourceWorkload
+	var object client.Object
+	switch ref.Kind {
+	case "Deployment":
+		object = &appsv1.Deployment{}
+	case "StatefulSet":
+		object = &appsv1.StatefulSet{}
+	default:
+		return fmt.Errorf("source identity unavailable")
+	}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: ref.Name}, object); err != nil ||
+		string(object.GetUID()) != ref.UID || !object.GetDeletionTimestamp().IsZero() {
+		return fmt.Errorf("source identity unavailable")
+	}
+	return nil
+}
+
+// The declaration is a preliminary check only. The restore worker separately
+// observes the running target and verifies the direction against source evidence.
+func checkRestoreTargetCompatibility(ctx context.Context, reader client.Reader, op *ha.HomeAssistantMigration, request ha.MigrationExecutionRequest) error {
+	if reader == nil || op == nil || op.Namespace == "" || op.Spec.Target.Name == "" || op.Spec.Target.UID == "" {
+		return fmt.Errorf("target identity unavailable")
+	}
+	var backup *ha.MigrationExecutionRequest
+	accepted := false
+	for i := range op.Spec.ExecutionRequests {
+		candidate := &op.Spec.ExecutionRequests[i]
+		if candidate.Stage == "backup" {
+			backup = candidate
+		}
+		if reflect.DeepEqual(*candidate, request) {
+			accepted = true
+		}
+	}
+	if !accepted || backup == nil || (request.Stage != "upload" && request.Stage != "restore") {
+		return fmt.Errorf("archive request unavailable")
+	}
+	descriptor, cm, err := migrationpkg.ReadValidatedBackupEvidence(ctx, reader, op, *backup)
+	if err != nil {
+		return fmt.Errorf("validated archive unavailable")
+	}
+	source, err := migrationpkg.ReadBackupSourceEvidence(ctx, reader, op, *backup)
+	if err != nil {
+		return fmt.Errorf("archive source evidence unavailable")
+	}
+	target := &hav1.HomeAssistant{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: op.Namespace, Name: op.Spec.Target.Name}, target); err != nil ||
+		string(target.UID) != op.Spec.Target.UID || !target.DeletionTimestamp.IsZero() ||
+		!migrationpkg.SupportedHomeAssistantVersion(target.Spec.Version) {
+		return fmt.Errorf("target restore capability is unavailable or unconfirmed")
+	}
+	return checkArchiveVersionDirection(request, descriptor, cm, source, target.Spec.Version)
+}
+
+func checkArchiveVersionDirection(request ha.MigrationExecutionRequest, descriptor *migrationpkg.ArchiveDescriptor, cm *corev1.ConfigMap, source *migrationpkg.BackupSourceEvidence, targetVersion string) error {
+	if request.ArchiveRef == nil || descriptor == nil || descriptor.Validation == nil || cm == nil || source == nil ||
+		request.ArchiveRef.Name != cm.Name || request.ArchiveRef.UID != string(cm.UID) ||
+		request.ArchiveDigest != descriptor.Digest || request.ArchivePVCUID != descriptor.PVCUID {
+		return fmt.Errorf("archive binding unavailable")
+	}
+	digest, err := migrationprotocol.Digest(*source)
+	if err != nil || digest != descriptor.Validation.SourceEvidenceDigest {
+		return fmt.Errorf("archive source evidence changed")
+	}
+	return migrationpkg.CheckVersionDirection(source.HomeAssistantVersion, targetVersion)
 }
 
 // buildMigrationWorkerJob only constructs a Job. Creating it requires an
@@ -250,4 +339,17 @@ func configureOnboardingWorker(op *ha.HomeAssistantMigration, request ha.Migrati
 
 func migrationWorkerJobName(requestID string) string {
 	return "migration-" + strings.TrimPrefix(requestID, "sha256:")[:40]
+}
+
+// archiveStorageClass returns the administrator-selected class for an
+// operator-created archive PVC, or nil to use the cluster default.
+func archiveStorageClass(storage *ha.MigrationArchiveStorage) *string {
+	if storage == nil || storage.StorageClassName == nil {
+		return nil
+	}
+	value := strings.TrimSpace(*storage.StorageClassName)
+	if value == "" {
+		return nil
+	}
+	return &value
 }

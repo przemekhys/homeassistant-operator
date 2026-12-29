@@ -45,11 +45,11 @@ env:
   # renovate: datasource=github-releases depName=k3d-io/k3d
   K3D_VERSION: v5.9.0
   # renovate: datasource=docker depName=rancher/k3s
-  K3S_VERSION: v1.37.3-k3s1
+  K3S_VERSION: v1.37.4-k3s1
   # renovate: datasource=docker depName=ghcr.io/home-assistant/home-assistant
-  HA_VERSION: "2026.12.2"
+  HA_VERSION: "2026.12.3"
   # renovate: datasource=github-releases depName=cert-manager/cert-manager
-  CERT_MANAGER_VERSION: v1.21.3
+  CERT_MANAGER_VERSION: v1.22.0
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -96,9 +96,9 @@ jobs:
           path: ha-image.tar
           retention-days: 1
 
-      # Built once here rather than in each of the 7 e2e-* jobs below: those
+      # Built once here rather than in each of the 9 e2e-* jobs below: those
       # all `needs: build` and start together right after this job finishes,
-      # so a per-job cache (keyed on K3D_VERSION) would race — none of the 7
+      # so a per-job cache (keyed on K3D_VERSION) would race — none of the 9
       # can see another's cache write mid-flight, meaning every one of them
       # would independently pay the compile cost on the same cache-miss (a
       # fresh K3D_VERSION bump, or the very first run). Building once here and
@@ -115,18 +115,56 @@ jobs:
           path: ~/go/bin/k3d
           retention-days: 1
 
-  # Jobs 2-7: the e2e suite split across six jobs that run concurrently,
-  # each selecting a scoped subset of ./test/e2e/ via Ginkgo's --label-filter.
-  # Because all six `needs: build`, the workflow's real end-to-end time is
-  # build's own duration PLUS the slowest of the six e2e jobs — not just
-  # the slowest job in isolation. See docs/development/testing.md (the sole
-  # source of truth for e2e suite/job duration) for the current target and
-  # the rationale behind this split (previously one long sequential job).
+  # Nine test jobs run concurrently after build: six focused Ginkgo subsets,
+  # plus dedicated backup, HA and packaged migration jobs. Total workflow time
+  # includes the build and slowest test job, not just an individual job.
+  # See docs/development/testing.md for commands and coverage.
   #
   # timeout-minutes below were tuned from real CI runs of this workflow.
   # Community repositories share one bootstrap and overlap hot-reload install,
   # update, and deletion waits. Keep timeout headroom until cold-run CI timings
   # for the consolidated job are available; see docs/development/testing.md.
+
+  e2e-ha:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v4.3.3
+      - name: Download k3d binary artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: k3d-binary
+          path: /tmp/k3d-bin
+      - name: Install k3d
+        run: |
+          chmod +x /tmp/k3d-bin/k3d
+          echo "/tmp/k3d-bin" >> "$GITHUB_PATH"
+      - name: Download operator image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: operator-image
+      - name: Run HA E2E on three-agent k3d cluster
+        timeout-minutes: 30
+        env:
+          HA_E2E_CLUSTER: e2e-ha
+          HA_E2E_IMG: operator:e2e
+          HA_E2E_SKIP_BUILD: "true"
+          HA_E2E_MEMORY: 8g
+          K3S_VERSION: ${{ env.K3S_VERSION }}
+          CERT_MANAGER_VERSION: ${{ env.CERT_MANAGER_VERSION }}
+        run: |
+          docker load -i operator-e2e.tar
+          make test-e2e-ha
 
   e2e-backup:
     needs: build

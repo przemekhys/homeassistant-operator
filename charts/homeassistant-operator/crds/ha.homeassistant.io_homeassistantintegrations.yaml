@@ -39,8 +39,9 @@ spec:
         description: |-
           HomeAssistantIntegration manages a Home Assistant integration (config entry) via the Config Flow API.
           It supports create, adopt, reconfigure (delete+re-create on spec change), and cleanup via finalizer.
-          It also supports the explicit Generic Camera user_confirm step; other multi-step
-          Config Flows are not supported (e.g. ZHA, Zigbee2MQTT).
+          Multi-step Config Flows are answered through spec.steps; the Generic Camera
+          user_confirm step is confirmed automatically. Flows that need physical device
+          interaction are not supported (e.g. ZHA, Zigbee2MQTT).
         properties:
           apiVersion:
             description: |-
@@ -127,8 +128,9 @@ spec:
                       0) + (has(self.secretKeyRef) ? 1 : 0) + (has(self.fileSecretKeyRef)
                       ? 1 : 0) == 1'
                 description: |-
-                  Configuration contains fields submitted to the initial Config Flow form.
+                  Configuration contains fields submitted to the initial Config Flow form, whatever its step_id.
                   Keys are field names from the data_schema; values are plain text or Secret references.
+                  It cannot be combined with a steps entry for the same step.
                 type: object
               domain:
                 description: Domain is the integration name in Home Assistant (e.g.
@@ -146,10 +148,119 @@ spec:
                 required:
                 - name
                 type: object
+              steps:
+                description: |-
+                  Steps answers Config Flow steps by their step_id: a menu with menuOption, a
+                  form with configuration. The first step can be answered here or by
+                  spec.configuration, not by both. Each entry is submitted at most once per flow.
+                  With steps set, the operator only replaces or deletes a config entry it created
+                  itself, and does not retry a flow whose outcome is unknown.
+                items:
+                  description: |-
+                    IntegrationFlowStep answers one Config Flow step, identified by its step_id.
+                    A step with menuOption answers a menu; any other step answers a form with its
+                    configuration, and a step with neither field submits a form that has no fields.
+                  properties:
+                    configuration:
+                      additionalProperties:
+                        description: |-
+                          IntegrationValue holds a plain text value, a JSON value, a text Secret reference, or a file Secret reference.
+                          Exactly one source must be set.
+                        properties:
+                          fileSecretKeyRef:
+                            description: |-
+                              FileSecretKeyRef references binary file content in a Kubernetes Secret.
+                              The operator uploads it only when the corresponding Home Assistant flow field accepts a file.
+                            properties:
+                              fileName:
+                                description: FileName is the name presented to Home
+                                  Assistant. Defaults to Key when omitted.
+                                type: string
+                              key:
+                                description: Key within the Secret containing the
+                                  file bytes.
+                                minLength: 1
+                                type: string
+                              name:
+                                description: Name of the Secret.
+                                minLength: 1
+                                type: string
+                            required:
+                            - key
+                            - name
+                            type: object
+                          jsonValue:
+                            description: |-
+                              JSONValue is a JSON-encoded value that will be parsed and sent as a native JSON
+                              object to the Config Flow API. Use this for fields that expect a dictionary or
+                              array (e.g. location: '{"latitude": 54.17, "longitude": 18.55}').
+                            type: string
+                          secretKeyRef:
+                            description: SecretKeyRef references a key in a Kubernetes
+                              Secret
+                            properties:
+                              key:
+                                description: Key within the Secret
+                                minLength: 1
+                                type: string
+                              name:
+                                description: Name of the Secret
+                                minLength: 1
+                                type: string
+                            required:
+                            - key
+                            - name
+                            type: object
+                          value:
+                            description: Value is a plain text configuration value
+                              sent as a string to the Config Flow API.
+                            type: string
+                        type: object
+                        x-kubernetes-validations:
+                        - message: at least one of value, jsonValue, secretKeyRef,
+                            or fileSecretKeyRef must be set
+                          rule: has(self.value) || has(self.jsonValue) || has(self.secretKeyRef)
+                            || has(self.fileSecretKeyRef)
+                        - message: only one of value, jsonValue, secretKeyRef, or
+                            fileSecretKeyRef may be set
+                          rule: '(has(self.value) ? 1 : 0) + (has(self.jsonValue)
+                            ? 1 : 0) + (has(self.secretKeyRef) ? 1 : 0) + (has(self.fileSecretKeyRef)
+                            ? 1 : 0) == 1'
+                      description: |-
+                        Configuration contains the fields submitted when the step is a form.
+                        Omit it to submit a form that has no fields.
+                      type: object
+                    menuOption:
+                      description: MenuOption is the menu option to choose when the
+                        step is a menu (sent as next_step_id).
+                      minLength: 1
+                      type: string
+                    stepId:
+                      description: StepID is the Config Flow step_id this entry answers
+                        (e.g. "user", "setup_tcp").
+                      maxLength: 255
+                      minLength: 1
+                      type: string
+                  required:
+                  - stepId
+                  type: object
+                  x-kubernetes-validations:
+                  - message: menuOption and configuration are mutually exclusive
+                    rule: '!has(self.menuOption) || !has(self.configuration)'
+                maxItems: 10
+                type: array
+                x-kubernetes-list-map-keys:
+                - stepId
+                x-kubernetes-list-type: map
             required:
             - domain
             - homeAssistantRef
             type: object
+            x-kubernetes-validations:
+            - message: configuration and the steps entry 'user' both answer the first
+                Config Flow step; use only one of them
+              rule: '!has(self.configuration) || size(self.configuration) == 0 ||
+                !has(self.steps) || !self.steps.exists(s, s.stepId == ''user'')'
           status:
             description: HomeAssistantIntegrationStatus defines the observed state
               of HomeAssistantIntegration
@@ -224,6 +335,59 @@ spec:
                 description: EntryID is the Home Assistant config entry ID created
                   or adopted by the Config Flow
                 type: string
+              entryOrigin:
+                description: |-
+                  EntryOrigin records whether the operator created the config entry or adopted an
+                  existing one. Empty means unknown (recorded by an older operator version) and is
+                  treated as Adopted.
+                enum:
+                - Created
+                - Adopted
+                type: string
+              flowAttempt:
+                description: |-
+                  FlowAttempt describes the last unfinished Config Flow of a resource with spec.steps.
+                  It is cleared once a config entry is configured.
+                properties:
+                  configHash:
+                    description: ConfigHash identifies the configuration, including
+                      Secret versions, that was attempted.
+                    type: string
+                  failures:
+                    description: Failures counts the failed flows for this configuration.
+                    format: int32
+                    type: integer
+                  message:
+                    description: Message is the Ready condition message of the failure.
+                    type: string
+                  nextAttemptTime:
+                    description: NextAttemptTime is the earliest time of the next
+                      flow.
+                    format: date-time
+                    type: string
+                  observedGeneration:
+                    description: ObservedGeneration is the generation of the resource
+                      that was attempted.
+                    format: int64
+                    type: integer
+                  outcomeUnknown:
+                    description: |-
+                      OutcomeUnknown is true when Home Assistant may have created a config entry without
+                      the operator learning its ID. The flow is then neither retried nor is an entry
+                      adopted until the spec or a referenced Secret changes.
+                    type: boolean
+                  previousEntryRemoved:
+                    description: |-
+                      PreviousEntryRemoved is true when the config entry this flow is meant to replace no
+                      longer exists, whether the operator or someone else deleted it.
+                    type: boolean
+                  reason:
+                    description: Reason is the Ready condition reason of the failure.
+                    type: string
+                required:
+                - configHash
+                - observedGeneration
+                type: object
               lastError:
                 description: |-
                   LastError contains the error message from the last failed operation

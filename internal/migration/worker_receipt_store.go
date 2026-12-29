@@ -41,7 +41,10 @@ func ReadWorkerBackupReceipt(ctx context.Context, reader client.Reader, op *ha.H
 	}
 	owner := metav1.GetControllerOf(cm)
 	var receipt BackupDispatchReceipt
-	if owner == nil || owner.UID != op.UID || migrationprotocol.Decode([]byte(cm.Data[backupDispatchReceiptKey]), &receipt) != nil || receipt.RequestID != request.RequestID || receipt.OperationUID != request.OperationUID || receipt.TargetUID != request.Target.UID || receipt.ReportID != request.ReportID || receipt.ScopeDigest != request.ScopeDigest {
+	if owner == nil || owner.UID != op.UID || owner.Name != op.Name || owner.Kind != "HomeAssistantMigration" ||
+		owner.APIVersion != ha.GroupVersion.String() || migrationprotocol.Decode([]byte(cm.Data[backupDispatchReceiptKey]), &receipt) != nil ||
+		receipt.RequestID != request.RequestID || receipt.OperationUID != request.OperationUID || receipt.TargetUID != request.Target.UID ||
+		receipt.ReportID != request.ReportID || receipt.ScopeDigest != request.ScopeDigest {
 		return nil, fmt.Errorf("worker receipt binding invalid")
 	}
 	return &receipt, nil
@@ -63,8 +66,20 @@ func (s *workerReceiptStore) Claim(ctx context.Context, receipt BackupDispatchRe
 			invalid = fmt.Errorf("worker operation unavailable")
 			return nil
 		}
-		if current.UID != s.operation.UID || current.Spec.CancelRequested || migrationprotocol.AbortRequested(current) || !current.DeletionTimestamp.IsZero() || !workerSettingsStable(current, *request) {
+		if current.UID != s.operation.UID || current.Spec.CancelRequested || migrationprotocol.AbortRequested(current) || !current.DeletionTimestamp.IsZero() || !workerSettingsStable(current, *request) || migrationprotocol.ValidateNewRequest(current, *request) != nil {
 			invalid = fmt.Errorf("worker operation unavailable")
+			return nil
+		}
+		if err := VerifyBackupRetryOrigin(ctx, s.kube, current); err != nil {
+			invalid = fmt.Errorf("worker retry origin unavailable or changed")
+			return nil
+		}
+		if _, err := ReadPinnedCredential(ctx, s.kube, current.Namespace, request.SourceToken); err != nil {
+			invalid = fmt.Errorf("worker credential unavailable or changed")
+			return nil
+		}
+		if _, err := ReadPinnedCredential(ctx, s.kube, current.Namespace, request.RecoveryKey); err != nil {
+			invalid = fmt.Errorf("worker credential unavailable or changed")
 			return nil
 		}
 		for _, marker := range current.Spec.ExecutionDispatches {
@@ -126,7 +141,7 @@ func (s *workerReceiptStore) SaveAccepted(ctx context.Context, receipt BackupDis
 		}
 		owner := metav1.GetControllerOf(cm)
 		var previous BackupDispatchReceipt
-		if owner == nil || owner.UID != s.operation.UID || json.Unmarshal([]byte(cm.Data[backupDispatchReceiptKey]), &previous) != nil || previous.RequestID != receipt.RequestID || previous.OperationUID != receipt.OperationUID || previous.TargetUID != receipt.TargetUID || previous.ReportID != receipt.ReportID || previous.ScopeDigest != receipt.ScopeDigest {
+		if owner == nil || owner.UID != s.operation.UID || json.Unmarshal([]byte(cm.Data[backupDispatchReceiptKey]), &previous) != nil || previous.RequestID != receipt.RequestID || previous.OperationUID != receipt.OperationUID || previous.TargetUID != receipt.TargetUID || previous.ReportID != receipt.ReportID || previous.ScopeDigest != receipt.ScopeDigest || previous.SourceVersion != receipt.SourceVersion {
 			return fmt.Errorf("receipt binding invalid")
 		}
 		if previous.Phase == "Accepted" && previous.JobID == receipt.JobID {

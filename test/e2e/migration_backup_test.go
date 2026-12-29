@@ -143,8 +143,8 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 		Spec: corev1.PodSpec{
 			AutomountServiceAccountToken: &no,
 			Containers: []corev1.Container{
-				{Name: "ha", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
-				{Name: "counter", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", Command: []string{"python", "/test/proxy.py"}, VolumeMounts: []corev1.VolumeMount{{Name: "counter", MountPath: "/test", ReadOnly: true}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8124)}}, PeriodSeconds: 1}},
+				{Name: "ha", Image: migrationHAImage(), VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/config"}}},
+				{Name: "counter", Image: migrationHAImage(), Command: []string{"python", "/test/proxy.py"}, VolumeMounts: []corev1.VolumeMount{{Name: "counter", MountPath: "/test", ReadOnly: true}}, ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8124)}}, PeriodSeconds: 1}},
 			},
 			Volumes: []corev1.Volume{
 				{Name: "config", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
@@ -202,7 +202,10 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 	}
 	projection := backupPrepareVerification(t, ctx, api, endpoint, token)
 	password := "disposable-qualification-backup-key"
-	if _, err := api.SendWebSocketCommand(ctx, token, "backup/config/update", map[string]any{"create_backup": map[string]any{"agent_ids": []string{"backup.local"}, "include_database": true, "password": password}}); err != nil {
+	if _, err := api.SendWebSocketCommand(ctx, token, "backup/config/update", map[string]any{
+		"create_backup": map[string]any{"agent_ids": []string{"backup.local"}, "include_database": true, "password": password},
+		"agents":        map[string]any{"backup.local": map[string]any{"protected": true}},
+	}); err != nil {
 		t.Fatal("backup settings failed")
 	}
 	// Prove CNI enforcement with both positive and negative controls, rather
@@ -217,7 +220,7 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 			name, role = "allowed", "trusted-probe"
 		}
 		script := fmt.Sprintf("import urllib.request,sys\ntry:\n urllib.request.urlopen('http://%s:8124/counts',timeout=3); ok=True\nexcept Exception: ok=False\nsys.exit(0 if ok==%s else 1)", sourcePod.Status.PodIP, map[bool]string{true: "True", false: "False"}[allowed])
-		create(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{"role": role}}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "probe", Image: "ghcr.io/home-assistant/home-assistant:2026.11.0", Command: []string{"python", "-c", script}}}}})
+		create(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{"role": role}}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &no, RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "probe", Image: migrationHAImage(), Command: []string{"python", "-c", script}}}}})
 		backupEventually(t, ctx, func() bool {
 			p := &corev1.Pod{}
 			_ = kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, p)
@@ -250,7 +253,7 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	op := &ha.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "backup", Namespace: ns}, Spec: ha.HomeAssistantMigrationSpec{ExecutionProtocol: "v1", SourceID: internalEndpoint, SourceEndpoint: internalEndpoint, ReportID: report.ID, Target: ha.MigrationTarget{Name: "target-never-started", UID: "target-qualification"}, BackupScopeDigest: scope, ArchiveStorage: &ha.MigrationArchiveStorage{PVCName: "archive", DescriptorName: "descriptor"}, Verification: projection, SourceTokenSecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "source-token"}, Key: "token"}, RecoveryKeySecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "recovery-key"}, Key: "key"}, Approvals: []ha.MigrationApproval{{ID: "backup", Approved: true, Digest: report.ID, TargetUID: "target-qualification", ScopeDigest: scope, VerificationDigest: vd}, {ID: "backup-settings-stable", Approved: true, Digest: report.ID, TargetUID: "target-qualification", ScopeDigest: scope, VerificationDigest: vd}}}}
+	op := &ha.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "backup", Namespace: ns}, Spec: ha.HomeAssistantMigrationSpec{ExecutionProtocol: "v1", SourceID: internalEndpoint, SourceEndpoint: internalEndpoint, ReportID: report.ID, Target: ha.MigrationTarget{Name: "target-never-started", UID: "target-qualification"}, BackupScopeDigest: scope, ArchiveStorage: &ha.MigrationArchiveStorage{PVCName: "archive", DescriptorName: "descriptor"}, Verification: projection, SourceTokenSecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "source-token"}, Key: "token"}, RecoveryKeySecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "recovery-key"}, Key: "key"}, Approvals: []ha.MigrationApproval{{ID: "backup", Approved: true, BackupCommandAcknowledged: true, Digest: report.ID, TargetUID: "target-qualification", ScopeDigest: scope, VerificationDigest: vd}, {ID: "backup-settings-stable", Approved: true, Digest: report.ID, TargetUID: "target-qualification", ScopeDigest: scope, VerificationDigest: vd}}}}
 	create(op)
 	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "source-token", Namespace: ns}, Data: map[string][]byte{"token": []byte(token)}})
 	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "recovery-key", Namespace: ns}, Data: map[string][]byte{"key": []byte(password)}})
@@ -378,15 +381,17 @@ func TestMigrationBackupOnCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Validation == nil || d.Validation.Profile != migration.ArchiveValidationProfile {
-		t.Fatal("archive validation missing")
+	assertObservedArchiveProfile(t, migrationHAVersion(), d.Validation)
+	sourceEvidence, err := migration.ReadBackupSourceEvidence(ctx, kube, op, r)
+	if err != nil || sourceEvidence.HomeAssistantVersion != migrationHAVersion() {
+		t.Fatalf("source version evidence does not match the test image: %v", err)
 	}
 	var counts map[string]int
 	backupGetJSON(t, endpoint+"/counts", &counts)
 	if counts["generate"] != 1 || counts["upload"] != 0 || counts["restore"] != 0 {
 		t.Fatal("unexpected HA mutation counts", counts)
 	}
-	t.Logf("HA=2026.11.0 worker=%s request=%s jobID=%s PVC=%s digest=%s size=%d generate=%d", image, r.RequestID, d.JobID, d.PVCUID, d.Digest, d.Size, counts["generate"])
+	t.Logf("HA=%s worker=%s request=%s jobID=%s PVC=%s digest=%s size=%d generate=%d", migrationHAImage(), image, r.RequestID, d.JobID, d.PVCUID, d.Digest, d.Size, counts["generate"])
 	// Stop only this disposable source, preserving the PVC and immutable final
 	// evidence. Losing the descriptor forces a new read-only Job to reopen and
 	// authenticate the file, rather than merely trusting historical status.

@@ -232,4 +232,4 @@ helm uninstall homeassistant-operator -n homeassistant-operator-system
 That really does remove everything, storage included: by default the volume is
 owned by the `HomeAssistant` resource and goes with it. On an instance you intend
 to keep, say so explicitly — see
-[keep the data when the resource is deleted](../how-to/deploy-instance.md#keep-the-data-when-the-resource-is-deleted).
+[keep the data when the resource is deleted](../how-to/configure-instance.md#keep-the-data-when-the-resource-is-deleted).

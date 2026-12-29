@@ -19,8 +19,8 @@ type backupObservationFixture struct {
 	afterDownload func()
 }
 
-func (f *backupObservationFixture) GetConfig(context.Context, string) (*haclient.ConfigResponse, error) {
-	return &haclient.ConfigResponse{Version: "2026.11.0"}, nil
+func (f *backupObservationFixture) GetConfigProfile(context.Context, string) (*haclient.ConfigProfile, error) {
+	return &haclient.ConfigProfile{Version: "2026.11.0"}, nil
 }
 
 func (f *backupObservationFixture) GetBackupDetails(context.Context, string, string) (*haclient.BackupDetails, error) {

@@ -5,13 +5,13 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 guide="${1:-"$root/docs/how-to/migrate-existing-instance.md"}"
 
 for required in \
-  "## 1. Scan the source" \
-  "## 2. Confirm network reachability and prepare execution input" \
-  "## 3. Create the paused migration operation" \
-  "## 4. Inspect read-only preflight" \
-  "## 5. Approve and observe each execution stage" \
-  "## 6. Verify, resume, and manually cut over" \
-  "## 7. Review imported resources" \
+  "## Prepare the target and execution input" \
+  "## Scan the source" \
+  "## Create the paused migration operation" \
+  "## Inspect read-only preflight" \
+  "## Approve and observe each execution stage" \
+  "## Verify, resume, and manually cut over" \
+  "## Review imported resources" \
   "## Cancel safely" \
   "## Unknown outcome and manual return" \
   "ha-operator-migrate status" \
@@ -24,6 +24,15 @@ for required in \
   "--stage restore --confirm" \
   "--stage resume --confirm" \
   "--stage manual-cutover --confirm" \
+  "agents" \
+  "backup/config/update" \
+  "auth/long_lived_access_token" \
+  "migration.execution.cliUsers" \
+  "migration.execution.cliGroups" \
+  "storageClassName" \
+  "HomeAssistantConfiguration" \
+  "re-run \`scan\`" \
+  "WaitingForConfiguration" \
   "<...>"; do
   if ! grep -Fq -- "$required" "$guide"; then
     echo "migration guide lacks required instruction: $required" >&2

@@ -156,6 +156,9 @@ spec:
     automation: !include automations.yaml
     scene: !include scenes.yaml
     script: !include scripts.yaml
+    input_boolean:
+      e2e_hot_reload:
+        name: E2E Hot Reload
 `, configName, namespace, haName)
 		Expect(utils.ApplyYAML(configYAML, namespace)).To(Succeed())
 
@@ -936,7 +939,7 @@ spec:
 			initialHash = hash
 		}, utils.StatusUpdateTimeout, reconcileInterval).Should(Succeed())
 
-		By("Updating HAConfig with reloadable change (logger section)")
+		By("Updating HAConfig with a reloadable input_boolean change")
 		updateYAML := fmt.Sprintf(`apiVersion: ha.homeassistant.io/v1
 kind: HomeAssistantConfiguration
 metadata:
@@ -952,8 +955,9 @@ spec:
     automation: !include automations.yaml
     scene: !include scenes.yaml
     script: !include scripts.yaml
-    logger:
-      default: info
+    input_boolean:
+      e2e_hot_reload:
+        name: E2E Hot Reload Updated
 `, configName, namespace, haName)
 		Expect(utils.ApplyYAML(updateYAML, namespace)).To(Succeed())
 
@@ -1477,6 +1481,90 @@ spec:
 	})
 
 	// -------------------------------------------------------------------------
+	// 7b. HomeAssistantIntegration — menu and form answered by spec.steps
+	// -------------------------------------------------------------------------
+	It("HomeAssistantIntegration — menu and form config flow with spec.steps", func() {
+		intName := "cp-integration-steps"
+		entryTitle := "Critical Path Group"
+
+		By("Creating HomeAssistantIntegration CR for group (menu, then form)")
+		intYAML := fmt.Sprintf(`apiVersion: ha.homeassistant.io/v1
+kind: HomeAssistantIntegration
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  homeAssistantRef:
+    name: %s
+  domain: group
+  steps:
+    - stepId: user
+      menuOption: binary_sensor
+    - stepId: binary_sensor
+      configuration:
+        name:
+          value: "%s"
+        entities:
+          jsonValue: '["binary_sensor.critical_path"]'
+        hide_members:
+          jsonValue: "false"
+        all:
+          jsonValue: "true"
+`, intName, namespace, haName, entryTitle)
+		Expect(utils.ApplyYAML(intYAML, namespace)).To(Succeed())
+
+		By("Verifying Ready=True, entryOrigin and entryID")
+		var entryID string
+		Eventually(func(g Gomega) {
+			status := utils.Kubectl("get", "haint", intName, "-n", namespace,
+				"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
+			g.Expect(status).To(Equal("True"))
+
+			origin := utils.Kubectl("get", "haint", intName, "-n", namespace,
+				"-o", "jsonpath={.status.entryOrigin}")
+			g.Expect(origin).To(Equal("Created"))
+
+			entryID = utils.Kubectl("get", "haint", intName, "-n", namespace,
+				"-o", "jsonpath={.status.entryID}")
+			g.Expect(entryID).NotTo(BeEmpty())
+		}, utils.HotReloadTimeout, reconcileInterval).Should(Succeed())
+
+		By("Verifying the config entry exists in Home Assistant")
+		apiClient, cleanup := criticalPathHAClient(namespace, haName)
+		defer cleanup()
+		token := criticalPathOperatorToken(namespace, haName+"-homeassistant-api-token")
+		Eventually(func(g Gomega) {
+			entries, err := apiClient.ListConfigEntries(context.Background(), token)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(entries).To(ContainElement(And(
+				HaveField("EntryID", entryID),
+				HaveField("Domain", "group"),
+				HaveField("Title", entryTitle),
+			)))
+		}, utils.StatusUpdateTimeout, reconcileInterval).Should(Succeed())
+
+		By("Deleting HomeAssistantIntegration CR")
+		cmd := exec.Command("kubectl", "delete", "haint", intName, "-n", namespace, "--wait=false")
+		_, err := utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("Verifying CR is fully deleted")
+		Eventually(func(g Gomega) {
+			cmd := exec.Command("kubectl", "get", "haint", intName, "-n", namespace, "--ignore-not-found")
+			output, err := utils.Run(cmd)
+			g.Expect(err).NotTo(HaveOccurred(), "kubectl get must succeed")
+			g.Expect(output).To(BeEmpty())
+		}, utils.ResourceTimeout, reconcileInterval).Should(Succeed())
+
+		By("Verifying the config entry is gone from Home Assistant")
+		Eventually(func(g Gomega) {
+			entries, err := apiClient.ListConfigEntries(context.Background(), token)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(entries).NotTo(ContainElement(HaveField("EntryID", entryID)))
+		}, utils.StatusUpdateTimeout, reconcileInterval).Should(Succeed())
+	})
+
+	// -------------------------------------------------------------------------
 	// 8. HomeAssistantFloor — create via API and delete
 	// -------------------------------------------------------------------------
 	It("HomeAssistantFloor — create via API and delete", func() {
@@ -1811,6 +1899,150 @@ spec:
 				"jsonpath={.status.bootstrap.operatorAccount.legacySecretName}",
 			),
 		).To(Equal(legacyName))
+	})
+
+	It("HomeAssistant — reports a YAML integration that failed at startup and recovers after a restart", func() {
+		By("installing a deterministic YAML-only integration fixture on the persistent config volume")
+		componentScript := `set -eu
+rm -f /config/e2e_delayed_ready
+mkdir -p /config/custom_components/e2e_delayed
+cat > /config/custom_components/e2e_delayed/manifest.json <<'JSON'
+{
+  "domain": "e2e_delayed",
+  "name": "E2E Delayed Backend",
+  "version": "1.0.0",
+  "documentation": "https://example.invalid/e2e-delayed",
+  "requirements": [],
+  "codeowners": [],
+  "iot_class": "local_polling"
+}
+JSON
+cat > /config/custom_components/e2e_delayed/__init__.py <<'PY'
+import os
+from homeassistant.helpers import config_validation as cv
+
+DOMAIN = "e2e_delayed"
+CONFIG_SCHEMA = cv.empty_config_schema(DOMAIN)
+
+async def async_setup(hass, config):
+    return os.path.exists("/config/e2e_delayed_ready")
+PY
+`
+		cmd := exec.Command("kubectl", "exec", "-i", haName+"-0", "-n", namespace, "--", "sh", "-c", componentScript)
+		_, err := utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("declaring the integration in HomeAssistantConfiguration and restarting Home Assistant")
+		configuration := `automation: !include automations.yaml
+scene: !include scenes.yaml
+script: !include scripts.yaml
+e2e_delayed:
+`
+		patchPayload, marshalErr := json.Marshal(map[string]any{
+			"spec": map[string]any{"configuration": configuration},
+		})
+		Expect(marshalErr).NotTo(HaveOccurred())
+		originalPodUID := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+			"-o", "jsonpath={.metadata.uid}")
+		Expect(originalPodUID).NotTo(BeEmpty())
+		_, err = utils.Run(exec.Command("kubectl", "patch", "haconfig", configName, "-n", namespace,
+			"--type=merge", "-p", string(patchPayload)))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("waiting for the generated configuration to include the declared integration")
+		Eventually(func(g Gomega) {
+			cm := utils.Kubectl("get", "configmap", haName+"-configuration", "-n", namespace,
+				"-o", "jsonpath={.data.configuration\\.yaml}")
+			g.Expect(cm).To(ContainSubstring("e2e_delayed:"))
+		}, time.Minute, reconcileInterval).Should(Succeed())
+		By("restarting Home Assistant to load the updated configuration")
+		_, err = utils.Run(exec.Command("kubectl", "delete", "pod", haName+"-0", "-n", namespace, "--wait=false"))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("waiting for a restarted pod that loaded the updated configuration")
+		Eventually(func(g Gomega) {
+			uid := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+				"-o", "jsonpath={.metadata.uid}")
+			g.Expect(uid).NotTo(Equal(originalPodUID))
+			phase := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+				"-o", "jsonpath={.status.phase}")
+			g.Expect(phase).To(Equal("Running"))
+			ready := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+				"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
+			g.Expect(ready).To(Equal("True"))
+			cmd := exec.Command("kubectl", "exec", haName+"-0", "-n", namespace, "--",
+				"sh", "-c", "grep -q '^e2e_delayed:' /config/configuration.yaml")
+			_, err := utils.Run(cmd)
+			g.Expect(err).NotTo(HaveOccurred())
+		}, 4*time.Minute, reconcileInterval).Should(Succeed())
+
+		By("waiting for the declared YAML integration to be observed as not running")
+		Eventually(func(g Gomega) {
+			status := utils.Kubectl("get", "ha", haName, "-n", namespace,
+				"-o", `jsonpath={.status.conditions[?(@.type=="IntegrationsReady")].status}`)
+			reason := utils.Kubectl("get", "ha", haName, "-n", namespace,
+				"-o", `jsonpath={.status.conditions[?(@.type=="IntegrationsReady")].reason}`)
+			message := utils.Kubectl("get", "ha", haName, "-n", namespace,
+				"-o", `jsonpath={.status.conditions[?(@.type=="IntegrationsReady")].message}`)
+			g.Expect(status).To(Equal("False"))
+			g.Expect(reason).To(Equal("DeclaredIntegrationNotRunning"))
+			g.Expect(message).To(ContainSubstring("e2e_delayed"))
+			missing := utils.Kubectl("get", "ha", haName, "-n", namespace,
+				"-o", `jsonpath={.status.integrationObservation.missing}`)
+			g.Expect(missing).To(ContainSubstring("e2e_delayed"))
+		}, 4*time.Minute, reconcileInterval).Should(Succeed())
+
+		By("scraping the secured metrics endpoint for the zero value")
+		scraperToken, err := ensureMetricsScraper()
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "clusterrolebinding", "e2e-metrics-scraper", "--ignore-not-found=true"))
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "serviceaccount", "e2e-metrics-scraper",
+				"-n", operatorNamespace, "--ignore-not-found=true"))
+		})
+		assertIntegrationMetric := func(want string) {
+			Eventually(func(g Gomega) {
+				scrape, scrapeErr := metricsScrape(scraperToken)
+				g.Expect(scrapeErr).NotTo(HaveOccurred())
+				lines := metricLines(scrape, `integration="e2e_delayed"`)
+				g.Expect(lines).NotTo(BeEmpty())
+				joined := strings.Join(lines, "\n")
+				g.Expect(joined).To(ContainSubstring(`name="` + haName + `"`))
+				g.Expect(joined).To(ContainSubstring(`namespace="` + namespace + `"`))
+				g.Expect(joined).To(ContainSubstring("} " + want))
+			}, time.Minute, reconcileInterval).Should(Succeed())
+		}
+		assertIntegrationMetric("0")
+
+		failurePodUID := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+			"-o", "jsonpath={.metadata.uid}")
+		Expect(failurePodUID).NotTo(BeEmpty())
+		By("making the fixture backend available and restarting Home Assistant")
+		_, err = utils.Run(exec.Command("kubectl", "exec", haName+"-0", "-n", namespace, "--",
+			"sh", "-c", "touch /config/e2e_delayed_ready"))
+		Expect(err).NotTo(HaveOccurred())
+		_, err = utils.Run(exec.Command("kubectl", "delete", "pod", haName+"-0", "-n", namespace, "--wait=false"))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("waiting for the integration to be reported loaded after the restart")
+		Eventually(func(g Gomega) {
+			uid := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+				"-o", "jsonpath={.metadata.uid}")
+			g.Expect(uid).NotTo(Equal(failurePodUID))
+			phase := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+				"-o", "jsonpath={.status.phase}")
+			ready := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace,
+				"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")
+			g.Expect(phase).To(Equal("Running"))
+			g.Expect(ready).To(Equal("True"))
+			status := utils.Kubectl("get", "ha", haName, "-n", namespace,
+				"-o", `jsonpath={.status.conditions[?(@.type=="IntegrationsReady")].status}`)
+			reason := utils.Kubectl("get", "ha", haName, "-n", namespace,
+				"-o", `jsonpath={.status.conditions[?(@.type=="IntegrationsReady")].reason}`)
+			g.Expect(status).To(Equal("True"))
+			g.Expect(reason).To(Equal("IntegrationsLoaded"))
+		}, 4*time.Minute, reconcileInterval).Should(Succeed())
+		assertIntegrationMetric("1")
 	})
 })
 

@@ -23,9 +23,11 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
@@ -73,6 +75,7 @@ var _ = Describe("HomeAssistant pod scheduling controls (spec.scheduling)", func
 				Expect(sts.Spec.Template.Spec.NodeSelector).To(BeEmpty())
 				Expect(sts.Spec.Template.Spec.Affinity).To(BeNil())
 				Expect(sts.Spec.Template.Spec.Tolerations).To(BeEmpty())
+				Expect(sts.Spec.Template.Spec.TopologySpreadConstraints).To(BeEmpty())
 				Expect(sts.Spec.Template.Spec.PriorityClassName).To(BeEmpty())
 			}
 		})
@@ -200,6 +203,81 @@ var _ = Describe("HomeAssistant pod scheduling controls (spec.scheduling)", func
 			sts, err := reconciler.buildStatefulSet(ctx, ha)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(sts.Spec.Template.Spec.Affinity).To(Equal(podAffinity))
+		})
+
+		It("carries topology spread constraints onto the pod template unchanged", func() {
+			constraints := []corev1.TopologySpreadConstraint{
+				{
+					MaxSkew:           1,
+					TopologyKey:       "topology.kubernetes.io/zone",
+					WhenUnsatisfiable: corev1.ScheduleAnyway,
+					LabelSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{"app.kubernetes.io/name": "home-assistant"},
+					},
+				},
+			}
+			ha := &hav1.HomeAssistant{
+				ObjectMeta: metav1.ObjectMeta{Name: "sched-topologyspread", Namespace: devicePassthroughTestNamespace},
+				Spec: hav1.HomeAssistantSpec{
+					Scheduling: &hav1.SchedulingSpec{TopologySpreadConstraints: constraints},
+				},
+			}
+
+			sts, err := reconciler.buildStatefulSet(ctx, ha)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sts.Spec.Template.Spec.TopologySpreadConstraints).To(HaveLen(1))
+			actual := sts.Spec.Template.Spec.TopologySpreadConstraints[0]
+			Expect(actual.MaxSkew).To(Equal(int32(1)))
+			Expect(actual.TopologyKey).To(Equal("topology.kubernetes.io/zone"))
+			Expect(actual.WhenUnsatisfiable).To(Equal(corev1.ScheduleAnyway))
+			Expect(actual.LabelSelector).To(Equal(constraints[0].LabelSelector))
+		})
+
+		// The API server persists nodeAffinityPolicy/nodeTaintsPolicy on every
+		// constraint (defaulting them to Honor and Ignore respectively).
+		// buildStatefulSet fills them in too so the desired object the
+		// controller compares against the persisted StatefulSet does not
+		// differ on every reconcile. Explicitly supplied policies are kept.
+		It("fills in the API-server-defaulted node inclusion policies", func() {
+			ha := &hav1.HomeAssistant{
+				ObjectMeta: metav1.ObjectMeta{Name: "sched-topologyspread-defaults", Namespace: devicePassthroughTestNamespace},
+				Spec: hav1.HomeAssistantSpec{
+					Scheduling: &hav1.SchedulingSpec{
+						TopologySpreadConstraints: []corev1.TopologySpreadConstraint{
+							{
+								MaxSkew:           1,
+								TopologyKey:       "kubernetes.io/hostname",
+								WhenUnsatisfiable: corev1.DoNotSchedule,
+								LabelSelector:     &metav1.LabelSelector{},
+							},
+							{
+								MaxSkew:            1,
+								TopologyKey:        "topology.kubernetes.io/zone",
+								WhenUnsatisfiable:  corev1.ScheduleAnyway,
+								LabelSelector:      &metav1.LabelSelector{},
+								NodeAffinityPolicy: ptr.To(corev1.NodeInclusionPolicyIgnore),
+								NodeTaintsPolicy:   ptr.To(corev1.NodeInclusionPolicyHonor),
+							},
+						},
+					},
+				},
+			}
+
+			sts, err := reconciler.buildStatefulSet(ctx, ha)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sts.Spec.Template.Spec.TopologySpreadConstraints).To(HaveLen(2))
+
+			defaulted := sts.Spec.Template.Spec.TopologySpreadConstraints[0]
+			Expect(defaulted.NodeAffinityPolicy).NotTo(BeNil())
+			Expect(*defaulted.NodeAffinityPolicy).To(Equal(corev1.NodeInclusionPolicyHonor))
+			Expect(defaulted.NodeTaintsPolicy).NotTo(BeNil())
+			Expect(*defaulted.NodeTaintsPolicy).To(Equal(corev1.NodeInclusionPolicyIgnore))
+
+			explicit := sts.Spec.Template.Spec.TopologySpreadConstraints[1]
+			Expect(explicit.NodeAffinityPolicy).NotTo(BeNil())
+			Expect(*explicit.NodeAffinityPolicy).To(Equal(corev1.NodeInclusionPolicyIgnore))
+			Expect(explicit.NodeTaintsPolicy).NotTo(BeNil())
+			Expect(*explicit.NodeTaintsPolicy).To(Equal(corev1.NodeInclusionPolicyHonor))
 		})
 
 		It("carries a declared priorityClassName onto the pod template unchanged", func() {
@@ -362,6 +440,57 @@ var _ = Describe("HomeAssistant pod scheduling controls (spec.scheduling)", func
 		})
 	})
 
+	Context("needsUpdate — TopologySpreadConstraints", func() {
+		buildDesired := func(constraints []corev1.TopologySpreadConstraint) *appsv1.StatefulSet {
+			return &appsv1.StatefulSet{
+				Spec: appsv1.StatefulSetSpec{
+					Template: corev1.PodTemplateSpec{
+						Spec: corev1.PodSpec{
+							TopologySpreadConstraints: constraints,
+							Containers:                []corev1.Container{{Name: "home-assistant"}},
+						},
+					},
+				},
+			}
+		}
+
+		It("triggers an update when constraint content changes", func() {
+			current := buildDesired([]corev1.TopologySpreadConstraint{{
+				MaxSkew:           1,
+				TopologyKey:       "kubernetes.io/hostname",
+				WhenUnsatisfiable: corev1.ScheduleAnyway,
+				LabelSelector:     &metav1.LabelSelector{},
+			}})
+			desired := buildDesired([]corev1.TopologySpreadConstraint{{
+				MaxSkew:           2,
+				TopologyKey:       "kubernetes.io/hostname",
+				WhenUnsatisfiable: corev1.ScheduleAnyway,
+				LabelSelector:     &metav1.LabelSelector{},
+			}})
+			Expect(needsUpdate(current, desired)).To(BeTrue())
+		})
+
+		It("does not trigger an update for an empty slice versus nil", func() {
+			current := buildDesired(nil)
+			desired := buildDesired([]corev1.TopologySpreadConstraint{})
+			Expect(needsUpdate(current, desired)).To(BeFalse())
+		})
+
+		It("does not trigger an update when constraints are unchanged", func() {
+			constraints := []corev1.TopologySpreadConstraint{{
+				MaxSkew:            1,
+				TopologyKey:        "topology.kubernetes.io/zone",
+				WhenUnsatisfiable:  corev1.DoNotSchedule,
+				LabelSelector:      &metav1.LabelSelector{},
+				NodeAffinityPolicy: ptr.To(corev1.NodeInclusionPolicyHonor),
+				NodeTaintsPolicy:   ptr.To(corev1.NodeInclusionPolicyHonor),
+			}}
+			current := buildDesired(constraints)
+			desired := buildDesired(constraints)
+			Expect(needsUpdate(current, desired)).To(BeFalse())
+		})
+	})
+
 	Context("buildSchedulingReadyCondition", func() {
 		It("reports NoConstraintsDeclared/True when spec.scheduling is unset", func() {
 			ha := &hav1.HomeAssistant{
@@ -380,6 +509,25 @@ var _ = Describe("HomeAssistant pod scheduling controls (spec.scheduling)", func
 			cond := reconciler.buildSchedulingReadyCondition(ha, false, nil)
 			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 			Expect(cond.Reason).To(Equal(reasonNoConstraintsDeclared))
+		})
+
+		It("reports Pending/Unknown when only topologySpreadConstraints is declared", func() {
+			ha := &hav1.HomeAssistant{
+				ObjectMeta: metav1.ObjectMeta{Name: "schedcond-topologyspread", Namespace: devicePassthroughTestNamespace},
+				Spec: hav1.HomeAssistantSpec{
+					Scheduling: &hav1.SchedulingSpec{
+						TopologySpreadConstraints: []corev1.TopologySpreadConstraint{{
+							MaxSkew:           1,
+							TopologyKey:       "kubernetes.io/hostname",
+							WhenUnsatisfiable: corev1.ScheduleAnyway,
+							LabelSelector:     &metav1.LabelSelector{},
+						}},
+					},
+				},
+			}
+			cond := reconciler.buildSchedulingReadyCondition(ha, false, nil)
+			Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
+			Expect(cond.Reason).To(Equal(reasonSchedulingPending))
 		})
 
 		It("reports Scheduled/True when the StatefulSet is ready", func() {
@@ -554,6 +702,26 @@ var _ = Describe("HomeAssistant pod scheduling controls (spec.scheduling)", func
 				g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 				g.Expect(cond.Reason).To(Equal(reasonUnschedulable))
 			}, time.Second*10, time.Millisecond*250).Should(Succeed())
+		})
+	})
+
+	Context("CRD schema validation", func() {
+		It("rejects a topology spread constraint without labelSelector", func() {
+			ha := &hav1.HomeAssistant{
+				ObjectMeta: metav1.ObjectMeta{Name: "sched-tsc-no-selector", Namespace: "default"},
+				Spec: hav1.HomeAssistantSpec{
+					Scheduling: &hav1.SchedulingSpec{
+						TopologySpreadConstraints: []corev1.TopologySpreadConstraint{{
+							MaxSkew:           1,
+							TopologyKey:       "kubernetes.io/hostname",
+							WhenUnsatisfiable: corev1.ScheduleAnyway,
+						}},
+					},
+				},
+			}
+
+			err := k8sClient.Create(ctx, ha)
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected CRD validation rejection, got %v", err)
 		})
 	})
 })

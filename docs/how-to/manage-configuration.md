@@ -48,6 +48,50 @@ script: !include scripts.yaml
 
 These lines are required for Home Assistant to load resources managed by `HomeAssistantAutomation`, `HomeAssistantScene`, and `HomeAssistantScript`. You do not need to add them manually.
 
+## How changes reach the running pod
+
+The operator applies changes according to `reloadStrategy`. For the decision
+and how the operator checks that the updated file is available, see
+[hot reload versus restart](../explanation/reload-vs-restart.md#how-the-decision-is-made).
+
+The configuration-checksum sidecar uses TCP port 8099 by default. If
+`hostNetwork: true` and a process on the node already uses that port, set
+`configChecksumPort` in the Helm values. The sidecar, checksum client and
+NetworkPolicy use the selected port.
+
+## Clean up removed helpers
+
+Helpers declared inline in `spec.configuration` — `input_boolean`, `input_number`,
+`input_text`, `input_select`, `input_datetime`, `input_button`, `timer`,
+`counter`, and `template` — have no CRD. Removing one from the YAML removes the
+entity from Home Assistant after a reload, but Home Assistant keeps the old entry
+in its entity registry, where the entity remains visible as `unavailable`.
+
+Set `spec.pruneOrphanedHelpers: true` to let the operator remove those registry
+entries. It is disabled by default.
+
+```yaml
+spec:
+  pruneOrphanedHelpers: true
+  configuration: |
+    input_boolean:
+      guest_mode:
+```
+
+Pruning is deliberately narrow:
+
+- only helper platforms are considered, matched by both platform and unique ID;
+- entities that belong to an integration config entry (for example MQTT, SUPLA,
+  Shelly, or a helper created in the UI) are never removed;
+- an entry is removed only when the entity is `unavailable` or `unknown`; an
+  entity that is still live is kept and retried on a later reconcile;
+- helper definitions loaded through `!include` are not interpreted, so the
+  operator never guesses which entities that file contains.
+
+The operator records the helper references it has seen in the
+`ha.homeassistant.io/helper-entity-refs` annotation so cleanup still works after
+a controller restart. Removing that annotation only resets the cleanup baseline.
+
 ## HTTP configuration on Home Assistant 2026.8+
 
 Home Assistant 2026.8 moved the `http` integration out of `configuration.yaml`
@@ -82,29 +126,6 @@ picked up automatically, with no operator restart.
     cannot read it to deliver via the API — it stays in `configuration.yaml` and
     Home Assistant's warning remains until you inline the keys.
 
-## Multiple strategy examples
-
-=== "Auto (recommended)"
-
-    ```yaml
-    spec:
-      reloadStrategy: auto
-    ```
-
-=== "Always hot-reload"
-
-    ```yaml
-    spec:
-      reloadStrategy: hot-reload
-    ```
-
-=== "Always restart"
-
-    ```yaml
-    spec:
-      reloadStrategy: restart
-    ```
-
 ## Verify
 
 ```sh
@@ -129,13 +150,21 @@ Status:
 
 ## Force a reload strategy
 
-Controls how changes are applied.
+<a id="multiple-strategy-examples"></a>
+Set `spec.reloadStrategy` to `auto` (the default), `hot-reload`, or `restart`.
+For example, to restart the instance when configuration changes:
 
-| Value | Behaviour |
-|-------|-----------|
-| `auto` (default) | Hot-reload for `automation`, `script`, `scene`, `group`, `logger`, `timer`, `counter` and `input_*`. Restart for `homeassistant`, `mqtt`, `template`, `zone`, and unknown sections. `http` triggers a pod restart **only on the YAML delivery path** (older Home Assistant); on the API path Home Assistant restarts its own process when needed and the operator does not roll the pod. |
-| `hot-reload` | Always attempt hot-reload, regardless of which sections changed. |
-| `restart` | Always trigger a rolling restart. |
+```yaml
+spec:
+  reloadStrategy: restart
+```
+
+Use `auto` unless you need to choose a strategy explicitly. Forced
+`hot-reload` cannot apply changes that require a restart; use `auto` or
+`restart` for those changes. See
+[hot reload versus restart](../explanation/reload-vs-restart.md#how-the-decision-is-made)
+for the decision and the [API reference](../reference/api.md#homeassistantconfigurationspec)
+for field definitions.
 
 ## Turn automatic reloading off
 

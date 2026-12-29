@@ -163,12 +163,67 @@ func validateExecutionHistoryTransition(old, current *hav1alpha1.HomeAssistantMi
 			return fmt.Errorf("approvals are immutable after execution request acceptance")
 		}
 		for i := range old.Spec.Approvals {
-			if !reflect.DeepEqual(old.Spec.Approvals[i], current.Spec.Approvals[i]) {
+			if !reflect.DeepEqual(old.Spec.Approvals[i], current.Spec.Approvals[i]) && !isLegacyApprovalRenewal(old, current) {
 				return fmt.Errorf("approvals are immutable after execution request acceptance")
 			}
 		}
 	}
 	return nil
+}
+
+// isLegacyApprovalRenewal permits a single, explicitly renewed backup approval
+// without changing accepted requests or any other part of the specification.
+func isLegacyApprovalRenewal(old, current *hav1alpha1.HomeAssistantMigration) bool {
+	if old == nil || current == nil || old.UID == "" || old.UID != current.UID ||
+		old.Spec.CancelRequested || migrationprotocol.AbortRequested(old) ||
+		migrationprotocol.ValidateAccepted(old) != nil ||
+		len(old.Spec.Approvals) != len(current.Spec.Approvals) {
+		return false
+	}
+	oldSpec, currentSpec := old.Spec.DeepCopy(), current.Spec.DeepCopy()
+	oldSpec.Approvals, currentSpec.Approvals = nil, nil
+	if !reflect.DeepEqual(oldSpec, currentSpec) {
+		return false
+	}
+	for _, dispatch := range old.Spec.ExecutionDispatches {
+		if dispatch.Stage == "backup" {
+			return false
+		}
+	}
+	changed := false
+	for i, previous := range old.Spec.Approvals {
+		next := current.Spec.Approvals[i]
+		if previous == next {
+			continue
+		}
+		if changed || !previous.Approved || previous.OperationUID != "" ||
+			(previous.ID != "backup" && previous.ID != "backup-settings-stable") ||
+			previous.Digest != old.Spec.ReportID || previous.ScopeDigest != old.Spec.BackupScopeDigest ||
+			previous.TargetUID != old.Spec.Target.UID {
+			return false
+		}
+		sourceUID := ""
+		if old.Spec.SourceWorkload != nil {
+			sourceUID = old.Spec.SourceWorkload.UID
+		}
+		if previous.SourceUID != sourceUID {
+			return false
+		}
+		expected := previous
+		expected.OperationUID = string(old.UID)
+		if previous.ID == "backup" {
+			digest, err := migrationprotocol.VerificationDigest(old.Spec.Verification)
+			if err != nil || previous.VerificationDigest != digest {
+				return false
+			}
+			expected.BackupCommandAcknowledged = true
+		}
+		if next != expected {
+			return false
+		}
+		changed = true
+	}
+	return changed
 }
 
 func executionAttemptsSuperset(old, current []hav1alpha1.MigrationExecutionAttempt) bool {

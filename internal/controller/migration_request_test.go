@@ -42,10 +42,11 @@ func requestTestObjects(t *testing.T) (client.Client, *hav1alpha1.HomeAssistantM
 	}
 	op := &hav1alpha1.HomeAssistantMigration{ObjectMeta: metav1.ObjectMeta{Name: "migration", Namespace: "default", UID: "operation"}, Spec: hav1alpha1.HomeAssistantMigrationSpec{
 		SourceID: "https://source.example", SourceEndpoint: "https://source.example", Target: hav1alpha1.MigrationTarget{Name: "target", UID: "target-uid"}, ReportID: "report", BackupScopeDigest: "scope",
+		SourceWorkload:       &hav1alpha1.MigrationSourceWorkload{Kind: "Deployment", Name: "source", UID: "source-uid"},
 		ArchiveStorage:       &hav1alpha1.MigrationArchiveStorage{PVCName: "archive", DescriptorName: "descriptor"},
 		SourceTokenSecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "token"}, Key: "token"},
 		RecoveryKeySecretRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "key"}, Key: "key"},
-		Approvals:            []hav1alpha1.MigrationApproval{{ID: "backup", Approved: true, Digest: "report", ScopeDigest: "scope", TargetUID: "target-uid"}, {ID: "backup-settings-stable", Approved: true, Digest: "report", ScopeDigest: "scope", TargetUID: "target-uid"}},
+		Approvals:            []hav1alpha1.MigrationApproval{{ID: "backup", Approved: true, Digest: "report", ScopeDigest: "scope", TargetUID: "target-uid", BackupCommandAcknowledged: true}, {ID: "backup-settings-stable", Approved: true, Digest: "report", ScopeDigest: "scope", TargetUID: "target-uid"}},
 	}}
 	op.Spec.ExecutionProtocol = "v1"
 	op.Spec.BackupScopeDigest = "sha256:" + strings.Repeat("a", 64)
@@ -57,6 +58,8 @@ func requestTestObjects(t *testing.T) (client.Client, *hav1alpha1.HomeAssistantM
 	for i := range op.Spec.Approvals {
 		op.Spec.Approvals[i].ScopeDigest = op.Spec.BackupScopeDigest
 		op.Spec.Approvals[i].VerificationDigest = vd
+		op.Spec.Approvals[i].SourceUID = "source-uid"
+		op.Spec.Approvals[i].OperationUID = string(op.UID)
 	}
 	token := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "token", Namespace: "default", UID: "token-uid"}, Data: map[string][]byte{"token": []byte("sensitive-token")}}
 	key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "default", UID: "key-uid"}, Data: map[string][]byte{"key": []byte("sensitive-key")}}
@@ -91,6 +94,24 @@ func TestAcceptBackupRequestRequiresSettingsStabilityApproval(t *testing.T) {
 	op.Spec.Approvals[1].Approved = false
 	if _, err := acceptBackupRequest(context.Background(), kube, kube, op); err == nil {
 		t.Fatal("accepted backup without confirmation of stable settings")
+	}
+}
+
+func TestAcceptBackupRequestRequiresAcknowledgement(t *testing.T) {
+	kube, op := requestTestObjects(t)
+	op.Spec.Approvals[0].BackupCommandAcknowledged = false
+	if err := kube.Update(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := acceptBackupRequest(context.Background(), kube, kube, op); err == nil {
+		t.Fatal("accepted backup without acknowledgement")
+	}
+	stored := &hav1alpha1.HomeAssistantMigration{}
+	if err := kube.Get(context.Background(), client.ObjectKeyFromObject(op), stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Spec.ExecutionRequests) != 0 {
+		t.Fatal("request persisted without acknowledgement")
 	}
 }
 

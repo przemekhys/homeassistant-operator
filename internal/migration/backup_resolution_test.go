@@ -3,8 +3,10 @@ package migration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -95,6 +97,15 @@ func TestReadBackupResolutionRequiresExactSourceAndScope(t *testing.T) {
 	if err != nil || result.BackupID != "job-id" || result.AgentID != "backup.local" {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
+	source.details.Backup.HomeAssistantVersion = "2027.1.0"
+	if _, err := ReadBackupResolution(context.Background(), source, "token", []byte(password), r, e); err != nil {
+		t.Fatalf("stable unlisted version rejected for read-only observation: %v", err)
+	}
+	source.details.Backup.HomeAssistantVersion = "2027.1.0-rc.1"
+	if _, err := ReadBackupResolution(context.Background(), source, "token", []byte(password), r, e); err == nil {
+		t.Fatal("uncomparable backup version accepted")
+	}
+	source.details.Backup.HomeAssistantVersion = "2026.11.0"
 	onlyBackupID := e
 	onlyBackupID.JobID = ""
 	if _, err := ReadBackupResolution(context.Background(), source, "token", []byte(password), r, onlyBackupID); err != nil {
@@ -116,5 +127,54 @@ func TestReadBackupResolutionRequiresExactSourceAndScope(t *testing.T) {
 	source.details = nil
 	if _, err := ReadBackupResolution(context.Background(), source, "token", []byte(password), r, e); err == nil {
 		t.Fatal("missing result accepted")
+	}
+}
+
+func TestReadBackupResolutionFailsClosedOnChangedOrIncompleteObservations(t *testing.T) {
+	for _, scenario := range []string{"foreign source", "changed scope", "changed key", "missing agent", "duplicate agent", "missing details", "read error", "similar backup"} {
+		t.Run(scenario, func(t *testing.T) {
+			include := true
+			password := "private-password-canary"
+			source := &resolutionReadSource{backupReader: backupReader{config: &haclient.BackupConfig{CreateBackup: haclient.BackupCreateConfig{
+				IncludeDatabase: &include, AgentIDs: []string{"backup.local"}, Password: &password,
+			}}, agents: []haclient.BackupAgent{{ID: "backup.local"}}}}
+			scope, err := BackupScopeDigest(observeBackupPreflight(context.Background(), source, "private-token-canary"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := ha.MigrationExecutionRequest{Stage: "backup", OperationUID: "operation", RequestID: "sha256:" + strings.Repeat("a", 64),
+				SourceID: "https://source.example", Target: ha.MigrationTarget{UID: "target"}, ScopeDigest: scope}
+			e := migrationprotocol.Evidence{Version: "v1", Stage: r.Stage, OperationUID: r.OperationUID,
+				RequestID: r.RequestID, SourceID: r.SourceID, TargetUID: r.Target.UID, BackupID: "requested-id"}
+			source.details = &haclient.BackupDetails{AgentErrors: map[string]any{}, Backup: haclient.BackupArchive{
+				ID: "requested-id", Date: "2026-11-16T12:00:00Z", HomeAssistantVersion: "2026.11.0", Automatic: true,
+				DatabaseIncluded: &include, HomeAssistantIncluded: &include, Folders: []string{}, Addons: []json.RawMessage{},
+				FailedFolders: []string{}, FailedAddons: []json.RawMessage{}, FailedAgentIDs: []string{},
+				Agents: map[string]haclient.BackupAgentCopy{"backup.local": {Protected: true, Size: 123}},
+			}}
+			key := []byte(password)
+			switch scenario {
+			case "foreign source":
+				e.SourceID = "https://other.example"
+			case "changed scope":
+				r.ScopeDigest = "sha256:" + strings.Repeat("b", 64)
+			case "changed key":
+				key = []byte("other-key")
+			case "missing agent":
+				source.agents = nil
+			case "duplicate agent":
+				source.agents = append(source.agents, source.agents[0])
+			case "missing details":
+				source.details = nil
+			case "read error":
+				source.err = errors.New("private-password-canary private-token-canary")
+			case "similar backup":
+				source.details.Backup.ID = "other-id"
+			}
+			observed, err := ReadBackupResolution(context.Background(), source, "private-token-canary", key, r, e)
+			if err == nil || observed.BackupID != "" || strings.Contains(err.Error(), password) || strings.Contains(err.Error(), "private-token-canary") {
+				t.Fatalf("unsafe observation %#v: %v", observed, err)
+			}
+		})
 	}
 }

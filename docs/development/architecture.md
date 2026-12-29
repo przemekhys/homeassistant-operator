@@ -106,13 +106,16 @@ flowchart LR
     A[CR change] --> B[Generate ConfigMap]
     B --> C{reloadStrategy?}
     C -->|auto| D{sections changed?}
-    D -->|automation/script/logger| E[Hot-reload via REST API]
-    D -->|homeassistant/http/mqtt| F[Annotate StatefulSet → rolling restart]
+    D -->|helpers, template, group| E[Wait for pod checksum]
+    E --> F[Reload matching HA services]
+    D -->|homeassistant critical keys / unknown| G[Annotate StatefulSet → rolling restart]
     C -->|hot-reload| E
-    C -->|restart| F
+    C -->|restart| G
 ```
 
 Auto-include: the controller automatically injects `automation: !include automations.yaml`, `scene: !include scenes.yaml`, and `script: !include scripts.yaml` into `configuration.yaml` if missing — required for HA to load resources managed by the operator.
+
+Delivery: the generated ConfigMap is mounted at `/config/configuration.d` (a directory mount, refreshed in a running pod) and `config-init` creates `/config/configuration.yaml` as a symlink to it. A small `configuration-checksum` sidecar exposes the file's SHA-256 over a pod-local HTTP endpoint; the configuration controller only reloads when the digest matches the generated content, and a stale file falls back to a restart under `auto`. The operator does not use `pods/exec`.
 
 ### HomeAssistantAutomation / Scene / Script
 
@@ -151,6 +154,21 @@ flowchart TD
     J -->|yes| K[Adopt: save entryID → Done]
     J -->|no| L[StartConfigFlow → SubmitConfigFlow → save entryID]
 ```
+
+A resource with `spec.steps` takes a separate path (`homeassistantintegration_steps.go`)
+that answers every step of the flow and follows stricter rules:
+
+- `status.entryOrigin` decides whether an entry may be deleted: only one that the
+  operator created. Every resource records it, only this path acts on it.
+- `status.flowAttempt` holds the failure count, the time of the next flow and whether
+  the outcome is unknown. Status writes and `HomeAssistant` updates also trigger
+  reconciles, so the delay is checked against the status, not left to `RequeueAfter`.
+- Before the first step is submitted, the attempt is stored as having an unknown
+  outcome. A restart in the middle of a flow therefore does not repeat it.
+- A submit may take two minutes instead of the usual 20 seconds, because Home Assistant
+  sets up the new entry before it answers the last step.
+- The entries that other resources hold are read from the API server, not the cache, so
+  two resources created together do not adopt the same entry.
 
 ### HomeAssistantFloor / Label / Area
 
@@ -316,7 +334,7 @@ The `haclient.Client` wraps all communication with Home Assistant:
 | `DeleteAutomation/Scene/Script` | REST | Delete single entity (finalizer) |
 | `IsComponentLoaded` | REST | Pre-reload integration check |
 | `ListConfigEntries` / `IsIntegrationConfigured` | REST | Integration state |
-| `StartConfigFlow` / `SubmitConfigFlow` | REST | Config Flow registration |
+| `StartConfigFlow` / `SubmitConfigFlow` / `AbortConfigFlow` | REST | Config Flow registration |
 | `RemoveConfigEntry` | REST | Integration removal (finalizer) |
 | `GetBackupConfig` / `ConfigureBackup` | WebSocket | Backup schedule management |
 | `SendWebSocketCommand` | WebSocket | Generic one-shot WS helper |

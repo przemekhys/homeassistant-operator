@@ -86,6 +86,43 @@ readiness. `OperatorCredentialReady=True` uses `Verified`;
 Credential failures set `Degraded=True`. See
 [explicit recovery](../how-to/recover-operator-credential.md).
 
+### `IntegrationsReady`
+
+Reports whether the top-level integration domains declared in the generated
+`configuration.yaml` are present in the running instance's `GET /api/config`
+`components` list. This is a **desired-versus-running comparison**, not proof
+that setup was attempted or failed: a newly declared domain can be absent while
+a reload or restart is still pending (including with `autoReload` disabled or a
+rollout in progress), or after its setup failed. It is separate from `Ready`
+and `Degraded`.
+
+| Reason | Meaning |
+|--------|---------|
+| `IntegrationsLoaded` | Every declared top-level domain is present in `components` |
+| `NoIntegrationsDeclared` | `configuration.yaml` has no top-level integration domains |
+| `DeclaredIntegrationNotRunning` | One or more declared domains are absent from the running instance; `message` lists them (bounded in length; the complete list is in `status.integrationObservation.missing`) |
+| `ObservationUnavailable` | Home Assistant is not ready or running, `GET /api/config` failed, the serving pod is unavailable, the generated configuration could not be read or parsed, or it exceeds the 64-domain / 64-byte-domain-name observation bounds |
+| `TokenNotAvailable` | The API token Secret is not available; the command is retried |
+
+`status.integrationObservation` stores the bounded last successful comparison:
+the configuration hash, declared domains, missing domains, observed serving pod
+UID, running `home-assistant` container ID and observed HomeAssistant
+generation. It is cleared on unavailable or uncertain states and during
+ban-recovery restart/recovery detection. A changed `configuration.yaml` hash,
+replaced serving pod UID, changed container ID, missing pod or container
+restart invalidates the stored observation until the next successful check; the
+metrics observer withholds stale results across pod replacement, liveness
+container restarts and operator restarts. When `Ready` is current-generation and
+an `IntegrationsReady` projection exists, an invalid observation exposes that
+projected condition as `Unknown` in the generic condition metric until the
+observation is valid again; if `Ready` is missing or stale only the synthetic
+`Ready=unknown` projection is emitted. Pod status changes also trigger a
+HomeAssistant reconcile so the stored condition is refreshed. At most 64
+top-level domains and 64 bytes per domain name are retained; configurations
+outside these bounds make the observation unavailable. This is the source for
+the `homeassistant_operator_ha_integration_loaded` gauge; no `0` is published
+merely because Home Assistant or its API is unavailable.
+
 ### `BanRecoveryFailed`
 
 Home Assistant can ban the operator's own IP after repeated failed logins. The
@@ -239,8 +276,13 @@ starts.
 |--------|---------|
 | `IntegrationConfigured` | The config flow completed and an entry was created |
 | `AlreadyConfigured` | The integration already existed; the operator adopted its entry without reconfiguring |
-| `ConfigFlowFailed` | Home Assistant's config flow returned an error |
-| `SecretResolutionFailed` | A `secretKeyRef` in `spec.configuration` could not be resolved |
+| `ConfigFlowFailed` | Home Assistant's config flow returned an error, or asked for a step the spec does not answer; `message` names the step |
+| `ConfigFlowOutcomeUnknown` | Only with `spec.steps`: a step was submitted but the result was not received. The operator waits for a change to the spec or a referenced Secret |
+| `AdoptionAmbiguous` | Only with `spec.steps`: several existing entries could be adopted, so none is |
+| `AdoptedEntryKept` | Only with `spec.steps`: the configuration changed, but the operator did not create the entry and leaves it in place |
+| `FileFieldInvalid` | A `fileSecretKeyRef` is set for a field that does not accept a file |
+| `FileUploadFailed` | Home Assistant did not accept an uploaded file |
+| `SecretResolutionFailed` | A Secret reference or `jsonValue` in `spec.configuration` or `spec.steps` could not be resolved |
 | `TokenNotAvailable` | Waiting for the API token |
 | `HANotReady` | Waiting for Home Assistant |
 
@@ -339,100 +381,20 @@ ordinary synchronization is intentionally disabled for imported objects.
 
 ## Metrics reference
 
-| Metric | Type | Labels | Meaning |
-|--------|------|--------|---------|
-| `homeassistant_operator_resource_condition` | gauge | `kind`, `namespace`, `name`, `condition`, `status` | One-hot value of a stored condition. `status` is `true`, `false` or `unknown`; exactly three series exist per reported condition. |
-| `homeassistant_operator_resource_observer_synced` | gauge | — | `1` only after a complete snapshot of all 13 managed kinds was observed from the cache; otherwise `0`. |
-
-Contract details:
-
-- Values come from `status.conditions` in the manager cache, not from controller
-  return values and never from log parsing. A scrape performs no API reads.
-- A missing `Ready`, or `Ready.observedGeneration` lower than
-  `metadata.generation`, is exposed as a synthetic `Ready` with value
-  `unknown` (the other two values are `0`). No other condition type is invented.
-- `reason`, `message`, UID and generation are not labels. Messages are unbounded
-  and may contain sensitive detail; use `status.conditions` for them.
-- Deleted resources disappear after the next snapshot; a re-created resource
-  with the same name is rebuilt from its current conditions. A restart starts
-  with an empty snapshot and rebuilds it, so it cannot serve pre-restart series.
-- Every replica publishes the same contract from its own cache, independently
-  of leader election. Cardinality is linear in resources × reported condition
-  types (at most three series per condition per resource per replica).
-- `WATCH_NAMESPACES` scopes all series exactly like the operator's cache; no
-  series are produced for namespaces outside the configured scope.
-- Missing telemetry is not healthy. Use `homeassistant_operator_resource_observer_synced`
-  and the endpoint's scrape status to distinguish "no data" from "all ready".
+The `homeassistant_operator_resource_condition` metric represents reported
+conditions; `homeassistant_operator_resource_observer_synced` indicates whether
+the snapshot is complete. Missing telemetry does not mean that resources are
+healthy. Metric definitions and observation semantics are in the
+[metrics reference](metrics.md#resource-conditions).
 
 ### Installing alerts and the dashboard
 
-The rules in `config/observability/alerts.yaml` are a portable Prometheus rule
-file. Load it directly:
-
-```sh
-promtool check rules config/observability/alerts.yaml
-promtool test rules config/observability/alerts_test.yaml
-```
-
-For the Prometheus Operator, wrap the same `groups:` in a `PrometheusRule`
-object in the monitoring namespace and let the existing Prometheus select it.
-Import `config/observability/dashboard.json` into Grafana and select the
-Prometheus datasource; the `kind` and `namespace` filters query the gauge
-itself.
-
-To load the same rules into a standalone Prometheus:
-
-1. Copy or mount the file where the Prometheus process can read it, under a
-   filename of its own so no existing rule file is overwritten:
-   ```sh
-   sudo install -m 0644 config/observability/alerts.yaml /etc/prometheus/homeassistant-operator-alerts.yaml
-   ```
-2. Add that path to `rule_files`. Keep every existing `rule_files` entry and
-   add the operator file alongside them:
-   ```yaml
-   rule_files:
-     - /etc/prometheus/alerts.yml   # keep your existing entries
-     - /etc/prometheus/homeassistant-operator-alerts.yaml
-   ```
-3. Validate the configuration and start or reload Prometheus:
-   ```sh
-   promtool check config /etc/prometheus/prometheus.yml
-   curl -fsS -X POST http://localhost:9090/-/reload
-   ```
-   Reload over HTTP requires `--web.enable-lifecycle`; otherwise restart the
-   Prometheus process after changing the file.
-
-Defaults and tuning:
-
-- `Ready=False` and `Ready=Unknown` alert after 10 minutes; `Degraded=True`
-  after 10 minutes; `Reconciling=True` is informational after 30 minutes.
-- `for` windows damp normal reconciliation. They are starting values, not SLOs;
-  tune them per cluster without changing the metric contract.
-- Queries use `max by (kind, namespace, name, …)` to surface a problem reported
-  by any replica, and `min by` for the "ready" view so one replica reporting
-  `False`/`Unknown` cannot be overridden by another reporting `True`.
-- Missing scrape (`absent(...)`) or `observer_synced == 0` raises a separate
-  telemetry alert. Never silence it to make the fleet look green.
-- No CRD-specific `kube-state-metrics` configuration and no log parsing is
-  required. The rules and dashboard depend only on the operator metrics above.
+For setup, see [install alerts and the dashboard](../how-to/monitor-operator.md#install-alerts-and-the-dashboard).
+The [operational questions reference](operational-questions.md#persistence-thresholds-and-what-is-not-an-slo)
+describes the default alert windows.
 
 ### Helm exposure
 
-`metrics.enabled=true` renders the listener, a Service and (optionally)
-`metrics.serviceMonitor.enabled=true` a ServiceMonitor. Secure defaults:
-
-- `metrics.secure=true` serves HTTPS and authorizes scrapes with
-  `TokenReview`/`SubjectAccessReview`; the chart renders the narrowly scoped RBAC
-  and does not weaken TLS or auth by default. It also renders the
-  `<release>-homeassistant-operator-metrics-reader` ClusterRole; bind your
-  scraper's ServiceAccount to it.
-- Provide `metrics.tls.secretName` (a Secret with `tls.crt`/`tls.key`) or
-  `metrics.certManager.enabled=true` for a production certificate. Leaving both
-  empty uses controller-runtime's in-memory self-signed certificate, which is
-  suitable for development only.
-- `metrics.networkPolicy.enabled=true` restricts ingress to namespaces labeled
-  `metrics: enabled`, matching the Kustomize overlay.
-- The chart documents `replicaCount: 1` and does not claim multi-replica support.
-  When more than one replica runs, each publishes its own snapshot; the alert
-  rules and dashboard conservatively aggregate them, but this is not a statement
-  of supported HA topology.
+See [monitor the operator](../how-to/monitor-operator.md) for metrics endpoint
+and ServiceMonitor configuration, and [operator high availability](../how-to/operator-high-availability.md)
+for the supported multi-replica profile.

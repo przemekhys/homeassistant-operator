@@ -10,7 +10,7 @@ Start with relevant ADRs via the [index](../adr/README.md). These are binding ar
 - Before retrying an HA mutation, determine whether it is idempotent. When the request outcome is ambiguous, do not assume it was not performed; require available evidence or explicit resolution.
 - Status is an observable contract, not unverified proof of success. Conditions should provide a reason and useful information without secrets.
 
-The project constitution requires reconstructible status, while some operational designs require durable receipts. Do not resolve the tension by storing the only evidence in status: check recovery after its loss and report a conflict if the requirements cannot be met.
+Status must be reconstructible, while some operational designs require durable receipts. Do not resolve the tension by storing the only evidence in status: check recovery after its loss and report a conflict if the requirements cannot be met.
 
 ## Ownership and external effects
 

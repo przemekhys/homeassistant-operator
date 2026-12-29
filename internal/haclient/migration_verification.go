@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
@@ -124,4 +125,65 @@ func (c *Client) verifyEntityAvailable(ctx context.Context, token, id string) er
 		return fmt.Errorf("todo availability ambiguous")
 	}
 	return nil
+}
+
+// maxVerificationSuggestions bounds the CLI assistance output. Suggestions are
+// non-secret identifiers from the same registry the verification reads, and a
+// failure to list them never proves that a selector is valid.
+const maxVerificationSuggestions = 8
+
+// ListMigrationVerificationCandidates returns existing identifiers of the
+// requested verification kind so the CLI can explain a rejected selector. It
+// never returns entity attributes or credential material.
+func (c *Client) ListMigrationVerificationCandidates(ctx context.Context, token, kind string) ([]string, error) {
+	if ctx == nil || strings.TrimSpace(token) == "" {
+		return nil, fmt.Errorf("verification candidates unavailable")
+	}
+	var candidates []string
+	switch kind {
+	case "EntityRegistryIdentity", "TodoItems":
+		raw, err := c.SendWebSocketCommand(ctx, token, "config/entity_registry/list", nil)
+		if err != nil {
+			return nil, fmt.Errorf("entity registry unavailable")
+		}
+		var entities []migrationEntityIdentity
+		if json.Unmarshal(raw, &entities) != nil {
+			return nil, fmt.Errorf("entity registry incomplete")
+		}
+		for _, entity := range entities {
+			if kind == "TodoItems" && entity.Platform != "local_todo" {
+				continue
+			}
+			if entity.EntityID != "" {
+				candidates = append(candidates, entity.EntityID)
+			}
+		}
+	case "IntegrationEntryIdentity":
+		entries, err := c.ListConfigEntries(ctx, token)
+		if err != nil {
+			return nil, fmt.Errorf("integration registry unavailable")
+		}
+		for _, entry := range entries {
+			if entry.EntryID != "" {
+				candidates = append(candidates, entry.EntryID)
+			}
+		}
+	default:
+		return nil, fmt.Errorf("unsupported verification kind")
+	}
+	return boundedVerificationCandidates(candidates), nil
+}
+
+func boundedVerificationCandidates(candidates []string) []string {
+	sort.Strings(candidates)
+	unique := candidates[:0]
+	for _, candidate := range candidates {
+		if len(unique) == 0 || unique[len(unique)-1] != candidate {
+			unique = append(unique, candidate)
+		}
+	}
+	if len(unique) > maxVerificationSuggestions {
+		unique = unique[:maxVerificationSuggestions]
+	}
+	return unique
 }

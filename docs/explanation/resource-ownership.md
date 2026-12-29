@@ -58,6 +58,21 @@ migration until you have secured any target data you need.
 After restore, recovered target data is not a configuration input for the
 ordinary controller. A `migrationRestore` target does not create or apply a synthetic configuration that would overwrite recovered files. Resume and manual cutover are deliberate, separate user approvals; neither transfers ownership of the source workload or routing resources to the operator.
 
+### Imported Home Assistant objects
+
+Finding a matching object does not give the operator permission to change or
+delete it. Imported declarations start paused. After the pause is removed,
+supported resources can be compared with the existing object in Home
+Assistant, but that read-only adoption does not enable normal updates or
+deletion. Removing the Kubernetes declaration leaves the Home Assistant
+object in place.
+
+Some configurations cannot be fully read back from Home Assistant. For
+example, a config entry's ID does not reveal all the values needed to verify
+an integration's configuration, so its adoption remains blocked. The
+[compatibility reference](../reference/compatibility.md#migration-adoption)
+lists the current resource scope.
+
 ## What this costs you
 
 The honest trade-off: you cannot make a quick fix in the cluster and have it
