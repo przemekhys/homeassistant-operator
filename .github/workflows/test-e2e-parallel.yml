@@ -96,9 +96,9 @@ jobs:
           path: ha-image.tar
           retention-days: 1
 
-      # Built once here rather than in each of the 7 e2e-* jobs below: those
+      # Built once here rather than in each of the 9 e2e-* jobs below: those
       # all `needs: build` and start together right after this job finishes,
-      # so a per-job cache (keyed on K3D_VERSION) would race — none of the 7
+      # so a per-job cache (keyed on K3D_VERSION) would race — none of the 9
       # can see another's cache write mid-flight, meaning every one of them
       # would independently pay the compile cost on the same cache-miss (a
       # fresh K3D_VERSION bump, or the very first run). Building once here and
@@ -115,13 +115,10 @@ jobs:
           path: ~/go/bin/k3d
           retention-days: 1
 
-  # Jobs 2-7: the e2e suite split across six jobs that run concurrently,
-  # each selecting a scoped subset of ./test/e2e/ via Ginkgo's --label-filter.
-  # Because all six `needs: build`, the workflow's real end-to-end time is
-  # build's own duration PLUS the slowest of the six e2e jobs — not just
-  # the slowest job in isolation. See docs/development/testing.md (the sole
-  # source of truth for e2e suite/job duration) for the current target and
-  # the rationale behind this split (previously one long sequential job).
+  # Nine test jobs run concurrently after build: six focused Ginkgo subsets,
+  # plus dedicated backup, HA and packaged migration jobs. Total workflow time
+  # includes the build and slowest test job, not just an individual job.
+  # See docs/development/testing.md for commands and coverage.
   #
   # timeout-minutes below were tuned from real CI runs of this workflow.
   # Community repositories share one bootstrap and overlap hot-reload install,

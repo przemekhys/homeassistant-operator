@@ -52,7 +52,7 @@ future release has been tested.
 Native backup and recovery were tested on Home Assistant Container
 **2026.10.4**; this individual result does not establish an exhaustive
 compatibility matrix. See the
-[native backup validation record](../development/testing.md#native-backup-validation-record).
+[native backup validation record](../development/testing-validation-records.md#native-backup-validation-record).
 
 These results do not qualify external databases, external backup agents or
 services, credential validity after restore, or MFA recovery. A successful
@@ -89,7 +89,7 @@ The available migration evidence covers Home Assistant Container and
 including Apps and their data, is not qualified. Additional folders, external
 databases and external backup agents are also outside the qualified scope;
 the evidence does not cover every Home Assistant version. The
-[migration validation record](../development/testing.md#migration-validation-record)
+[migration validation record](../development/testing-validation-records.md#migration-validation-record)
 distinguishes tests on the migration branch from tests after integration; it
 does not establish a released artifact.
 
@@ -150,7 +150,7 @@ Backup-outcome observation and the full acceptance matrix remain experimental.
 The release pipeline packages migration CLI binaries and their guide with
 signed checksums; see [verify signed releases](../how-to/verify-signed-releases.md).
 For the tested scope, see the
-[migration validation record](../development/testing.md#migration-validation-record).
+[migration validation record](../development/testing-validation-records.md#migration-validation-record).
 
 ### Migration CLI and operator version
 
@@ -172,7 +172,7 @@ development artifacts are not a versioned release.
 Adoption does not enable normal updates or deletion in Home Assistant. For
 ownership boundaries, see
 [who owns the generated resources](../explanation/resource-ownership.md#migration-resources).
-The [adoption validation record](../development/testing.md#migration-adoption-validation-record)
+The [adoption validation record](../development/testing-validation-records.md#migration-adoption-validation-record)
 distinguishes controller and end-to-end coverage.
 
 ## Container image architectures

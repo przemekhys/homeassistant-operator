@@ -21,7 +21,7 @@ Every reconciliation test should verify idempotent behavior.
 
 ```
               ┌─────────────┐
-              │    E2E      │  ← Six focused suites, run concurrently (≤10 min total)
+              │    E2E      │  ← Separate suites on disposable clusters
               ├─────────────┤
               │    Unit     │  ← Controller logic + pure functions (envtest)
               └─────────────┘
@@ -43,19 +43,17 @@ unit/integration (envtest).
   Go-level fake or mock reproduces the real service's behavior.
 - Depends on a real external controller reconciling something on its own
   schedule — a real Gateway API implementation's `HTTPRoute` acceptance, or
-  cert-manager actually issuing a `Certificate` — which envtest's fake API
-  server does not simulate (it accepts writes to the Kubernetes API but runs
-  no other controllers).
+  cert-manager actually issuing a `Certificate` — which envtest does not
+  simulate (it runs an API server and etcd, but no other controllers).
 - Validates the Helm chart's install/upgrade path itself (RBAC that only
   takes effect once actually applied by Helm, webhook wiring that depends on
   chart-templated Secrets/Services, CRD schema as shipped in the chart).
 
 **Push toward unit/integration (envtest) when the behavior...**
 
-- Is pure reconciliation logic against the Kubernetes API surface envtest
-  already provides (creating/updating child resources, computing status
-  conditions, hashing, owner references) — envtest's fake API server models
-  this faithfully.
+- Is reconciliation logic against the Kubernetes API surface envtest
+  provides (creating/updating child resources, computing status conditions,
+  hashing, owner references), without depending on other controllers.
 - Can be exercised with the `NewHAClient` dependency-injection pattern (an
   `httptest.Server` standing in for Home Assistant's REST API) rather than a
   real HA container.
@@ -69,10 +67,9 @@ integration.
 
 ### Worked examples
 
-1. **A `HomeAssistantScript` field that changes what gets written into
-   `scripts.yaml`.** → Unit/integration. This is reconciliation logic
-   (ConfigMap generation) against the Kubernetes API — envtest covers it
-   fully; assert on the generated ConfigMap's content.
+1. **A `HomeAssistantScript` field that changes the definition sent to Home
+   Assistant.** → Unit/integration. Use envtest and an `httptest.Server` for
+   the Home Assistant API; assert on the submitted definition.
 2. **A change whose correctness depends on a real Home Assistant
    HTTP/WebSocket API response** (e.g. confirming a `spec.gateway.filters`
    redirect actually changes traffic once reconciled onto a real `HTTPRoute`
@@ -89,7 +86,7 @@ integration.
 ### A note on coverage trade-offs
 
 Adding e2e coverage is not free — every e2e job runs against a real k3d
-cluster and counts against the 10-minute workflow budget (see below). If a
+cluster and adds resource use and execution time. If a
 new scenario cannot fit within an existing job's budget even after
 considering unit/integration alternatives, it is acceptable to intentionally
 not add e2e coverage for it, **as long as that decision is recorded** in the
@@ -118,7 +115,7 @@ release-selection regression checks.
 ## Unit Tests (envtest)
 
 **Location**: `internal/controller/*_test.go`
-**Framework**: Ginkgo v2 + Gomega + envtest (fake API server, no real cluster)
+**Framework**: Ginkgo v2 + Gomega + envtest (API server and etcd, no full cluster)
 
 ```bash
 make test                                          # All unit tests
@@ -215,30 +212,30 @@ gates with Docker available.
 
 ## E2E Tests
 
-**Location**: `test/e2e/*_test.go` (35 specs across the six jobs below)
+**Location**: `test/e2e/*_test.go`
 **Framework**: Ginkgo v2 + real k3d cluster
-**Strategy**: Six independently-labeled suites, run as six concurrent
-GitHub Actions jobs (`.github/workflows/test-e2e-parallel.yml`), so the whole
-workflow — not any single job — targets a **10-minute** budget (see the
-Known gap below for historical CI timings and the pending consolidated baseline).
+**Strategy**: The [E2E workflow](https://github.com/przemekhys/homeassistant-operator/blob/main/.github/workflows/test-e2e-parallel.yml)
+has nine test jobs after a shared image build. Six use Ginkgo label filters;
+backup, operator HA and the packaged migration CLI have separate jobs.
 
 **This section is the sole source of truth in this repository for e2e
 suite/job duration** (per this project's testing policy). Any other file that
 needs to reference how long the suite takes should point here rather than
 restating a number.
 
-**Goal**: the whole e2e workflow completes in about 10 minutes, split across
-the six concurrent jobs below.
+The historical 10-minute goal was for the original six focused jobs, not a
+verified duration for the current nine-job workflow. See the
+[timing record](testing-validation-records.md#e2e-workflow-timing-record).
 
 ### Running E2E locally
 
 ```bash
-make test-e2e-critical-a                 # HomeAssistant + sibling CRDs (23 specs)
-make test-e2e-critical-b                 # spec.alpha.devices device passthrough (1 spec)
-make test-e2e-tls                        # TLS ingress/gateway/webhook (4 specs)
-make test-e2e-network-policy             # NetworkPolicy enforcement (1 spec)
-make test-e2e-pod-security                # Pod Security Standards (2 specs)
-make test-e2e-community-repository       # All HACS-style categories and lifecycle (4 specs)
+make test-e2e-critical-a                 # HomeAssistant + sibling CRDs
+make test-e2e-critical-b                 # spec.alpha.devices device passthrough
+make test-e2e-tls                        # TLS ingress/gateway/webhook
+make test-e2e-network-policy             # NetworkPolicy enforcement
+make test-e2e-pod-security                # Pod Security Standards
+make test-e2e-community-repository       # HACS-style categories and lifecycle
 HA_VERSION=2026.10.4 make test-e2e-backup K3D_CLUSTER_E2E=ha-backup-validation-e2e  # Native backup checks
 make test-e2e-migration-cli              # Packaged migration CLI on an isolated cluster
 make test-e2e-ha                         # Operator HA scenarios (3-agent cluster)
@@ -257,7 +254,8 @@ backup cases. `test-e2e-backup` uses a 15-minute budget with one shared HA
 bootstrap. It verifies native `backup.local` one-shot creation, streamed
 archive download without exporting it, a near-term scheduled backup, retained
 encryption keys, and native recovery of a protected archive onto a fresh
-loopback-only Container in HA 2026.10.4. It does not verify external agents,
+loopback-only Container. The selected Home Assistant version is controlled by
+`HA_VERSION`. It does not verify external agents,
 provider-specific destination failure, external databases, or Home Assistant
 OS Apps. The separate CI backup job allows 25 minutes for the Ginkgo suite
 and 48 minutes for the whole job, including setup and failure diagnostics.
@@ -272,83 +270,14 @@ It is not included in `test-e2e-backup`: the migration path has an independent
 45-minute suite budget (55 minutes for CI setup and cleanup) because it covers
 the complete backup/restore/verification and manual-handover protocol.
 
-The runner requires an executable `MIGRATION_CLI_E2E_FIXTURE` which installs
-the chart/manager and creates the disposable source/target fixture. This
-separation prevents ordinary local e2e runs from accidentally operating a
-user's cluster.
+The runner uses `hack/migration-cli-e2e-fixture.sh` by default; set
+`MIGRATION_CLI_E2E_FIXTURE` to an executable only when supplying a different
+fixture. The built-in fixture installs the chart/manager and creates a
+disposable source and target rather than operating on the caller's cluster.
 
-### Migration validation record
-
-These are historical test results, not a claim that every version or a
-released artifact is supported. The current policy is in the
-[compatibility reference](../reference/compatibility.md#migration-backup-archive-validation).
-
-- An isolated **2026.11.0** qualification used Home Assistant Container,
-  `backup.local`, a short-lived worker Job and a separate archive PVC. It
-  validated the historical `ha-container-2026.11.0-securetar-v3` profile.
-  Supervisor Apps, additional folders, external databases and external backup
-  agents were not qualified by this run.
-- **2026-12-13:** the packaged CLI migration E2E passed on **2026.12.2** in a
-  disposable k3d cluster (`HA_VERSION=2026.12.2 make test-e2e-migration-cli`),
-  including backup, upload, restore and verification through the operator and
-  worker Jobs.
-- **2026-12-23**, on migration branch commit `161ba04`, before integration
-  with the newer `dev`: a **2026.11.0** run reached `BackupReady` but remained
-  `Unknown` before restore and data verification because the fixture's restore
-  worker lacked permission to read the target. It was not retried in place.
-  After fixing fixture RBAC, a new cluster passed the full packaged CLI scenario
-  for **2026.11.0** (307.5 seconds). Separate fresh clusters also passed for
-  **2026.12.2** (303.0 seconds) and **2026.10.4** (302.7 seconds). The
-  2026.10.4 result does not add that version to the current target allowlist.
-- **2026-12-25**, after integration with `dev`: the packaged CLI scenario
-  passed for **2026.11.0** with uncommitted changes based on `66a39e8`
-  (301.219 seconds). The disposable cluster used an HTTPS source and a
-  fixture-specific CA trusted by the CLI, manager and workers. It covered
-  backup, upload, restore and restored-data verification. It did not repeat the
-  other versions after integration or establish a released artifact.
-
-The branch runs used that checkout's operator and worker images, the packaged
-CLI, Home Assistant Container, `backup.local` and fixture-owned resources.
-They do not establish compatibility with untested environments.
-
-In a separate archive qualification, the operation reached `BackupReady`,
-stopped its disposable source, lost operation status and its descriptor, and
-reconstructed readiness by authenticating the same PVC file in a read-only
-Job. Instrumented Home Assistant traffic contained exactly one backup
-generation request, sent over WebSocket, and no upload or restore. The test
-also checked allowed and denied NetworkPolicy clients, blocked source egress
-and worker RBAC without Secret list or watch access.
-
-### Migration adoption validation record
-
-Controller tests cover read-only adoption of manually prepared Floor, Area,
-Label, Scene, Script and storage Dashboard declarations against simulated Home
-Assistant responses. They do not establish end-to-end or version compatibility
-for every kind.
-
-On Home Assistant Container **2026.11.0**, a manually prepared Floor was
-tested end-to-end for conflict, restart, status reconstruction, disappearance
-and safe CR deletion. Related Area and Label objects, Scene, Script and storage
-Dashboard declarations were also tested for read-only adoption and safe CR
-deletion, including restart, status reconstruction, conflict and disappearance.
-The Floor scan and paused import were tested end-to-end; this does not
-establish scanner import for the other kinds.
-
-### Migration waiting-state noise record
-
-- **2026-12-13:** a disposable k3d cluster ran the operator (chart defaults,
-  migration disabled) with a `HomeAssistant` target that had no
-  `HomeAssistantConfiguration`. During a 10-minute steady window the operator
-  emitted **0** repeated `Waiting for HomeAssistantConfiguration` messages and
-  performed **0** status writes (the resourceVersion stayed `1009`). The old
-  5-second loop would have produced about 120 messages in the same window, so
-  the observed reduction was 100%, exceeding the 80% target.
-- Restarting the operator during the wait preserved the
-  `WaitingForConfiguration` condition. Creating the configuration changed the
-  reason to `StatefulSetNotReady`, proving the controller resumes promptly.
-
-`TestMigrationRestoreFullOnCluster` and the backup scenarios use
-`MIGRATION_HA_VERSION` to select the container image (default `2026.11.0`).
+`TestMigrationRestoreFullOnCluster` uses `MIGRATION_HA_VERSION` to select the
+container image (default `2026.11.0`). The native backup target above uses
+`HA_VERSION` instead.
 Run the restore scenario with another version only when qualifying it in the
 operator compatibility policy:
 
@@ -359,33 +288,24 @@ MIGRATION_HA_VERSION=2026.12.2 HA_MIGRATION_RESTORE_CLUSTER=true \
 ```
 
 
-### Native backup validation record
+### Historical validation
 
-- **2026-11-05:** `HA_VERSION=2026.10.4 make test-e2e-backup
-  K3D_CLUSTER_E2E=ha-backup-validation-e2e` passed (5 specs, 3m44s). The
-  approved native onboarding recovery on a fresh loopback-only Container
-  verified the Local To-do config entry, stable entity identity, and control
-  item from the private recovery workspace, using a protected original archive
-  and retained key. No archive, token, or recovery key was emitted.
-- **2026-11-05:** the same backup target passed (5 specs, 3m55s) with
-  `includeDatabase` enabled and disabled. Two fresh recovery targets retained
-  the Local To-do file and control item; a previously recorded local state was
-  present only in the database-enabled recovery. External databases were not
-  tested.
-- **2026-11-05:** `HA_VERSION=2026.10.4 make test-e2e-critical-a
-  K3D_CLUSTER_E2E=ha-backup-validation-e2e` passed (16 specs, 4m05s).
-  `make test` and `make docs-verify` also passed; backup destination failure
-  across multiple agents was not exercised against real HA.
-- **2026-11-05:** a separate, approved manual native onboarding API upload
-  and restore on a fresh HA Container 2026.10.4 recovered the Local To-do
-  configuration, entity identity, and control item with the retained key.
-  The test source had already been cleaned up before this manual restore;
-  the automated recovery separately checked the running source. The private
-  export and disposable target were removed afterward.
+<a id="migration-validation-record"></a>
+- [Migration validation record](testing-validation-records.md#migration-validation-record)
 
-Each target creates its own fresh k3d cluster (`K3D_MEMORY_E2E=12g` by
-default; CI uses 4g), runs its `ginkgo run --label-filter=...` subset, and tears the
-cluster down afterward — mirroring exactly what each CI job does.
+<a id="migration-adoption-validation-record"></a>
+- [Migration adoption validation record](testing-validation-records.md#migration-adoption-validation-record)
+
+<a id="migration-waiting-state-noise-record"></a>
+- [Migration waiting-state noise record](testing-validation-records.md#migration-waiting-state-noise-record)
+
+<a id="native-backup-validation-record"></a>
+- [Native backup validation record](testing-validation-records.md#native-backup-validation-record)
+
+The six filtered local targets and the backup target create a fresh k3d cluster
+(`K3D_MEMORY_E2E=12g` by default), run their labelled subset and tear the
+cluster down afterwards. HA and migration use their own isolated runners.
+Choose an unused `K3D_CLUSTER_E2E` name: cleanup deletes the named cluster.
 
 Local runs build and use `example.com/homeassistant-operator:v0.0.1` (the
 suite's own default), rebuilding the image each time. CI instead builds the
@@ -394,17 +314,24 @@ and every e2e job downloads and loads that same artifact — set
 `E2E_SKIP_IMAGE_BUILD=true` and `E2E_IMG=<tag>` to reproduce that
 skip-the-rebuild behavior locally against a pre-built image.
 
-### The six e2e jobs
+<a id="the-six-e2e-jobs"></a>
+### E2E jobs
 
-| Job | Label filter | Specs | What is verified |
-|---|---|---|---|
-| `e2e-critical-a` | `critical-path && group-a && !backup` | 23 | All CRDs' core lifecycle (see table below) — shares one HA bootstrap |
-| `e2e-critical-b` | `critical-path && group-b` | 1 | `spec.alpha.devices` device passthrough — own cluster/instance, no shared bootstrap |
-| `e2e-tls` | `tls` | 4 | TLS via Ingress, Gateway API, and the validating webhook |
-| `e2e-network-policy` | `network-policy` | 1 | `spec.alpha.networkPolicy` actually restricts traffic, not just that the object exists |
-| `e2e-pod-security` | `pod-security` | 2 | Operator namespace enforces the `restricted` Pod Security Standard |
-| `e2e-community-repository` | `community-repository` | 4 | `HomeAssistantCommunityRepository`: integration download retry and dependent config flow recovery, alpha rejection, all four hot-reload categories, theme ref-update and python_script deletion — one shared HA bootstrap |
-| `e2e-ha` | HA scenario tests (`TestHA*`) | HA scenarios | Three-replica HA failover/admission, self-managed and cert-manager rotation, PDB disruption, Lease isolation and upgrade on a three-agent cluster |
+The workflow defines the following nine test jobs, all depending on `build`.
+The workflow file and test labels are authoritative for current filters and
+timeouts; individual spec counts can change.
+
+| Job | Selection | What is verified |
+|---|---|---|
+| `e2e-critical-a` | `critical-path && group-a && !backup` | Core resource lifecycle with a shared Home Assistant bootstrap |
+| `e2e-critical-b` | `critical-path && group-b` | `spec.alpha.devices` device passthrough |
+| `e2e-tls` | `tls` | TLS via Ingress, Gateway API and the validating webhook |
+| `e2e-network-policy` | `network-policy` | Enforcement of `spec.alpha.networkPolicy` |
+| `e2e-pod-security` | `pod-security` | Operator namespace Pod Security Standards |
+| `e2e-community-repository` | `community-repository` | Community repository categories and lifecycle |
+| `e2e-backup` | `critical-path && group-a && backup` | Native backup and isolated recovery |
+| `e2e-ha` | `make test-e2e-ha` | Operator HA scenarios on a three-agent cluster |
+| `e2e-migration-cli` | `make test-e2e-migration-cli` | Packaged CLI migration with backup, restore and verification |
 
 `critical-path` uses the generic `group-a`/`group-b` (and, if a group ever
 fills up, `group-c`, ...) label convention. Its group-a
@@ -438,18 +365,10 @@ than group-a's real-onboarding instance) both removed the time pressure from
 `e2e-critical-a` and made a future failure of this spec actually diagnosable
 instead of silently killed.
 
-**Known gap**: the whole workflow's 10-minute goal is not yet verified after
-consolidating community repositories. Before consolidation, successful CI run
-[40181823757](https://github.com/przemekhys/homeassistant-operator/actions/runs/40181823757)
-took about 17 min 40 s overall: community-repository A took 11 min 20 s and B
-12 min 39 s, including their separate setup/cleanup. The consolidated job
-overlaps activation and propagation waits and uses one bootstrap; its timeout
-retains headroom (18 min for the job, 15 min for Ginkgo) until cold-run CI
-measurements establish the new baseline. These limits are failure budgets,
-not measured durations. Image import and the shared `build` job also count
-toward the workflow's total duration.
+The shared build and slowest test job both contribute to total workflow time.
+Job timeouts are failure budgets, not measured durations.
 
-### `e2e-critical-a` tests (23 specs)
+### `e2e-critical-a` tests
 
 | # | CRD | What is verified |
 |---|-----|-----------------|
@@ -471,8 +390,8 @@ toward the workflow's total duration.
 | 12 | Legacy account adoption | Collisions reported; original token retained until deliberate cleanup |
 | 13 | `HomeAssistant` integration loading | YAML integration with unavailable startup backend reports `IntegrationsReady=False`/metric `0`; after backend recovery and restart reports `IntegrationsReady=True`/metric `1` |
 
-The job also runs six specs that are not in the table: the bootstrap country
-and five migration adoption scenarios.
+The job also runs bootstrap country and migration adoption scenarios. Consult
+the current labelled tests for the full selection.
 
 This job's specs share one Home Assistant bootstrap (real onboarding) and run
 sequentially (`Ordered`), continuing even if one fails (`ContinueOnFailure`)
@@ -484,7 +403,7 @@ whose spec needs its own instance. If this job starts brushing its
 `timeout-minutes` after the addition, move spec 2b to `group-b` (or a new group)
 per the group convention above rather than widening the timeout.
 
-### `e2e-critical-b` tests (1 spec)
+### `e2e-critical-b` tests
 
 | # | CRD | What is verified |
 |---|-----|-----------------|
@@ -503,10 +422,7 @@ diagnostics) without affecting any other spec.
 
 ## Coverage Gap Record
 
-Every remaining e2e scenario is still verified — the 35 specs above are
-split across the six jobs above. This section exists as the place to
-record it when a scenario is deliberately not e2e-gated, rather than fitting
-it into an existing (or new) job:
+Record scenarios deliberately not e2e-gated here, with the remaining evidence:
 
 | Scenario | Why not gating | Where (if anywhere) it's still verified |
 |---|---|---|
