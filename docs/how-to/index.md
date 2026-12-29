@@ -16,6 +16,7 @@ see the [explanations](../explanation/index.md).
 ## Running an instance
 
 - [Deploy a Home Assistant instance](deploy-instance.md)
+- [Configure a Home Assistant instance](configure-instance.md)
 - [Bootstrap an instance without touching the UI](bootstrap-instance.md)
 - [Manage configuration.yaml declaratively](manage-configuration.md)
 - [Manage secrets](manage-secrets.md)
