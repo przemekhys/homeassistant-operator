@@ -17,6 +17,8 @@ guide="${dist}/ha-operator-migrate_${version}_guide.tar.gz"
 
 for entry in \
   migration-guide/README.md \
+  migration-guide/resolve-unknown-migration-outcome.md \
+  migration-guide/explanation/migration.md \
   migration-guide/target.yaml \
   migration-guide/migration-input.yaml \
   migration-guide/cli-rbac.yaml \

@@ -50,11 +50,14 @@ These lines are required for Home Assistant to load resources managed by `HomeAs
 
 ## How changes reach the running pod
 
-The generated `configuration.yaml` is mounted as a **directory**, and `/config/configuration.yaml` is a symlink into that directory. A `subPath` file mount is never refreshed after the ConfigMap changes; the directory mount is, so a helper change no longer requires recreating the pod.
+The operator applies changes according to `reloadStrategy`. For the decision
+and how the operator checks that the updated file is available, see
+[hot reload versus restart](../explanation/reload-vs-restart.md#how-the-decision-is-made).
 
-Before calling a reload service the operator confirms the file inside the container has the expected SHA-256 checksum. If kubelet has not caught up yet, it waits; under `reloadStrategy: auto` it falls back to a restart only when the file still does not match after the wait window.
-
-The checksum is served by a small sidecar on TCP port 8099. When `hostNetwork: true` and a node process already uses that port, set `configChecksumPort` in the Helm values (it becomes the operator's `CONFIG_CHECKSUM_PORT` environment variable); the sidecar, checksum client and NetworkPolicy use the same value.
+The configuration-checksum sidecar uses TCP port 8099 by default. If
+`hostNetwork: true` and a process on the node already uses that port, set
+`configChecksumPort` in the Helm values. The sidecar, checksum client and
+NetworkPolicy use the selected port.
 
 ## Clean up removed helpers
 
@@ -123,29 +126,6 @@ picked up automatically, with no operator restart.
     cannot read it to deliver via the API — it stays in `configuration.yaml` and
     Home Assistant's warning remains until you inline the keys.
 
-## Multiple strategy examples
-
-=== "Auto (recommended)"
-
-    ```yaml
-    spec:
-      reloadStrategy: auto
-    ```
-
-=== "Always hot-reload"
-
-    ```yaml
-    spec:
-      reloadStrategy: hot-reload
-    ```
-
-=== "Always restart"
-
-    ```yaml
-    spec:
-      reloadStrategy: restart
-    ```
-
 ## Verify
 
 ```sh
@@ -170,13 +150,21 @@ Status:
 
 ## Force a reload strategy
 
-Controls how changes are applied.
+<a id="multiple-strategy-examples"></a>
+Set `spec.reloadStrategy` to `auto` (the default), `hot-reload`, or `restart`.
+For example, to restart the instance when configuration changes:
 
-| Value | Behaviour |
-|-------|-----------|
-| `auto` (default) | Hot-reload for `automation`, `script`, `scene`, `input_*`, `timer`, `counter`, `zone`, `person`, and the non-critical `homeassistant:` keys. `template` and `group` use `homeassistant.reload_all` once loaded; adding either section for the first time restarts. Restart for the `homeassistant:` keys `name`, `time_zone`, `auth_providers`, `auth_mfa_modules`, `packages`, and for `logger`, `http:` on the YAML path, new/removed integrations, and sections without a reload service. Every hot reload is gated on the checksum of `/config/configuration.yaml` inside the pod. |
-| `hot-reload` | Always attempt a reload, even when the diff would normally require a restart. Critical `homeassistant:` keys cannot take effect this way; use `auto` or `restart` for those. |
-| `restart` | Always trigger a rolling restart. |
+```yaml
+spec:
+  reloadStrategy: restart
+```
+
+Use `auto` unless you need to choose a strategy explicitly. Forced
+`hot-reload` cannot apply changes that require a restart; use `auto` or
+`restart` for those changes. See
+[hot reload versus restart](../explanation/reload-vs-restart.md#how-the-decision-is-made)
+for the decision and the [API reference](../reference/api.md#homeassistantconfigurationspec)
+for field definitions.
 
 ## Turn automatic reloading off
 

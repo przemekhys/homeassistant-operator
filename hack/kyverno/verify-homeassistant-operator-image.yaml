@@ -1,7 +1,7 @@
 # Sample Kyverno ImageValidatingPolicy for verifying homeassistant-operator images.
 #
 # Validated against Kyverno 1.20 (policies.kyverno.io/v1 API).
-# This file is the source docs/how-to/verify-signed-releases.md embeds and quotes
+# This file is the source docs/ecosystem/kyverno.md embeds and quotes
 # from — keep both in sync if this file changes.
 #
 # Scope: verifies the operator CONTAINER IMAGE only. Kyverno's image policy

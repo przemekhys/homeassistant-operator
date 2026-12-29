@@ -105,6 +105,7 @@ nav:
     - Upgrade the operator: how-to/upgrade-operator.md
     - Run the operator with high availability: how-to/operator-high-availability.md
     - Deploy an instance: how-to/deploy-instance.md
+    - Configure an instance: how-to/configure-instance.md
     - Bootstrap an instance: how-to/bootstrap-instance.md
     - Recover the operator credential: how-to/recover-operator-credential.md
     - Manage configuration: how-to/manage-configuration.md
@@ -113,11 +114,13 @@ nav:
     - Manage scenes: how-to/manage-scenes.md
     - Manage scripts: how-to/manage-scripts.md
     - Register integrations: how-to/register-integrations.md
+    - Configure a multi-step integration: how-to/configure-multi-step-integration.md
     - Manage dashboards: how-to/manage-dashboards.md
     - Model your house structure: how-to/model-house-structure.md
     - Install HACS-compatible extensions: how-to/install-community-repositories.md
     - Configure backups: how-to/configure-backups.md
     - Migrate an existing instance (experimental): how-to/migrate-existing-instance.md
+    - Resolve an unknown migration outcome: how-to/resolve-unknown-migration-outcome.md
     - Expose with TLS: how-to/expose-with-tls.md
     - Enforce Pod Security Standards: how-to/enforce-pod-security.md
     - Verify signed releases: how-to/verify-signed-releases.md
@@ -141,16 +144,20 @@ nav:
     - Who owns the generated resources: explanation/resource-ownership.md
     - What spec.alpha means: explanation/alpha-lifecycle.md
     - The security model: explanation/security-model.md
+    - How migration works: explanation/migration.md
   - Ecosystem Guides:
     - Overview: ecosystem/index.md
     - Flux CD: ecosystem/flux.md
     - External secret management: ecosystem/secrets-management.md
+    - Collect operator metrics: ecosystem/metrics-collection.md
+    - Verify images with Kyverno: ecosystem/kyverno.md
     - Expose Kubernetes applications in Home Assistant: ecosystem/hass-ingress.md
   - For Contributors:
     - Contributing: development/contributing.md
     - Branching & releases: development/branching.md
     - Architecture: development/architecture.md
     - Testing: development/testing.md
+    - Historical validation records: development/testing-validation-records.md
     - Controller logging: development/logging.md
     - Writing documentation: development/documentation-style.md
 

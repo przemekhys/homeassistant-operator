@@ -222,6 +222,18 @@ no series and `homeassistant_operator_resource_observer_synced` is `0`.
 Each condition publishes three series (one per status value) so comparisons are
 simple: `status="true"` is `1` when the condition is true and `0` otherwise. A
 missing or stale `Ready` is published as `status="unknown"`, never as `true`.
+No other condition type is invented.
+
+Values come from `status.conditions` in the manager cache; scrapes do not read
+the API or parse logs. `reason`, `message`, UID and generation are not labels;
+the condition itself carries the reason and message. A deleted resource
+disappears after the next snapshot. A re-created resource is rebuilt from its
+current conditions; a restarted observer starts with an empty snapshot.
+
+Each operator replica publishes its own snapshot independently of leader
+election. Series are scoped to the operator cache's configured namespaces; no
+series are produced outside `WATCH_NAMESPACES`. A missing scrape or incomplete
+snapshot is missing telemetry, not evidence that resources are healthy.
 
 ## Cardinality
 
@@ -255,8 +267,20 @@ sum by (controller) (rate(homeassistant_operator_reconcile_total{result="error"}
   /
 sum by (controller) (rate(homeassistant_operator_reconcile_total[10m]))
 
+# Average reconcile duration per process
+rate(controller_runtime_reconcile_time_seconds_sum[15m])
+  / rate(controller_runtime_reconcile_time_seconds_count[15m])
+
+# Resources whose Ready is stale or missing
+homeassistant_operator_resource_condition{condition="Ready",status="unknown"} == 1
+
 # Home Assistant calls per operation
 sum by (controller, operation) (rate(homeassistant_operator_ha_api_requests_total[5m]))
+
+# Home Assistant call failures by controller and status class
+sum by (controller, status_class) (
+  rate(homeassistant_operator_ha_api_requests_total{result="failure"}[10m])
+)
 
 # Share of calls failing with 5xx, network or timeout
 sum by (controller) (

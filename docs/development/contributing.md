@@ -192,6 +192,10 @@ signal is added or retired:
    go test ./internal/controller/ -run 'TestOperationalMap|TestConditionObserverCoversEveryRegisteredController' -count=1
    ```
 
+   The documentation workflow runs this guard directly; the test workflow also
+   runs it as part of the unit suite. It checks structure and names, not whether
+   the prose is still accurate, so review each answer against the code.
+
 2. Update the controller table, the coverage matrix and the affected per-controller
    answers in the same pull request. A new controller is not finished until it has all
    seven questions, each as an answer, a partial answer or an explicit gap.

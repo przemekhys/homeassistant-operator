@@ -1,6 +1,6 @@
 # Monitor the operator
 
-*How-to — expose the operator's metrics and scrape them with Prometheus or an OpenTelemetry Collector.*
+*How-to — enable and check the operator's metrics endpoint.*
 
 The operator exposes Prometheus/OpenMetrics data on `/metrics`. The chart keeps
 metrics disabled by default. When enabled, the endpoint is HTTPS and requires
@@ -98,106 +98,15 @@ the HTTP status and the `homeassistant_operator_resource_observer_synced` series
 
 ## Scrape Prometheus without the Prometheus Operator
 
-Create a ClusterRoleBinding so the Prometheus ServiceAccount can read the
-non-resource URL. The chart already renders the reader ClusterRole when metrics
-are enabled; bind it to the scraper's ServiceAccount:
-
-```yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: prometheus-read-operator-metrics
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: homeassistant-operator-metrics-reader
-subjects:
-  - kind: ServiceAccount
-    name: prometheus
-    namespace: monitoring
-```
-
-```sh
-kubectl apply -f prometheus-metrics-rbac.yaml
-```
-
-Add a scrape job to the Prometheus configuration. Mount the CA that signed the
-serving certificate so verification stays on:
-
-```yaml
-scrape_configs:
-  - job_name: homeassistant-operator
-    scheme: https
-    metrics_path: /metrics
-    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
-    tls_config:
-      ca_file: /etc/prometheus/operator-metrics-ca/ca.crt
-      server_name: homeassistant-operator-metrics-service.homeassistant-operator-system.svc
-    static_configs:
-      - targets:
-          - homeassistant-operator-metrics-service.homeassistant-operator-system.svc:8443
-```
-
-For the default self-signed development certificate, replace `ca_file` with
-`insecure_skip_verify: true` and accept the trade-off explicitly.
+See [scrape with Prometheus](../ecosystem/metrics-collection.md#scrape-with-prometheus).
 
 ## Use the Prometheus Operator ServiceMonitor
 
-`metrics.serviceMonitor.enabled=true` renders a `ServiceMonitor`. It is optional:
-the base installation does not require Prometheus Operator CRDs.
-
-```sh
-helm upgrade --install homeassistant-operator \
-  "$CHART" \
-  --namespace "$NAMESPACE" \
-  --set metrics.enabled=true \
-  --set metrics.serviceMonitor.enabled=true \
-  --set metrics.tls.secretName=operator-metrics-tls \
-  --set metrics.serviceMonitor.caSecretName=operator-metrics-ca \
-  --set-string metrics.serviceMonitor.labels.release=kube-prometheus-stack
-```
-
-Both Secrets must exist in the release namespace: `operator-metrics-tls` with
-`tls.crt` and `tls.key`, and `operator-metrics-ca` with the CA that signed that
-certificate under the configured `metrics.serviceMonitor.caKey` (default
-`ca.crt`). Do not point `caSecretName` at an unrelated CA, or the scrape fails
-verification. Alternatively, set `metrics.certManager.enabled=true` and leave
-`metrics.tls.secretName` empty; cert-manager issues the serving certificate and
-`caSecretName` must select the CA that signed it.
-
-The endpoint uses the supported file-based `bearerTokenFile` field, pointing at
-the mounted ServiceAccount token by default. Prometheus Operator's
-`ServiceMonitor` endpoint uses `SafeAuthorization`, which does not accept
-`credentialsFile`; if the token is stored in a Secret, use
-`authorization.credentials` with a Secret selector instead. When
-`metrics.serviceMonitor.caSecretName` is set, the rendered `tlsConfig.ca.secret`
-selects that Secret and key (`metrics.serviceMonitor.caKey`, default `ca.crt`).
-Keep `metrics.serviceMonitor.insecureSkipVerify=false` in production.
+See [use a Prometheus Operator ServiceMonitor](../ecosystem/metrics-collection.md#use-a-prometheus-operator-servicemonitor).
 
 ## Use an OpenTelemetry Collector
 
-The Collector's `prometheus` receiver can scrape the same endpoint. The receiver
-supports bearer-token files and TLS:
-
-```yaml
-receivers:
-  prometheus/operator:
-    config:
-      scrape_configs:
-        - job_name: homeassistant-operator
-          scheme: https
-          metrics_path: /metrics
-          bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
-          tls_config:
-            ca_file: /etc/otel/operator-metrics-ca/ca.crt
-            server_name: homeassistant-operator-metrics-service.homeassistant-operator-system.svc
-          static_configs:
-            - targets:
-                - homeassistant-operator-metrics-service.homeassistant-operator-system.svc:8443
-```
-
-Run the Collector with a ServiceAccount bound to the metrics reader ClusterRole,
-and mount the CA Secret into the Collector pod.
+See [use an OpenTelemetry Collector](../ecosystem/metrics-collection.md#use-an-opentelemetry-collector).
 
 ## Restrict ingress with a NetworkPolicy
 
@@ -213,24 +122,13 @@ kubectl label namespace monitoring metrics=enabled
 Webhook ingress is a separate rule and stays available when the webhook is
 enabled. Egress is not restricted.
 
-## Diagnose missing data
+## Install alerts and the dashboard
 
-1. Confirm the endpoint answers and the token is accepted:
-
-   ```sh
-   curl --insecure -o /dev/null -w '%{http_code}\n' \
-     -H "Authorization: Bearer $TOKEN" \
-     https://127.0.0.1:8443/metrics
-   ```
-
-2. Confirm the Prometheus target is up and the scrape is not rejected by RBAC.
-3. Check `homeassistant_operator_resource_observer_synced`. `0` means the
-   condition snapshot is incomplete and readiness, counts and condition series
-   are withheld; it is not a sign that everything is healthy.
-4. Confirm the NetworkPolicy label on the scraper namespace and that the scraper
-   can reach the Service port.
-5. Check `up` and the scrape error in Prometheus before assuming a metric is
-   missing from the operator.
+Example alerts in `config/observability/alerts.yaml` and the dashboard in
+`config/observability/dashboard.json` suggest signals to monitor, including
+resource readiness and missing telemetry. Adapt the thresholds to your needs;
+they are not SLOs. See the [metrics collection guide](../ecosystem/metrics-collection.md#install-example-alerts-and-dashboard)
+for use with Prometheus and Grafana.
 
 The full metric list and PromQL examples are in the
 [Metrics reference](../reference/metrics.md). The operational questions that
