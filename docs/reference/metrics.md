@@ -267,8 +267,20 @@ sum by (controller) (rate(homeassistant_operator_reconcile_total{result="error"}
   /
 sum by (controller) (rate(homeassistant_operator_reconcile_total[10m]))
 
+# Average reconcile duration per process
+rate(controller_runtime_reconcile_time_seconds_sum[15m])
+  / rate(controller_runtime_reconcile_time_seconds_count[15m])
+
+# Resources whose Ready is stale or missing
+homeassistant_operator_resource_condition{condition="Ready",status="unknown"} == 1
+
 # Home Assistant calls per operation
 sum by (controller, operation) (rate(homeassistant_operator_ha_api_requests_total[5m]))
+
+# Home Assistant call failures by controller and status class
+sum by (controller, status_class) (
+  rate(homeassistant_operator_ha_api_requests_total{result="failure"}[10m])
+)
 
 # Share of calls failing with 5xx, network or timeout
 sum by (controller) (
