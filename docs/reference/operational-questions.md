@@ -234,17 +234,17 @@ successful reload is deliberately not a Kubernetes Event; see [Events](events.md
 ### `homeassistantintegration`
 
 *Metric label:* `homeassistantintegration`. *Condition:* `Ready`. *Status:*
-`entryID`, `entryOrigin`, `configHash`, `flowAttempt`, `lastError`.
+`entryID`, `entryOrigin`, `configHash`, `appliedConfiguration`, `flowAttempt`, `lastError`.
 
 | Question | Status | How to answer | Limits |
 |----------|--------|---------------|--------|
-| REC-1 | available | Shared method. `Ready=True` with `IntegrationConfigured` or `AlreadyConfigured` means the entry exists. | Adoption and reconfiguration are both successes; the reason distinguishes them. With `spec.steps`, `flowAttempt` shows the failure count, the next attempt, or that the outcome is unknown and nothing is retried. |
+| REC-1 | available | Shared method. `Ready=True` with `IntegrationConfigured` or `AlreadyConfigured` means the entry exists. | Adoption and reconfiguration are both successes; the reason distinguishes them. While an entry is changed in place, and with `spec.steps` also while it is created, `flowAttempt` shows the failure count, the next attempt, or that the outcome is unknown and nothing is retried. `ReconfigureRejected` means the entry still has its previous configuration. |
 | REC-2 | available | Shared method. | A Config Flow call can dominate the value. |
 | API-1 | available | Shared method; flows are `operation="config_flow"`, entry reads `config_read`, writes `config_write`, removals `config_delete`. | Each reconcile may list entries before deciding, so a steady read rate is expected. |
 | API-2 | available | Shared method plus the condition reasons. `4xx` separates a rejected flow from `5xx`/`network`/`timeout`. | The flow step and the response body are not labels. |
 | API-3 | available | Shared method, grouped by operation. | A flow can make several calls; read the per-operation series, not one total. |
 | DEG-1 | partial | Sustained `Ready=False` with `Reconciling=False` plus the 10-minute alert. | No `Degraded` condition; a rejected config flow is a failure but not a degradation signal. |
-| READY-1 | partial | Shared method. `status.entryID` confirms which entry belongs to the resource; `configHash` shows the applied revision. | Neither is a timestamp, and the change time is not recorded. |
+| READY-1 | partial | Shared method. `status.entryID` confirms which entry belongs to the resource; `configHash` shows the applied revision and `appliedConfiguration` its fields; one without a `fingerprint` may have the old or the new value. | Neither is a timestamp, and the change time is not recorded. |
 
 **Related signals:** `IntegrationFailed` event in [Events](events.md);
 `HomeAssistantResourceNotReady` alert.

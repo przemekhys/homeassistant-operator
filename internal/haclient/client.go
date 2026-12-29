@@ -1609,9 +1609,17 @@ func withoutResponseBody(operation string, err error) error {
 
 // StartConfigFlow initiates a config entry flow for the given integration domain.
 func (c *Client) StartConfigFlow(ctx context.Context, token, domain string) (*FlowResponse, error) {
-	data := map[string]interface{}{
-		"handler": domain,
-	}
+	return c.startFlow(ctx, token, map[string]string{"handler": domain})
+}
+
+// StartReconfigureFlow starts the flow that changes an existing config entry in place.
+// Nothing changes until a step is submitted. Home Assistant does not check that the
+// entry belongs to domain, so the caller has to.
+func (c *Client) StartReconfigureFlow(ctx context.Context, token, domain, entryID string) (*FlowResponse, error) {
+	return c.startFlow(ctx, token, map[string]string{"handler": domain, "entry_id": entryID})
+}
+
+func (c *Client) startFlow(ctx context.Context, token string, data map[string]string) (*FlowResponse, error) {
 	body, err := json.Marshal(data)
 	if err != nil {
 		return nil, &Error{Type: ErrorTypeHTTP, Message: "failed to marshal request", Err: err}
@@ -1638,6 +1646,9 @@ func (c *Client) StartConfigFlow(ctx context.Context, token, domain string) (*Fl
 
 	var flowResp FlowResponse
 	if err := json.NewDecoder(resp.Body).Decode(&flowResp); err != nil {
+		if flowResp.FlowID != "" {
+			_ = c.AbortConfigFlow(ctx, token, flowResp.FlowID) // nobody else can end it
+		}
 		return nil, &Error{Type: ErrorTypeInvalidResponse, Message: "failed to decode flow response", Err: err}
 	}
 	return &flowResp, nil

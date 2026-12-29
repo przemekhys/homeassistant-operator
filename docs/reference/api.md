@@ -1086,7 +1086,8 @@ _Appears in:_
 
 
 HomeAssistantIntegration manages a Home Assistant integration (config entry) via the Config Flow API.
-It supports create, adopt, reconfigure (delete+re-create on spec change), and cleanup via finalizer.
+It supports create, adopt, reconfigure (in place where possible, otherwise delete+re-create on
+spec change), and cleanup via finalizer.
 Multi-step Config Flows are answered through spec.steps; the Generic Camera
 user_confirm step is confirmed automatically. Flows that need physical device
 interaction are not supported (e.g. ZHA, Zigbee2MQTT).
@@ -1157,8 +1158,9 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `entryID` _string_ | EntryID is the Home Assistant config entry ID created or adopted by the Config Flow |  | Optional: \{\} <br /> |
 | `entryOrigin` _[IntegrationEntryOrigin](#integrationentryorigin)_ | EntryOrigin records whether the operator created the config entry or adopted an<br />existing one. Empty means unknown (recorded by an older operator version) and is<br />treated as Adopted. |  | Enum: [Created Adopted] <br />Optional: \{\} <br /> |
-| `flowAttempt` _[IntegrationFlowAttempt](#integrationflowattempt)_ | FlowAttempt describes the last unfinished Config Flow of a resource with spec.steps.<br />It is cleared once a config entry is configured. |  | Optional: \{\} <br /> |
-| `configHash` _string_ | ConfigHash is the SHA256 hash of the resolved configuration values.<br />Used to detect spec changes and trigger reconfiguration (delete + re-create). |  | Optional: \{\} <br /> |
+| `flowAttempt` _[IntegrationFlowAttempt](#integrationflowattempt)_ | FlowAttempt describes the last unfinished flow: one that creates a config entry, for<br />a resource with spec.steps, or one that changes the config entry in place, for every<br />resource. It is cleared once the config entry has the configuration of the spec. |  | Optional: \{\} <br /> |
+| `configHash` _string_ | ConfigHash is the SHA256 hash of the resolved configuration values.<br />Used to detect spec changes and trigger reconfiguration (in place if Home Assistant<br />supports it for the changed fields, otherwise delete + re-create). |  | Optional: \{\} <br /> |
+| `appliedConfiguration` _[IntegrationAppliedConfiguration](#integrationappliedconfiguration)_ | AppliedConfiguration records the applied fields, to tell which ones a change affects. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions represent the latest available observations of the integration state |  | Optional: \{\} <br /> |
 | `lastError` _string_ | LastError contains the error message from the last failed operation<br />Cleared when operation succeeds |  | Optional: \{\} <br /> |
 | `observedGeneration` _integer_ | ObservedGeneration reflects the generation of the most recently observed CR |  | Optional: \{\} <br /> |
@@ -1664,6 +1666,43 @@ _Appears in:_
 | `tag` _string_ | Tag is the container image tag (e.g. "1.36", "latest") | 1.36 | Optional: \{\} <br /> |
 
 
+#### IntegrationAppliedConfiguration
+
+
+
+IntegrationAppliedConfiguration records which configuration the config entry was
+created, adopted or last changed with, so that a later change can be narrowed down to
+fields. It holds no values.
+
+
+
+_Appears in:_
+- [HomeAssistantIntegrationStatus](#homeassistantintegrationstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `configHash` _string_ | ConfigHash is the status.configHash this record belongs to. The record is ignored<br />when they differ, which happens after a downgrade of the operator. |  | Optional: \{\} <br /> |
+| `fields` _[IntegrationAppliedField](#integrationappliedfield) array_ | Fields lists the fields of spec.configuration and spec.steps. |  | Optional: \{\} <br /> |
+
+
+#### IntegrationAppliedField
+
+
+
+IntegrationAppliedField records one applied field without its value.
+
+
+
+_Appears in:_
+- [IntegrationAppliedConfiguration](#integrationappliedconfiguration)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `stepId` _string_ | StepID is the spec.steps entry of the field. It is empty for spec.configuration. |  | Optional: \{\} <br /> |
+| `name` _string_ | Name is the field name, or next_step_id for a menuOption. |  |  |
+| `fingerprint` _string_ | Fingerprint changes when the value changes. For a Secret it is the reference and<br />the version of the Secret, for any other value a hash keyed with the API token of<br />Home Assistant. It is empty while it is unknown which value the config entry has.<br />The format is internal to the operator. |  | Optional: \{\} <br /> |
+
+
 #### IntegrationEntryOrigin
 
 _Underlying type:_ _string_
@@ -1704,8 +1743,9 @@ _Appears in:_
 
 
 
-IntegrationFlowAttempt records a Config Flow that did not produce a usable config
-entry, so that neither an operator restart nor an unrelated event repeats it early.
+IntegrationFlowAttempt records a flow that did not create a config entry or, while
+the status has an entryID, did not change that entry in place. Neither an operator
+restart nor an unrelated event repeats it early.
 It only applies while both ConfigHash and ObservedGeneration still match.
 
 
@@ -1717,7 +1757,8 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `configHash` _string_ | ConfigHash identifies the configuration, including Secret versions, that was attempted. |  |  |
 | `observedGeneration` _integer_ | ObservedGeneration is the generation of the resource that was attempted. |  |  |
-| `outcomeUnknown` _boolean_ | OutcomeUnknown is true when Home Assistant may have created a config entry without<br />the operator learning its ID. The flow is then neither retried nor is an entry<br />adopted until the spec or a referenced Secret changes. |  | Optional: \{\} <br /> |
+| `outcomeUnknown` _boolean_ | OutcomeUnknown is true when Home Assistant may have created a config entry without<br />the operator learning its ID, or may have changed the existing one. The flow is then<br />neither retried nor is an entry adopted until the spec or a referenced Secret changes. |  | Optional: \{\} <br /> |
+| `refused` _boolean_ | Refused is true when Home Assistant received these values for the existing config<br />entry and did not apply them. The entry is then kept until the spec or a referenced<br />Secret changes, even if it turns out that it cannot be changed in place. |  | Optional: \{\} <br /> |
 | `failures` _integer_ | Failures counts the failed flows for this configuration. |  | Optional: \{\} <br /> |
 | `nextAttemptTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | NextAttemptTime is the earliest time of the next flow. |  | Optional: \{\} <br /> |
 | `previousEntryRemoved` _boolean_ | PreviousEntryRemoved is true when the config entry this flow is meant to replace no<br />longer exists, whether the operator or someone else deleted it. |  | Optional: \{\} <br /> |

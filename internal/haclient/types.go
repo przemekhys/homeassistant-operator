@@ -108,6 +108,12 @@ type ConfigEntry struct {
 	Title   string `json:"title"`
 	State   string `json:"state"`
 	Source  string `json:"source"`
+	// Reason explains a failed State. Home Assistant sends null when it has none.
+	// It can be free text from the integration, so it must not be published.
+	Reason string `json:"reason"`
+	// SupportsReconfigure tells whether the integration has a reconfigure flow. It is
+	// also false while Home Assistant has not loaded the integration's config flow.
+	SupportsReconfigure bool `json:"supports_reconfigure"`
 }
 
 // EntityRegistryEntry represents one entry from the Home Assistant entity registry.
@@ -183,6 +189,33 @@ type FlowField struct {
 	Default     json.RawMessage `json:"default,omitempty"`
 	ValueMin    *float64        `json:"value_min,omitempty"`
 	ValueMax    *float64        `json:"value_max,omitempty"`
+	// Schema holds the fields of a section (type "expandable").
+	Schema []FlowField `json:"schema,omitempty"`
+	// Visible is the condition under which the field is shown. Home Assistant drops
+	// the value of a hidden field without reporting it.
+	Visible json.RawMessage `json:"visible,omitempty"`
+}
+
+// Prefilled returns the value Home Assistant shows in the field before the user edits
+// it: the suggested value, which is the current one, or else the default. It returns
+// nil when there is neither. The value can be a secret.
+func (f *FlowField) Prefilled() any {
+	var description struct {
+		SuggestedValue any `json:"suggested_value"`
+	}
+	if err := json.Unmarshal(f.Description, &description); err == nil && description.SuggestedValue != nil {
+		return description.SuggestedValue
+	}
+	var fallback any
+	if err := json.Unmarshal(f.Default, &fallback); err != nil {
+		return nil
+	}
+	return fallback
+}
+
+// IsConditional reports whether Home Assistant may hide the field and drop its value.
+func (f *FlowField) IsConditional() bool {
+	return len(f.Visible) > 0 && string(f.Visible) != "null" && string(f.Visible) != "true"
 }
 
 // ConfigEntryResult represents the result field from a successful create_entry flow response

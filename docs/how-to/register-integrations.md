@@ -90,20 +90,72 @@ handling of adopted entries.
 
 ## Reconfiguring
 
-To change the integration configuration, update `spec.configuration` or `spec.steps`. The operator detects the hash change, removes the existing config entry, and runs a new Config Flow. A changed Secret has the same effect. With `spec.steps`, only an entry the operator created is replaced; see [adopted entries](configure-multi-step-integration.md#adopted-entries-and-later-changes).
+To change the integration configuration, update `spec.configuration` or `spec.steps`, or a
+Secret that they reference:
 
 ```sh
 kubectl patch haint mqtt --type=merge \
   -p '{"spec":{"configuration":{"port":{"value":"1884"}}}}'
 ```
 
-!!! warning "The old entry is gone before the new one exists"
+The operator changes the existing config entry in place if the integration has a
+reconfigure flow and its first form contains every field that changed. The entry keeps
+its ID, devices, entities and history. Fields are matched by name, so `spec.steps`
+needs no entry for the reconfigure flow. Other fields of the form get the value from the
+spec or, if the spec does not have them, the value Home Assistant filled in.
+
+Otherwise the operator deletes the entry and runs a new Config Flow. That is the case when:
+
+- the integration has no reconfigure flow, or its flow starts with a menu (UniFi Protect
+  is an example);
+- the form lacks a changed field, or requires a value that is not in the spec;
+- a field was removed from the spec, or `menuOption` or `domain` changed.
+
+The `IntegrationReconfigured` event tells which of the two happened, and why an entry was
+replaced. With `spec.steps`, only an entry the operator created is replaced; see
+[adopted entries](configure-multi-step-integration.md#adopted-entries-and-later-changes).
+
+!!! warning "A replaced entry is gone before the new one exists"
     Many integrations refuse a second entry for the same device, so the operator has to
     delete the old entry first. If a step of the new flow then fails, the integration
     is not configured until a later flow succeeds. With `spec.steps` the condition
     message says that the previous entry was removed. Without `spec.steps`,
     this can also remove an adopted entry. Consider a backup before changing
     the configuration.
+
+### When Home Assistant refuses the change
+
+If Home Assistant refuses the submitted values, the operator keeps the entry with its previous
+settings and reports `ReconfigureRejected` with the reason. It tries again after 30 seconds,
+then less often, up to once an hour, and never replaces the entry for that change. The same
+goes for a reconfigure flow that does not open, for example because the device is offline
+(`ConfigFlowFailed`).
+
+A common reason is that the new values belong to a different device or account, such as
+`unique_id_mismatch`. If you want the other device, delete the entry in Home Assistant; the
+operator then creates a new one. Otherwise revert the change.
+
+If the answer to the submit is lost, the operator reports `ConfigFlowOutcomeUnknown` and
+stops. Check in Home Assistant whether the entry has the new settings. Any change to the
+spec or a referenced Secret makes the operator submit the values again, including a revert.
+
+### What the operator cannot see
+
+- Not every integration checks that the new values belong to the same device. If it does
+  not, Home Assistant reports success and the entry points at the other device.
+- Some integrations answer `already_configured` because they find the entry itself. If only
+  the version of a referenced Secret changed and Home Assistant has no other entry of the domain,
+  the operator takes that as "nothing to change". It cannot tell whether such an integration
+  ignored a new password.
+- `Ready=True` means that Home Assistant stored the configuration. The integration may
+  still fail to connect with it.
+- Changes made in the Home Assistant UI are not detected. The next change to the spec
+  overwrites them for every field that is in both the spec and the form.
+- If the operator is stopped while a reconfigure flow is open, the flow stays open until
+  Home Assistant restarts. Until then Home Assistant does not ask for a new login for
+  that entry.
+- Without `spec.steps`, two resources for the same domain can hold the same entry. Each
+  then applies its own changes to it.
 
 ## Limitations
 
@@ -222,7 +274,7 @@ spec:
 
 The operator rejects a file reference for a field that does not accept files,
 or an unsafe `fileName`, before submitting the Config Flow. Updating the
-referenced Secret reconfigures the integration.
+referenced Secret [reconfigures](#reconfiguring) the integration.
 
 ## Every field
 

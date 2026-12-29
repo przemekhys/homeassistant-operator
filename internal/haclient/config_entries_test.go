@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -418,6 +419,7 @@ func TestConfigEntryErrorsOmitResponseBody(t *testing.T) {
 	client, ctx := NewClient(server.URL), context.Background()
 	calls := map[string]func() error{
 		"start":       func() error { _, err := client.StartConfigFlow(ctx, "token", "mqtt"); return err },
+		"reconfigure": func() error { _, err := client.StartReconfigureFlow(ctx, "token", "mqtt", "entry"); return err },
 		"submit":      func() error { _, err := client.SubmitConfigFlow(ctx, "token", "flow", nil); return err },
 		"abort":       func() error { return client.AbortConfigFlow(ctx, "token", "flow") },
 		"upload":      func() error { _, err := client.UploadFile(ctx, "token", "file", []byte("x")); return err },
@@ -506,5 +508,103 @@ func TestForSlowRequests(t *testing.T) {
 	_, err := client.ForSlowRequests(time.Minute).SubmitConfigFlow(ctx, "token", "hangs", nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error after cancellation = %v, want context.Canceled", err)
+	}
+}
+
+func TestListConfigEntries_ReconfigureSupport(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[
+			{"entry_id": "yes", "state": "loaded", "reason": null, "supports_reconfigure": true},
+			{"entry_id": "no", "state": "setup_error", "reason": "Import error", "supports_reconfigure": false},
+			{"entry_id": "old release"}]`))
+	}))
+	defer server.Close()
+	entries, err := NewClient(server.URL).ListConfigEntries(context.Background(), "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ConfigEntry{
+		{EntryID: "yes", State: "loaded", SupportsReconfigure: true},
+		{EntryID: "no", State: "setup_error", Reason: "Import error"},
+		{EntryID: "old release"},
+	}
+	if !slices.Equal(entries, want) {
+		t.Errorf("entries = %+v, want %+v", entries, want)
+	}
+}
+
+func TestStartReconfigureFlow(t *testing.T) {
+	answer := `{"flow_id": "flow-1", "type": "form", "data_schema": [
+		{"name": "advanced", "type": "expandable", "schema": [{"name": "ssl", "visible": false}]}]}`
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, r.Method+" "+r.URL.Path+" "+string(body))
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	client := NewClient(server.URL)
+
+	resp, err := client.StartReconfigureFlow(context.Background(), "token", "mqtt", "entry-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := `POST /api/config/config_entries/flow {"entry_id":"entry-1","handler":"mqtt"}`
+	if !slices.Equal(requests, []string{start}) {
+		t.Errorf("requests = %q, want %q", requests, start)
+	}
+	if section := resp.DataSchema[0].Schema; len(section) != 1 || section[0].Name != "ssl" || !section[0].IsConditional() {
+		t.Errorf("section = %+v", section)
+	}
+
+	// The caller never learns the ID of a flow it cannot read, so the client ends it.
+	answer = `{"flow_id": "flow-1", "type": "form", "data_schema": {"not": "a list"}}`
+	requests = nil
+	if _, err := client.StartReconfigureFlow(context.Background(), "token", "mqtt", "entry-1"); err == nil {
+		t.Error("an unreadable form is not an error")
+	}
+	if want := []string{start, "DELETE /api/config/config_entries/flow/flow-1 "}; !slices.Equal(requests, want) {
+		t.Errorf("requests = %q, want %q", requests, want)
+	}
+}
+
+func TestFlowFieldPrefilled(t *testing.T) {
+	tests := map[string]struct {
+		field string
+		want  any
+	}{
+		"suggested value":             {`{"description": {"suggested_value": "a"}, "default": "b"}`, "a"},
+		"default":                     {`{"default": "b"}`, "b"},
+		"default instead of null":     {`{"description": {"suggested_value": null}, "default": "b"}`, "b"},
+		"description without a value": {`{"description": {"suffix": "s"}}`, nil},
+		"description as text":         {`{"description": "text", "default": 1}`, float64(1)},
+		"nothing":                     {`{}`, nil},
+		"null":                        {`{"default": null}`, nil},
+		"false":                       {`{"description": {"suggested_value": false}, "default": true}`, false},
+		"zero":                        {`{"description": {"suggested_value": 0}, "default": 1}`, float64(0)},
+		"empty":                       {`{"description": {"suggested_value": ""}, "default": "b"}`, ""},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var field FlowField
+			if err := json.Unmarshal([]byte(tt.field), &field); err != nil {
+				t.Fatal(err)
+			}
+			if got := field.Prefilled(); got != tt.want {
+				t.Errorf("Prefilled() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFlowFieldIsConditional(t *testing.T) {
+	for visible, want := range map[string]bool{`null`: false, `true`: false, `false`: true, `{"field": "tls"}`: true} {
+		var field FlowField
+		if err := json.Unmarshal([]byte(`{"visible": `+visible+`}`), &field); err != nil {
+			t.Fatal(err)
+		}
+		if field.IsConditional() != want {
+			t.Errorf("visible %s: IsConditional() = %v, want %v", visible, !want, want)
+		}
 	}
 }

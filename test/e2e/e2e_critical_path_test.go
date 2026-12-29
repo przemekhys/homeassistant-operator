@@ -25,6 +25,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -1562,6 +1563,113 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(entries).NotTo(ContainElement(HaveField("EntryID", entryID)))
 		}, utils.StatusUpdateTimeout, reconcileInterval).Should(Succeed())
+	})
+
+	// -------------------------------------------------------------------------
+	// 7c. HomeAssistantIntegration — changed in place
+	// -------------------------------------------------------------------------
+	It("HomeAssistantIntegration — change a config entry in place", func() {
+		intName := "cp-integration-in-place"
+		apiClient, cleanup := criticalPathHAClient(namespace, haName)
+		defer cleanup()
+		token := criticalPathOperatorToken(namespace, haName+"-homeassistant-api-token")
+
+		// The holiday reconfigure form has the province, but not the country. The entry
+		// title, which Home Assistant lists, shows both.
+		apply := func(country, province string) {
+			GinkgoHelper()
+			Expect(utils.ApplyYAML(fmt.Sprintf(`apiVersion: ha.homeassistant.io/v1
+kind: HomeAssistantIntegration
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  homeAssistantRef:
+    name: %s
+  domain: holiday
+  steps:
+    - stepId: user
+      configuration:
+        country:
+          value: %q
+    - stepId: options
+      configuration:
+        province:
+          value: %q
+`, intName, namespace, haName, country, province), namespace)).To(Succeed())
+		}
+		field := func(path string) string {
+			return utils.Kubectl("get", "haint", intName, "-n", namespace, "-o", "jsonpath="+path)
+		}
+		readyField := func(name string) string {
+			return field("{.status.conditions[?(@.type=='Ready')]." + name + "}")
+		}
+		// expectEntry waits until the resource handled its spec and Home Assistant has exactly
+		// one holiday entry, with this title. It returns the entry ID.
+		expectEntry := func(wantReady, wantTitle string) string {
+			GinkgoHelper()
+			var entryID string
+			Eventually(func(g Gomega) {
+				g.Expect(readyField("observedGeneration")).To(Equal(field("{.metadata.generation}")))
+				g.Expect(readyField("status")).To(Equal(wantReady), readyField("message"))
+				entries, err := apiClient.ListConfigEntries(context.Background(), token)
+				g.Expect(err).NotTo(HaveOccurred())
+				entries = slices.DeleteFunc(entries, func(entry haclient.ConfigEntry) bool { return entry.Domain != "holiday" })
+				g.Expect(entries).To(HaveLen(1))
+				g.Expect(entries[0].Title).To(Equal(wantTitle))
+				entryID = entries[0].EntryID
+				g.Expect(field("{.status.entryID}")).To(Equal(entryID))
+			}, utils.HotReloadTimeout, reconcileInterval).Should(Succeed())
+			return entryID
+		}
+		deleteResource := func() {
+			GinkgoHelper()
+			_, err := utils.Run(exec.Command("kubectl", "delete", "haint", intName, "-n", namespace, "--timeout=60s"))
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		By("Creating a holiday entry through two forms")
+		apply("DE", "BY")
+		created := expectEntry("True", "Germany, BY")
+
+		By("Changing a field that the reconfigure form has")
+		apply("DE", "BW")
+		Expect(expectEntry("True", "Germany, BW")).To(Equal(created), "the entry must be kept")
+
+		By("Refusing a value, without losing the entry")
+		apply("DE", "nowhere")
+		Expect(expectEntry("False", "Germany, BW")).To(Equal(created))
+		Expect(readyField("reason")).To(Equal("ReconfigureRejected"))
+		Expect(readyField("message")).To(ContainSubstring("rejected fields: province"))
+
+		By("Changing a field that the reconfigure form does not have")
+		apply("US", "CA")
+		replaced := expectEntry("True", "United States, CA")
+		Expect(replaced).NotTo(Equal(created), "the entry must be replaced")
+		Expect(field("{.status.entryOrigin}")).To(Equal("Created"))
+		deleteResource()
+
+		By("Changing an adopted entry in place")
+		flow, err := apiClient.StartConfigFlow(context.Background(), token, "holiday")
+		Expect(err).NotTo(HaveOccurred())
+		for _, answer := range []map[string]interface{}{{"country": "DE"}, {"province": "BY"}} {
+			flow, err = apiClient.SubmitConfigFlow(context.Background(), token, flow.FlowID, answer)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(flow.Type).To(Equal("create_entry"))
+		apply("DE", "BY")
+		adopted := expectEntry("True", "Germany, BY")
+		Expect(field("{.status.entryOrigin}")).To(Equal("Adopted"))
+		apply("DE", "BW")
+		Expect(expectEntry("True", "Germany, BW")).To(Equal(adopted))
+		Expect(field("{.status.entryOrigin}")).To(Equal("Adopted"))
+
+		By("Leaving the adopted entry in Home Assistant when the resource is deleted")
+		deleteResource()
+		entries, err := apiClient.ListConfigEntries(context.Background(), token)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries).To(ContainElement(HaveField("EntryID", adopted)))
+		Expect(apiClient.RemoveConfigEntry(context.Background(), token, adopted)).To(Succeed())
 	})
 
 	// -------------------------------------------------------------------------
