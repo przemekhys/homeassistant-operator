@@ -298,7 +298,7 @@ also carry `MigrationAdoption`). *Status:* `dashboardID`, `urlPath`, `sourceHash
 | API-1 | available | Shared method; list/read is `config_read`/`registry` and a save is `config_write`. | A ConfigMap watch event can cause an extra reconcile without a Home Assistant call; compare the reconcile and call counts. |
 | API-2 | available | Shared method plus the condition reasons. `HomeAssistantUnavailable` appears as a `5xx`/`network`/`timeout` class and as the condition reason. | A write failure and a path conflict both need `status.lastError`; the metric carries only the class. |
 | API-3 | available | Shared method. | — |
-| DEG-1 | partial | Sustained `Ready=False` with `Reconciling=False` and the 10-minute alert. | No `Degraded` condition; an imported dashboard that is intentionally not synchronised looks not ready. |
+| DEG-1 | partial | Sustained `Ready=False` with `Reconciling=False` and the 10-minute alert. `DashboardNotListed` means the one restart for a new default dashboard did not help. | No `Degraded` condition; an imported dashboard that is intentionally not synchronised looks not ready. |
 | READY-1 | partial | Shared method. `sourceHash` proves which content was saved; `urlPath`/`dashboardID` confirm the target. | No change timestamp is recorded. |
 
 **Related signals:** `HomeAssistantResourceNotReady` alert. An imported dashboard can

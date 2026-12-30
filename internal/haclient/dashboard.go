@@ -41,15 +41,17 @@ func (c *Client) UpdateDashboard(
 	return parseDashboard(result)
 }
 
-// GetDashboardConfig returns the Lovelace configuration for a dashboard.
+// GetDashboardConfig returns the Lovelace configuration for a dashboard. An empty
+// urlPath selects the default dashboard, also while Home Assistant does not list it.
 func (c *Client) GetDashboardConfig(ctx context.Context, token, urlPath string) (json.RawMessage, error) {
-	return c.SendWebSocketCommand(ctx, token, "lovelace/config", map[string]interface{}{"url_path": urlPath})
+	return c.SendWebSocketCommand(ctx, token, "lovelace/config", map[string]interface{}{"url_path": nullableURLPath(urlPath)})
 }
 
 // SaveDashboardConfig persists a Lovelace configuration for a storage-mode dashboard.
+// An empty urlPath selects the default dashboard, as in GetDashboardConfig.
 func (c *Client) SaveDashboardConfig(ctx context.Context, token, urlPath string, config json.RawMessage) error {
 	_, err := c.SendWebSocketCommand(ctx, token, "lovelace/config/save", map[string]interface{}{
-		"url_path": urlPath,
+		"url_path": nullableURLPath(urlPath),
 		"config":   config,
 	})
 	return err
@@ -63,6 +65,14 @@ func (c *Client) DeleteDashboard(ctx context.Context, token, dashboardID string)
 	return err
 }
 
+// nullableURLPath maps an empty path to null, Home Assistant's default dashboard.
+func nullableURLPath(urlPath string) interface{} {
+	if urlPath == "" {
+		return nil
+	}
+	return urlPath
+}
+
 func (d Dashboard) createCommandData() map[string]interface{} {
 	data := map[string]interface{}{
 		"url_path":        d.URLPath,
@@ -72,9 +82,6 @@ func (d Dashboard) createCommandData() map[string]interface{} {
 	}
 	if d.Icon != "" {
 		data["icon"] = d.Icon
-	}
-	if d.AllowSingleWord {
-		data["allow_single_word"] = true
 	}
 	return data
 }

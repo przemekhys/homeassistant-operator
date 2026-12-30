@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -913,6 +914,76 @@ spec:
 			output := utils.Kubectl("get", "hadashboard", "cp-dashboard", "-n", namespace, "--ignore-not-found")
 			g.Expect(output).To(BeEmpty())
 		}, utils.ResourceTimeout, reconcileInterval).Should(Succeed())
+	})
+
+	It("HomeAssistantDashboard — restarts Home Assistant once to initialize the default dashboard", func() {
+		applyDefaultDashboard := func(viewTitle string) {
+			Expect(utils.ApplyYAML(fmt.Sprintf(`apiVersion: ha.homeassistant.io/v1alpha1
+kind: HomeAssistantDashboard
+metadata:
+  name: cp-default-dashboard
+  namespace: %s
+spec:
+  homeAssistantRef:
+    name: %s
+  title: E2E Home
+  icon: mdi:home-heart
+  defaultDashboard: true
+  inline: |
+    views:
+      - title: %s
+        cards: []
+`, namespace, haName, viewTitle), namespace)).To(Succeed())
+		}
+		dashboardField := func(path string) string {
+			return utils.Kubectl("get", "hadashboard", "cp-default-dashboard", "-n", namespace, "-o", "jsonpath="+path)
+		}
+		statefulSetGeneration := func() int {
+			generation, err := strconv.Atoi(utils.Kubectl("get", "statefulset", haName, "-n", namespace,
+				"-o", "jsonpath={.metadata.generation}"))
+			Expect(err).NotTo(HaveOccurred())
+			return generation
+		}
+		podUID := func() string {
+			uid := utils.Kubectl("get", "pod", haName+"-0", "-n", namespace, "-o", "jsonpath={.metadata.uid}")
+			Expect(uid).NotTo(BeEmpty())
+			return uid
+		}
+		initialGeneration, initialPodUID := statefulSetGeneration(), podUID()
+
+		By("Selecting the default dashboard that nobody edited yet")
+		applyDefaultDashboard("First")
+		Eventually(func(g Gomega) {
+			g.Expect(dashboardField("{.status.conditions[?(@.type=='Ready')].status}")).To(Equal("True"),
+				dashboardField("{.status.lastError}"))
+		}, utils.HAPodReadyTimeout, reconcileInterval).Should(Succeed())
+		restartedPodUID := podUID()
+		Expect(restartedPodUID).NotTo(Equal(initialPodUID))
+		Expect(statefulSetGeneration()).To(Equal(initialGeneration + 1))
+
+		By("Verifying the title and icon in Home Assistant")
+		apiClient, cleanup := criticalPathHAClient(namespace, haName)
+		defer cleanup()
+		token := criticalPathOperatorToken(namespace, haName+"-homeassistant-api-token")
+		dashboards, err := apiClient.ListDashboards(context.Background(), token)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(dashboards).To(ContainElement(And(HaveField("URLPath", "lovelace"),
+			HaveField("Title", "E2E Home"), HaveField("Icon", "mdi:home-heart"))))
+
+		By("Editing the default dashboard without another restart")
+		initialHash := dashboardField("{.status.sourceHash}")
+		Expect(initialHash).NotTo(BeEmpty())
+		applyDefaultDashboard("Second")
+		Eventually(func(g Gomega) {
+			// A failed read returns an empty string, which must not count as a change.
+			g.Expect(dashboardField("{.status.sourceHash}")).NotTo(Or(BeEmpty(), Equal(initialHash)))
+		}, utils.StatusUpdateTimeout, reconcileInterval).Should(Succeed())
+		Expect(statefulSetGeneration()).To(Equal(initialGeneration + 1))
+		Expect(podUID()).To(Equal(restartedPodUID))
+
+		By("Deleting the default dashboard")
+		_, err = utils.Run(exec.Command("kubectl", "delete", "hadashboard", "cp-default-dashboard", "-n", namespace))
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	// -------------------------------------------------------------------------
