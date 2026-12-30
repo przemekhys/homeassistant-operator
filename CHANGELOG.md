@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.9.1] - 2026-12-30
+
+### Security
+
+- Updated the indirect OpenTelemetry Go OTLP trace exporter dependencies from
+  v1.46.0 to v1.48.0. The update addresses upstream vulnerabilities involving
+  loss of trace batches with invalid UTF-8
+  ([CVE-2026-162188](https://github.com/advisories/GHSA-49pp-h3pg-v763)),
+  possible disclosure of malformed exporter header values in logs
+  ([CVE-2026-162195](https://github.com/advisories/GHSA-g3pw-h497-xqr9)),
+  and a retry timeout bypass that can block exports
+  ([CVE-2026-162186](https://github.com/advisories/GHSA-fjhj-hvgg-j937)).
+  Exploitability depends on the application's configuration and use of the
+  affected exporters.
+
 ## [v1.9.0] - 2026-12-29
 
 ### Added
@@ -744,7 +759,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Primary: k3s on Raspberry Pi 4/5 (ARM64)
 - Also supported: Any Kubernetes cluster (AMD64/ARM64)
 
-[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.9.1...HEAD
+[v1.9.1]: https://github.com/przemekhys/homeassistant-operator/compare/v1.9.0...v1.9.1
 [v1.9.0]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.1...v1.9.0
 [v1.8.1]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.0...v1.8.1
 [v1.8.0]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.3...v1.8.0
