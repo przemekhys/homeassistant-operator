@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,8 +57,18 @@ type flowSubmission struct {
 type fakeFlowHA struct {
 	sync.Mutex
 	*httptest.Server
+	// entries are reported as loaded unless they have another state.
 	entries []haclient.ConfigEntry
 	first   flowReply
+	// reconfigure answers the start of a reconfigure flow and onReconfigure its steps.
+	// Created entries support reconfigure if it is set.
+	reconfigure   flowReply
+	onReconfigure func(w http.ResponseWriter, step string, body map[string]interface{}) flowReply
+	// reconfigured holds the entry ID of every reconfigure flow that was started.
+	reconfigured []string
+	// flowOpen tells whether a flow was neither finished nor aborted.
+	flowOpen      bool
+	reconfiguring bool
 	// intercept sees every request first. It returns true if it answered the request itself.
 	intercept   func(w http.ResponseWriter, r *http.Request) bool
 	onStart     func()
@@ -88,8 +100,11 @@ func (f *fakeFlowHA) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.currentStep, _ = response["step_id"].(string)
 		response["flow_id"] = "flow-1"
+		f.flowOpen = response["type"] != "create_entry" && response["type"] != "abort"
 		if result, ok := response["result"].(map[string]string); ok && response["type"] == "create_entry" {
-			f.entries = append(f.entries, haclient.ConfigEntry{EntryID: result["entry_id"], Domain: "omnik_inverter", Source: "user"})
+			f.entries = append(f.entries, haclient.ConfigEntry{
+				EntryID: result["entry_id"], Domain: "omnik_inverter", Source: "user", SupportsReconfigure: f.reconfigure != nil,
+			})
 		}
 		_ = json.NewEncoder(w).Encode(response)
 	}
@@ -98,14 +113,28 @@ func (f *fakeFlowHA) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == entryPath:
-		_ = json.NewEncoder(w).Encode(f.entries)
+		listed := slices.Clone(f.entries)
+		for i := range listed {
+			listed[i].State = cmp.Or(listed[i].State, "loaded")
+		}
+		_ = json.NewEncoder(w).Encode(listed)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, entryPath+"/"):
 		id := strings.TrimPrefix(r.URL.Path, entryPath+"/")
 		f.removed = append(f.removed, id)
 		f.drop(id)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, flowPath+"/"):
 		f.aborts++
+		f.flowOpen = false
 	case r.Method == http.MethodPost && r.URL.Path == flowPath:
+		start := map[string]string{}
+		_ = json.NewDecoder(r.Body).Decode(&start)
+		if start["entry_id"] != "" {
+			f.reconfigured = append(f.reconfigured, start["entry_id"])
+			f.reconfiguring = true
+			reply(f.reconfigure)
+			return
+		}
+		f.reconfiguring = false
 		f.starts++
 		if f.onStart != nil {
 			f.onStart()
@@ -116,6 +145,10 @@ func (f *fakeFlowHA) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		step := f.currentStep
 		f.submissions = append(f.submissions, flowSubmission{step, body})
+		if f.reconfiguring {
+			reply(f.onReconfigure(w, step, body))
+			return
+		}
 		reply(f.onSubmit(w, step, body))
 	case r.Method == http.MethodPost && r.URL.Path == "/api/file_upload":
 		f.uploads++

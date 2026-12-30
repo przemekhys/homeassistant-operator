@@ -131,8 +131,9 @@ const (
 	IntegrationEntryAdopted IntegrationEntryOrigin = "Adopted"
 )
 
-// IntegrationFlowAttempt records a Config Flow that did not produce a usable config
-// entry, so that neither an operator restart nor an unrelated event repeats it early.
+// IntegrationFlowAttempt records a flow that did not create a config entry or, while
+// the status has an entryID, did not change that entry in place. Neither an operator
+// restart nor an unrelated event repeats it early.
 // It only applies while both ConfigHash and ObservedGeneration still match.
 type IntegrationFlowAttempt struct {
 	// ConfigHash identifies the configuration, including Secret versions, that was attempted.
@@ -142,10 +143,16 @@ type IntegrationFlowAttempt struct {
 	ObservedGeneration int64 `json:"observedGeneration"`
 
 	// OutcomeUnknown is true when Home Assistant may have created a config entry without
-	// the operator learning its ID. The flow is then neither retried nor is an entry
-	// adopted until the spec or a referenced Secret changes.
+	// the operator learning its ID, or may have changed the existing one. The flow is then
+	// neither retried nor is an entry adopted until the spec or a referenced Secret changes.
 	// +optional
 	OutcomeUnknown bool `json:"outcomeUnknown,omitempty"`
+
+	// Refused is true when Home Assistant received these values for the existing config
+	// entry and did not apply them. The entry is then kept until the spec or a referenced
+	// Secret changes, even if it turns out that it cannot be changed in place.
+	// +optional
+	Refused bool `json:"refused,omitempty"`
 
 	// Failures counts the failed flows for this configuration.
 	// +optional
@@ -169,6 +176,38 @@ type IntegrationFlowAttempt struct {
 	Message string `json:"message,omitempty"`
 }
 
+// IntegrationAppliedConfiguration records which configuration the config entry was
+// created, adopted or last changed with, so that a later change can be narrowed down to
+// fields. It holds no values.
+type IntegrationAppliedConfiguration struct {
+	// ConfigHash is the status.configHash this record belongs to. The record is ignored
+	// when they differ, which happens after a downgrade of the operator.
+	// +optional
+	ConfigHash string `json:"configHash,omitempty"`
+
+	// Fields lists the fields of spec.configuration and spec.steps.
+	// +optional
+	// +listType=atomic
+	Fields []IntegrationAppliedField `json:"fields,omitempty"`
+}
+
+// IntegrationAppliedField records one applied field without its value.
+type IntegrationAppliedField struct {
+	// StepID is the spec.steps entry of the field. It is empty for spec.configuration.
+	// +optional
+	StepID string `json:"stepId,omitempty"`
+
+	// Name is the field name, or next_step_id for a menuOption.
+	Name string `json:"name"`
+
+	// Fingerprint changes when the value changes. For a Secret it is the reference and
+	// the version of the Secret, for any other value a hash keyed with the API token of
+	// Home Assistant. It is empty while it is unknown which value the config entry has.
+	// The format is internal to the operator.
+	// +optional
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
 // HomeAssistantIntegrationStatus defines the observed state of HomeAssistantIntegration
 type HomeAssistantIntegrationStatus struct {
 	// EntryID is the Home Assistant config entry ID created or adopted by the Config Flow
@@ -181,15 +220,21 @@ type HomeAssistantIntegrationStatus struct {
 	// +optional
 	EntryOrigin IntegrationEntryOrigin `json:"entryOrigin,omitempty"`
 
-	// FlowAttempt describes the last unfinished Config Flow of a resource with spec.steps.
-	// It is cleared once a config entry is configured.
+	// FlowAttempt describes the last unfinished flow: one that creates a config entry, for
+	// a resource with spec.steps, or one that changes the config entry in place, for every
+	// resource. It is cleared once the config entry has the configuration of the spec.
 	// +optional
 	FlowAttempt *IntegrationFlowAttempt `json:"flowAttempt,omitempty"`
 
 	// ConfigHash is the SHA256 hash of the resolved configuration values.
-	// Used to detect spec changes and trigger reconfiguration (delete + re-create).
+	// Used to detect spec changes and trigger reconfiguration (in place if Home Assistant
+	// supports it for the changed fields, otherwise delete + re-create).
 	// +optional
 	ConfigHash string `json:"configHash,omitempty"`
+
+	// AppliedConfiguration records the applied fields, to tell which ones a change affects.
+	// +optional
+	AppliedConfiguration *IntegrationAppliedConfiguration `json:"appliedConfiguration,omitempty"`
 
 	// Conditions represent the latest available observations of the integration state
 	// +optional
@@ -218,7 +263,8 @@ type HomeAssistantIntegrationStatus struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec) || self.spec.homeAssistantRef == oldSelf.spec.homeAssistantRef",message="spec.homeAssistantRef is immutable after creation"
 
 // HomeAssistantIntegration manages a Home Assistant integration (config entry) via the Config Flow API.
-// It supports create, adopt, reconfigure (delete+re-create on spec change), and cleanup via finalizer.
+// It supports create, adopt, reconfigure (in place where possible, otherwise delete+re-create on
+// spec change), and cleanup via finalizer.
 // Multi-step Config Flows are answered through spec.steps; the Generic Camera
 // user_confirm step is confirmed automatically. Flows that need physical device
 // interaction are not supported (e.g. ZHA, Zigbee2MQTT).

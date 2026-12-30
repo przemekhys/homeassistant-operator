@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   created are replaced or deleted, and a flow whose outcome is unknown is not
   repeated until the spec or a referenced Secret changes. Resources without
   `spec.steps` keep their behaviour and config hash.
+- **`HomeAssistantIntegration` changes config entries in place.** When the spec or a
+  referenced Secret changes, the operator uses the integration's reconfigure flow if its
+  form contains every changed field, so the entry keeps its ID, devices and entities. This
+  applies to all resources, with and without `spec.steps`, and to adopted entries. Otherwise
+  the entry is replaced as before. If Home Assistant refuses the new values, for example
+  because they belong to a different device, the entry keeps its previous configuration and the
+  resource reports `ReconfigureRejected`. The new `status.appliedConfiguration` records which
+  fields were applied, without their values. Upgrading changes no config entry.
 - **`status.entryOrigin` on `HomeAssistantIntegration`** records whether the operator
   created the config entry or adopted an existing one.
 

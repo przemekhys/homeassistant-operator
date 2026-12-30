@@ -122,14 +122,25 @@ repeat the flow or adopt an entry until the attempt is reset.
    The operator may adopt a single unclaimed entry; multiple candidates produce
    `AdoptionAmbiguous`.
 
+These steps are for creating an entry. If the outcome of a change to an existing
+entry is unknown, see
+[when Home Assistant refuses the change](register-integrations.md#when-home-assistant-refuses-the-change).
+
 ## Adopted entries and later changes
 
-`status.entryOrigin` distinguishes `Created` from `Adopted`. With `spec.steps`,
-the operator keeps an adopted entry, or one with an unknown origin, when the
-configuration changes; it reports `AdoptedEntryKept`. Revert the change or
+`status.entryOrigin` distinguishes `Created` from `Adopted`. When the
+configuration changes, the operator
+[changes the entry in place](register-integrations.md#reconfiguring) if Home
+Assistant supports that for the changed fields; this includes adopted entries.
+Otherwise, with `spec.steps`, it keeps an adopted entry, or one with an unknown
+origin, as it is and reports `AdoptedEntryKept`. Revert the change or
 deliberately remove the Home Assistant entry if you want a new one created.
 Deleting the Kubernetes resource also leaves such an entry in Home Assistant.
 
-**Without `spec.steps`, this protection does not apply:** changing the
-configuration or deleting the resource can delete an adopted entry. See
+Adoption does not compare or change settings. The first later change submits
+every value from the spec that the reconfigure form has, so it can also
+overwrite settings that already differed.
+
+**Without `spec.steps`, this protection does not apply:** a change that is not
+possible in place, or deleting the resource, can delete an adopted entry. See
 [reconfiguring an integration](register-integrations.md#reconfiguring).
