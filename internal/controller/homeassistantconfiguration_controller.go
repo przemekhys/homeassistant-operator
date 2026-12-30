@@ -192,9 +192,10 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 	// path the http: section is lifted out of the generated file and delivered
 	// through the API instead — so Home Assistant does not ignore it and warn.
 	httpDecision := r.decideHTTPConfigPath(ctx, ha)
+	httpViaAPI := httpDeliveredThroughAPI(httpDecision, config.Status.HTTPConfigSource)
 	var httpSection haclient.HTTPConfigData
 	httpReadable := true
-	if httpDecision.path == httpPathAPI {
+	if httpViaAPI {
 		httpSection, httpReadable, err = readHTTPSection(canonicalContent)
 		if err != nil {
 			log.Error(err, "Failed to read http: section; keeping it in configuration.yaml")
@@ -223,12 +224,12 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 	}, existingConfigMap); err == nil {
 		oldConfig = existingConfigMap.Data[configurationYamlKey]
 	}
-	// On the API path, the http: section is not the operator's concern for the
+	// When http: goes through the API, the section is not the operator's concern for the
 	// restart-vs-hot-reload decision — Home Assistant restarts its own process
 	// when the API change needs it. Strip http: from both sides so its
 	// appearance/disappearance never drives a pod rollout (a second restart).
 	oldHadHTTP := false
-	if httpDecision.path == httpPathAPI && httpReadable {
+	if httpViaAPI && httpReadable {
 		if stripped, serr := stripHTTPSection(oldConfig); serr == nil {
 			oldHadHTTP = stripped != oldConfig
 			oldConfig = stripped

@@ -25,10 +25,14 @@ import (
 	"testing"
 
 	"github.com/gorilla/websocket"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
@@ -133,6 +137,7 @@ type mockHA struct {
 	stable  haclient.HTTPConfigData
 	pending haclient.HTTPConfigData
 	restart bool
+	noAPI   bool // behaves like Home Assistant older than 2026.8
 	calls   []wsCall
 	srv     *httptest.Server
 }
@@ -171,6 +176,10 @@ func (m *mockHA) handle(cmd map[string]interface{}) map[string]interface{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id := cmd["id"]
+	if m.noAPI {
+		return map[string]interface{}{"id": id, "type": "result", "success": false,
+			"error": map[string]interface{}{"code": "unknown_command", "message": "Unknown command."}}
+	}
 	switch cmd["type"] {
 	case "http/config":
 		m.calls = append(m.calls, wsCall{typ: "http/config"})
@@ -311,7 +320,7 @@ func TestReconcileHTTPConfig_YAMLPath(t *testing.T) {
 	}
 }
 
-// The path is re-decided every reconcile with nothing carried between calls, so
+// Every answered probe decides the path on its own, whatever came before, so
 // a Home Assistant that gains the API (2026.8 upgrade) — or loses it (rollback)
 // — is followed without any operator restart or leftover state.
 func TestReconcileHTTPConfig_PathSwitchIsStateless(t *testing.T) {
@@ -457,5 +466,265 @@ func drainHasEvent(rec *events.FakeRecorder, reason string) bool {
 		default:
 			return false
 		}
+	}
+}
+
+// --- full reconcile while Home Assistant goes down and comes back -----------
+
+const inlineHTTPConfig = "logger:\n  default: info\nhttp:\n  ip_ban_enabled: true\n"
+
+// httpOutageEnv drives the whole Reconcile against a Home Assistant whose
+// readiness the test controls.
+type httpOutageEnv struct {
+	t *testing.T
+	r *HomeAssistantConfigurationReconciler
+	m *mockHA
+}
+
+func newHTTPOutageEnv(t *testing.T) *httpOutageEnv {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		hav1.AddToScheme, corev1.AddToScheme, discoveryv1.AddToScheme,
+	} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &hav1.HomeAssistantConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "cfg", Namespace: "default", UID: "cfg-uid"},
+		Spec: hav1.HomeAssistantConfigurationSpec{
+			HomeAssistantRef: hav1.HomeAssistantReference{Name: "ha"},
+			Configuration:    inlineHTTPConfig,
+		},
+	}
+	token := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "ha-homeassistant-api-token", Namespace: "default"},
+		Data:       map[string][]byte{"token": []byte("tok")},
+	}
+	slice := &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "ha", Namespace: "default",
+			Labels: map[string]string{discoveryv1.LabelServiceName: "ha"},
+		},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints: []discoveryv1.Endpoint{{
+			Addresses:  []string{"10.0.0.1"},
+			Conditions: discoveryv1.EndpointConditions{Ready: boolPtr(false)},
+		}},
+	}
+	m := newMockHA(t, haStable(nil))
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(cfg, haObj(), token, slice).
+		WithStatusSubresource(&hav1.HomeAssistantConfiguration{}).Build()
+	return &httpOutageEnv{t: t, m: m, r: &HomeAssistantConfigurationReconciler{
+		Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(16), NewHAClient: m.newClient,
+	}}
+}
+
+func (e *httpOutageEnv) get(name string, obj client.Object) {
+	e.t.Helper()
+	if err := e.r.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: name}, obj); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *httpOutageEnv) update(obj client.Object) {
+	e.t.Helper()
+	if err := e.r.Update(context.Background(), obj); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *httpOutageEnv) setReady(ready bool) {
+	e.t.Helper()
+	slice := &discoveryv1.EndpointSlice{}
+	e.get("ha", slice)
+	slice.Endpoints[0].Conditions.Ready = boolPtr(ready)
+	e.update(slice)
+}
+
+func (e *httpOutageEnv) setConfiguration(configuration string) {
+	e.t.Helper()
+	cfg := &hav1.HomeAssistantConfiguration{}
+	e.get("cfg", cfg)
+	cfg.Spec.Configuration = configuration
+	e.update(cfg)
+}
+
+// reconcile runs one reconcile and returns the generated file, the hash whose
+// change rolls the pod, and the resulting resource.
+func (e *httpOutageEnv) reconcile() (file, restartHash string, cfg *hav1.HomeAssistantConfiguration) {
+	e.t.Helper()
+	req := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "default", Name: "cfg"}}
+	if _, err := e.r.Reconcile(context.Background(), req); err != nil {
+		e.t.Fatal(err)
+	}
+	cm := &corev1.ConfigMap{}
+	e.get("ha-configuration", cm)
+	cfg = &hav1.HomeAssistantConfiguration{}
+	e.get("cfg", cfg)
+	return cm.Data[configurationYamlKey], cm.Annotations[configHashAnnotationKey], cfg
+}
+
+// deliverThroughAPI brings the environment to the state every outage test
+// starts from: http: delivered through the API and absent from the file.
+func (e *httpOutageEnv) deliverThroughAPI() (file, restartHash string) {
+	e.t.Helper()
+	e.setReady(true)
+	file, restartHash, cfg := e.reconcile()
+	if cfg.Status.HTTPConfigSource != hav1.HTTPConfigSourceAPI || strings.Contains(file, "http:") {
+		e.t.Fatalf("setup: source = %q, file:\n%s", cfg.Status.HTTPConfigSource, file)
+	}
+	return file, restartHash
+}
+
+// A reconcile while Home Assistant is down must not put http: back into the
+// file: that would change the hash and roll the pod once more.
+func TestReconcile_HTTPStaysOnAPIPathWhileDown(t *testing.T) {
+	e := newHTTPOutageEnv(t)
+	wantFile, wantHash := e.deliverThroughAPI()
+
+	e.setReady(false)
+	e.reconcile()
+	file, hash, cfg := e.reconcile() // twice: every retry while down must be a no-op
+	if file != wantFile {
+		t.Errorf("generated file changed while Home Assistant was down:\n%s", file)
+	}
+	if hash != wantHash {
+		t.Errorf("restart requested while Home Assistant was down: hash %q -> %q", wantHash, hash)
+	}
+	if c := condOf(cfg); c == nil || c.Status != metav1.ConditionUnknown || c.Reason != reasonHTTPConfigWaiting {
+		t.Errorf("condition while down = %+v", c)
+	}
+
+	e.setReady(true)
+	file, hash, cfg = e.reconcile()
+	if file != wantFile || hash != wantHash {
+		t.Errorf("recovery changed the file or requested a restart: hash %q -> %q\n%s", wantHash, hash, file)
+	}
+	if c := condOf(cfg); c == nil || c.Reason != reasonHTTPConfigApplied {
+		t.Errorf("condition after recovery = %+v", c)
+	}
+}
+
+// With no channel known yet, http: stays in the file so Home Assistant can read
+// it on its first start.
+func TestReconcile_HTTPStaysInFileOnFirstInstall(t *testing.T) {
+	e := newHTTPOutageEnv(t)
+	file, _, cfg := e.reconcile()
+	if !strings.Contains(file, "ip_ban_enabled: true") {
+		t.Fatalf("http: missing before the first probe:\n%s", file)
+	}
+	if cfg.Status.HTTPConfigSource != "" {
+		t.Fatalf("source = %q before the first probe", cfg.Status.HTTPConfigSource)
+	}
+}
+
+// A downgrade to a Home Assistant without the API gets http: back, with the
+// restart it needs, as soon as the probe answers.
+func TestReconcile_HTTPReturnsToFileAfterDowngrade(t *testing.T) {
+	e := newHTTPOutageEnv(t)
+	_, apiHash := e.deliverThroughAPI()
+
+	e.setReady(false)
+	e.reconcile()
+	e.m.noAPI = true
+	e.setReady(true)
+
+	file, hash, cfg := e.reconcile()
+	if !strings.Contains(file, "ip_ban_enabled: true") {
+		t.Errorf("http: not restored after the downgrade:\n%s", file)
+	}
+	if hash == apiHash {
+		t.Errorf("no restart requested, so the restored http: would not take effect")
+	}
+	if cfg.Status.HTTPConfigSource != hav1.HTTPConfigSourceYAML {
+		t.Errorf("source = %q", cfg.Status.HTTPConfigSource)
+	}
+}
+
+// An include cannot be delivered through the API, so it goes into the file even
+// when the API was the last known channel.
+func TestReconcile_HTTPIncludeWrittenWhileDown(t *testing.T) {
+	e := newHTTPOutageEnv(t)
+	e.deliverThroughAPI()
+
+	e.setReady(false)
+	e.setConfiguration("logger:\n  default: info\nhttp: !include http.yaml\n")
+	if file, _, _ := e.reconcile(); !strings.Contains(file, "http: !include http.yaml") {
+		t.Fatalf("include missing from the file:\n%s", file)
+	}
+}
+
+// An external edit made while Home Assistant is down is reverted without http:,
+// and still restarts: Home Assistant may start with the edited file.
+func TestReconcile_ExternalEditRevertedWhileDown(t *testing.T) {
+	for name, edit := range map[string]string{
+		"http added":            "http:\n  ip_ban_enabled: false\n",
+		"other section changed": "recorder:\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newHTTPOutageEnv(t)
+			wantFile, _ := e.deliverThroughAPI()
+
+			e.setReady(false)
+			cm := &corev1.ConfigMap{}
+			e.get("ha-configuration", cm)
+			cm.Data[configurationYamlKey] += edit
+			delete(cm.Annotations, configHashAnnotationKey)
+			e.update(cm)
+
+			file, hash, _ := e.reconcile()
+			if file != wantFile {
+				t.Errorf("external edit not reverted:\n%s", file)
+			}
+			if hash == "" {
+				t.Errorf("no restart requested after reverting the edit")
+			}
+		})
+	}
+}
+
+// Keeping http: out of the file must not hide a change elsewhere in it.
+func TestReconcile_OtherChangeWhileDownStillRestarts(t *testing.T) {
+	e := newHTTPOutageEnv(t)
+	_, apiHash := e.deliverThroughAPI()
+
+	e.setReady(false)
+	e.setConfiguration(inlineHTTPConfig + "prometheus:\n")
+	file, hash, _ := e.reconcile()
+	if !strings.Contains(file, "prometheus:") || strings.Contains(file, "http:") {
+		t.Errorf("unexpected file:\n%s", file)
+	}
+	if hash == apiHash {
+		t.Errorf("restart for the new section was not requested")
+	}
+}
+
+// Upgrading the operator while a previous version's http: is in the file of a
+// Home Assistant on the API removes it without another restart.
+func TestReconcile_LeftoverHTTPRemovedWhileDownWithoutRestart(t *testing.T) {
+	e := newHTTPOutageEnv(t)
+	wantFile, wantHash := e.deliverThroughAPI()
+
+	e.setReady(false)
+	cm := &corev1.ConfigMap{}
+	e.get("ha-configuration", cm)
+	cm.Data[configurationYamlKey] = "http:\n  ip_ban_enabled: true\n" + wantFile
+	e.update(cm)
+	cfg := &hav1.HomeAssistantConfiguration{}
+	e.get("cfg", cfg)
+	cfg.Status.ConfigHash = "hash-of-the-file-with-http"
+	if err := e.r.Status().Update(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	file, hash, _ := e.reconcile()
+	if file != wantFile {
+		t.Errorf("leftover http: not removed:\n%s", file)
+	}
+	if hash != wantHash {
+		t.Errorf("removing the leftover requested a restart: hash %q -> %q", wantHash, hash)
 	}
 }
