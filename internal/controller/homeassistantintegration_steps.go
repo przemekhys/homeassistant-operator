@@ -43,7 +43,9 @@ import (
 // This file holds the reconcile path of integrations that set spec.steps. It is
 // separate from the single-step path because it follows stricter rules: only
 // entries created by the operator are replaced or deleted, failed flows back off,
-// and a flow whose outcome is unknown is not repeated.
+// and a flow whose outcome is unknown is not repeated. Changing an entry in place
+// follows the same rules for every integration and also uses stepsReconcile; see
+// homeassistantintegration_reconfigure.go.
 
 const (
 	// flowRetryMin is the delay after the first failed flow, and between checks
@@ -121,23 +123,24 @@ func (a flowAnswers) hash(domain string) string {
 // resolveSteps resolves the values of every spec.steps entry.
 func (r *HomeAssistantIntegrationReconciler) resolveSteps(
 	ctx context.Context, integration *hav1.HomeAssistantIntegration,
-) (flowAnswers, error) {
-	answers := flowAnswers{steps: make(map[string]flowAnswer, len(integration.Spec.Steps))}
+) (map[string]flowAnswer, error) {
+	answers := make(map[string]flowAnswer, len(integration.Spec.Steps))
 	for _, step := range integration.Spec.Steps {
 		values, files, fp, err := r.resolveConfiguration(ctx, integration.Namespace, step.Configuration)
 		if err != nil {
-			return flowAnswers{}, fmt.Errorf("step %q: %w", step.StepID, err)
+			return nil, fmt.Errorf("step %q: %w", step.StepID, err)
 		}
 		answer := flowAnswer{values: values, files: files, fingerprint: fp}
 		if step.MenuOption != nil {
 			answer.menuOption = *step.MenuOption
 		}
-		answers.steps[step.StepID] = answer
+		answers[step.StepID] = answer
 	}
 	return answers, nil
 }
 
-// stepsReconcile carries the inputs of one reconcile of an integration with spec.steps.
+// stepsReconcile carries the inputs of one reconcile of an integration with spec.steps,
+// or of one that changes its config entry in place.
 type stepsReconcile struct {
 	r           *HomeAssistantIntegrationReconciler
 	integration *hav1.HomeAssistantIntegration
@@ -155,28 +158,34 @@ type stepsReconcile struct {
 	uploadedIDs []string
 	// submitted is set once the status records that a step may have been submitted.
 	submitted bool
+	// appliedBefore is the applied configuration from before that, while the entry is
+	// changed in place. It is valid again if Home Assistant did not apply the change.
+	appliedBefore *hav1.IntegrationAppliedConfiguration
 }
 
-// reconcileSteps converges an integration that sets spec.steps.
-func (r *HomeAssistantIntegrationReconciler) reconcileSteps(
-	ctx context.Context,
+func (r *HomeAssistantIntegrationReconciler) newStepsReconcile(
 	integration *hav1.HomeAssistantIntegration,
 	haClient *haclient.Client,
 	token string,
 	answers flowAnswers,
-) (ctrl.Result, error) {
+	configHash string,
+) *stepsReconcile {
 	submitTimeout := r.FlowSubmitTimeout
 	if submitTimeout == 0 {
 		submitTimeout = flowSubmitTimeout
 	}
-	s := &stepsReconcile{
+	return &stepsReconcile{
 		r: r, integration: integration, haClient: haClient, token: token, answers: answers,
 		submitClient: haClient.ForSlowRequests(submitTimeout),
-		configHash:   answers.hash(integration.Spec.Domain), generation: integration.Generation,
+		configHash:   configHash, generation: integration.Generation,
 		answered: make(map[string]bool),
 	}
+}
+
+// reconcileSteps converges an integration that sets spec.steps.
+func (s *stepsReconcile) reconcileSteps(ctx context.Context) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
-	status := &integration.Status
+	status := &s.integration.Status
 
 	if status.EntryID == "" {
 		if result, held, err := s.holdForLastAttempt(ctx); held {
@@ -184,7 +193,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcileSteps(
 		}
 	}
 
-	entries, err := haClient.ListConfigEntries(ctx, token)
+	entries, err := s.haClient.ListConfigEntries(ctx, s.token)
 	if err != nil {
 		log.Error(err, "Failed to list config entries, will retry")
 		return s.notReady(ctx, reasonIntegrationHANotReady,
@@ -192,24 +201,24 @@ func (r *HomeAssistantIntegrationReconciler) reconcileSteps(
 	}
 
 	if status.EntryID != "" {
-		switch {
-		case !slices.ContainsFunc(entries, func(entry haclient.ConfigEntry) bool { return entry.EntryID == status.EntryID }):
-			log.Info("Config entry no longer exists in HA", "entryID", status.EntryID)
+		entryID := status.EntryID
+		isCurrent := func(entry haclient.ConfigEntry) bool { return entry.EntryID == entryID }
+		if index := slices.IndexFunc(entries, isCurrent); index < 0 {
+			log.Info("Config entry no longer exists in HA", "entryID", entryID)
 			// The operator may have deleted it itself without being able to record that.
 			s.forgetEntry()
-		case status.ConfigHash == s.configHash:
-			return s.ready(ctx, reasonIntegrationConfigured, "Integration is configured and active")
-		case status.EntryOrigin != hav1.IntegrationEntryCreated:
-			return s.notReady(ctx, reasonAdoptedEntryKept, fmt.Sprintf(
-				"Configuration changed, but config entry %s was not created by the operator and is left as it is. "+
-					"Delete it in Home Assistant to let the operator create a new one, or revert the change",
-				status.EntryID), entryRecheckInterval)
-		default:
-			removedID := status.EntryID
-			if result, stop, err := s.removeReplacedEntry(ctx); stop {
+		} else {
+			obstacle, result, err := s.updateEntry(ctx, entries[index])
+			if obstacle == "" {
 				return result, err
 			}
-			entries = slices.DeleteFunc(entries, func(entry haclient.ConfigEntry) bool { return entry.EntryID == removedID })
+			if status.EntryOrigin != hav1.IntegrationEntryCreated {
+				return s.keepAdoptedEntry(ctx, obstacle)
+			}
+			if result, stop, err := s.removeReplacedEntry(ctx, obstacle); stop {
+				return result, err
+			}
+			entries = slices.DeleteFunc(entries, isCurrent)
 		}
 	}
 
@@ -266,20 +275,26 @@ func (s *stepsReconcile) holdForLastAttempt(ctx context.Context) (ctrl.Result, b
 			return ctrl.Result{}, false, nil
 		}
 	}
+	if s.integration.Status.EntryID != "" && (wait == 0 || wait > entryRecheckInterval) {
+		wait = entryRecheckInterval // to notice when the user deletes the entry
+	}
 	s.setConditions(metav1.ConditionFalse, attempt.Reason, attempt.Message)
 	result, err := s.save(ctx, ctrl.Result{RequeueAfter: wait})
 	return result, true, err
 }
 
-// forgetEntry clears an entry that is gone from Home Assistant. The attempt keeps
-// that fact, so that the message of a later failure can mention it.
+// forgetEntry clears an entry that is gone from Home Assistant. A new attempt keeps
+// that fact, so that the message of a later failure can mention it. The old attempt was
+// about changing the entry.
 func (s *stepsReconcile) forgetEntry() {
-	s.integration.Status.EntryID, s.integration.Status.EntryOrigin = "", ""
+	status := &s.integration.Status
+	status.EntryID, status.EntryOrigin, status.AppliedConfiguration, status.FlowAttempt = "", "", nil, nil
 	s.currentAttempt().PreviousEntryRemoved = true
 }
 
 // removeReplacedEntry deletes the entry the operator created for an older configuration.
-func (s *stepsReconcile) removeReplacedEntry(ctx context.Context) (ctrl.Result, bool, error) {
+// The obstacle tells why the entry cannot be changed in place.
+func (s *stepsReconcile) removeReplacedEntry(ctx context.Context, obstacle string) (ctrl.Result, bool, error) {
 	status := &s.integration.Status
 	log := logf.FromContext(ctx)
 	log.Info("Configuration changed, removing old config entry",
@@ -296,7 +311,7 @@ func (s *stepsReconcile) removeReplacedEntry(ctx context.Context) (ctrl.Result, 
 	if result, err := s.save(ctx, ctrl.Result{}); err != nil || result.RequeueAfter > 0 {
 		return result, true, err
 	}
-	s.emit(corev1.EventTypeNormal, eventIntegrationReconfigured, "Configuration changed, re-creating config entry")
+	s.emit(corev1.EventTypeNormal, eventIntegrationReconfigured, replacingMessage(obstacle))
 	return ctrl.Result{}, false, nil
 }
 
@@ -356,6 +371,9 @@ type flowFailure struct {
 	// Assistant or it was lost. It says nothing about the configuration and does not
 	// lengthen the backoff.
 	unreachable bool
+	// refused marks values for an existing entry that reached Home Assistant and were
+	// not applied. The entry is not replaced afterwards.
+	refused bool
 }
 
 func stepFailure(format string, args ...interface{}) *flowFailure {
@@ -553,6 +571,10 @@ func (s *stepsReconcile) fail(ctx context.Context, failure *flowFailure) (ctrl.R
 		attempt.Failures++
 		delay = flowRetryDelay(attempt.Failures)
 	}
+	attempt.Refused = attempt.Refused || failure.refused
+	if s.submitted && s.integration.Status.EntryID != "" {
+		s.integration.Status.AppliedConfiguration = s.appliedBefore
+	}
 	message := failure.message
 	if attempt.PreviousEntryRemoved {
 		message += ". The previous config entry has already been removed"
@@ -592,8 +614,12 @@ func (s *stepsReconcile) outcomeUnknown(ctx context.Context, what string) (ctrl.
 }
 
 func (s *stepsReconcile) unknownMessage(what string) string {
-	message := fmt.Sprintf("%s. Check whether Home Assistant has a new %s config entry; "+
-		"the operator does not continue until the spec or a referenced Secret changes", what, s.integration.Spec.Domain)
+	check := fmt.Sprintf("Home Assistant has a new %s config entry", s.integration.Spec.Domain)
+	if entryID := s.integration.Status.EntryID; entryID != "" {
+		check = fmt.Sprintf("config entry %s has the new configuration in Home Assistant", entryID)
+	}
+	message := fmt.Sprintf("%s. Check whether %s; "+
+		"the operator does not continue until the spec or a referenced Secret changes", what, check)
 	if s.currentAttempt().PreviousEntryRemoved {
 		message += ". The previous config entry has already been removed"
 	}
@@ -602,6 +628,7 @@ func (s *stepsReconcile) unknownMessage(what string) string {
 
 func (s *stepsReconcile) ready(ctx context.Context, reason, message string) (ctrl.Result, error) {
 	s.integration.Status.ConfigHash = s.configHash
+	s.integration.Status.AppliedConfiguration = s.wantedConfiguration()
 	s.integration.Status.FlowAttempt = nil
 	s.setConditions(metav1.ConditionTrue, reason, message)
 	return s.save(ctx, ctrl.Result{})

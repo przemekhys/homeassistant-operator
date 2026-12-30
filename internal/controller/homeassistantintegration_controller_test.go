@@ -50,6 +50,7 @@ var _ = Describe("HomeAssistantIntegration Controller", func() {
 		mockServer     *httptest.Server
 		flowRequests   chan string
 		deleteRequests chan string
+		listedEntries  []haclient.ConfigEntry
 	)
 
 	reconcileIntegration := func(name string) (reconcile.Result, error) {
@@ -89,6 +90,7 @@ var _ = Describe("HomeAssistantIntegration Controller", func() {
 	BeforeEach(func() {
 		flowRequests = make(chan string, 20)
 		deleteRequests = make(chan string, 20)
+		listedEntries = nil
 
 		// Start mock HA server
 		mockServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +98,7 @@ var _ = Describe("HomeAssistantIntegration Controller", func() {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/api/config/config_entries/entry":
 				// ListConfigEntries — return empty list by default
-				_ = json.NewEncoder(w).Encode([]haclient.ConfigEntry{})
+				_ = json.NewEncoder(w).Encode(append([]haclient.ConfigEntry{}, listedEntries...))
 
 			case r.Method == http.MethodPost && r.URL.Path == "/api/config/config_entries/flow":
 				// StartConfigFlow — return a create_entry response immediately (zero-config style)
@@ -115,6 +117,7 @@ var _ = Describe("HomeAssistantIntegration Controller", func() {
 
 			case r.Method == http.MethodDelete:
 				deleteRequests <- r.URL.Path
+				listedEntries = nil
 				w.WriteHeader(http.StatusOK)
 
 			default:
@@ -831,7 +834,7 @@ var _ = Describe("HomeAssistantIntegration Controller", func() {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/config/config_entries/entry":
-					_ = json.NewEncoder(w).Encode([]haclient.ConfigEntry{})
+					_ = json.NewEncoder(w).Encode(append([]haclient.ConfigEntry{}, listedEntries...))
 				case r.Method == http.MethodPost && r.URL.Path == "/api/config/config_entries/flow":
 					_ = json.NewEncoder(w).Encode(map[string]interface{}{
 						"flow_id": "flow-file-rotation", "type": "form",
@@ -856,6 +859,7 @@ var _ = Describe("HomeAssistantIntegration Controller", func() {
 					})
 				case r.Method == http.MethodDelete:
 					deleteRequests <- r.URL.Path
+					listedEntries = nil
 					w.WriteHeader(http.StatusOK)
 				default:
 					http.NotFound(w, r)
@@ -875,6 +879,7 @@ var _ = Describe("HomeAssistantIntegration Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: secret.Name, Namespace: namespace}, secret)).To(Succeed())
 			secret.Data["client.crt"] = []byte("rotated-certificate")
 			Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+			listedEntries = []haclient.ConfigEntry{{EntryID: entryID, Domain: "mqtt", State: "loaded"}}
 			entryID = "file-entry-rotated"
 
 			_, err := reconcileIntegration(integration.Name)
@@ -1167,6 +1172,9 @@ var _ = Describe("HomeAssistantIntegration Controller", func() {
 				"broker": {Value: ptr.To("new-broker.svc")},
 			}
 			Expect(k8sClient.Update(ctx, updated)).To(Succeed())
+
+			// HA lists the entry without supports_reconfigure, as releases without that field do
+			listedEntries = []haclient.ConfigEntry{{EntryID: "test-entry-id-001", Domain: "recorder", State: "loaded"}}
 
 			// Reconcile with new spec: hash changed → delete old entry → new flow
 			_, err := reconcileIntegration("int-reconfig")

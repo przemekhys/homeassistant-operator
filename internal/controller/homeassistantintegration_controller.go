@@ -59,6 +59,7 @@ const (
 	reasonConfigFlowOutcomeUnknown     = "ConfigFlowOutcomeUnknown"
 	reasonAdoptionAmbiguous            = "AdoptionAmbiguous"
 	reasonAdoptedEntryKept             = "AdoptedEntryKept"
+	reasonReconfigureRejected          = "ReconfigureRejected"
 
 	// Event reasons
 	eventIntegrationConfigured   = "IntegrationConfigured"
@@ -179,56 +180,56 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 	fp.domain = integration.Spec.Domain
 	configHash := r.calculateConfigHash(fp)
 
+	answers := flowAnswers{first: flowAnswer{values: resolvedConfig, files: pendingFiles, fingerprint: fp}}
+
 	// --- MULTI-STEP CONFIG FLOW ---
 	if len(integration.Spec.Steps) > 0 {
-		answers, stepsErr := r.resolveSteps(ctx, integration)
-		if stepsErr != nil {
+		var stepsErr error
+		if answers.steps, stepsErr = r.resolveSteps(ctx, integration); stepsErr != nil {
 			log.Error(stepsErr, "Failed to resolve step configuration values")
 			return r.setFailedCondition(ctx, integration, reasonSecretResolutionFailed,
 				fmt.Sprintf("Failed to resolve configuration: %v", stepsErr), 30*time.Second)
 		}
-		answers.first = flowAnswer{values: resolvedConfig, files: pendingFiles, fingerprint: fp}
-		return r.reconcileSteps(ctx, integration, haClient, token, answers)
-	}
-	integration.Status.FlowAttempt = nil
-
-	// --- RECONFIGURATION ---
-	// If config changed and we already have an entry, delete it and start fresh
-	if integration.Status.EntryID != "" && integration.Status.ConfigHash != configHash {
-		log.Info("Configuration changed, removing old config entry",
-			"entryID", integration.Status.EntryID,
-			"oldHash", integration.Status.ConfigHash,
-			"newHash", configHash)
-		if delErr := haClient.RemoveConfigEntry(ctx, token, integration.Status.EntryID); delErr != nil {
-			log.Error(delErr, "Failed to remove old config entry")
-			r.emitEvent(integration, corev1.EventTypeWarning, eventIntegrationFailed,
-				fmt.Sprintf("Failed to remove old config entry: %v", delErr))
-			return r.setFailedCondition(ctx, integration, reasonConfigFlowFailed,
-				fmt.Sprintf("Failed to remove old config entry: %v", delErr), 30*time.Second)
-		}
-		integration.Status.EntryID = ""
-		integration.Status.EntryOrigin = ""
-		r.emitEvent(integration, corev1.EventTypeNormal, eventIntegrationReconfigured,
-			"Configuration changed, re-creating config entry")
+		return r.newStepsReconcile(
+			integration, haClient, token, answers, answers.hash(integration.Spec.Domain)).reconcileSteps(ctx)
 	}
 
-	// --- VERIFY EXISTING ENTRY ---
+	// --- EXISTING ENTRY ---
+	update := r.newStepsReconcile(integration, haClient, token, answers, configHash)
+	applied := update.wantedConfiguration()
 	if integration.Status.EntryID != "" {
-		exists, verifyErr := r.verifyEntryExists(ctx, haClient, token, integration.Status.EntryID)
+		entry, verifyErr := r.findEntry(ctx, haClient, token, integration.Status.EntryID)
 		if verifyErr != nil {
 			log.Error(verifyErr, "Failed to verify config entry existence, will retry")
 			return r.setFailedCondition(ctx, integration, reasonIntegrationHANotReady,
 				fmt.Sprintf("Failed to verify config entry: %v", verifyErr), 30*time.Second)
-		} else if !exists {
-			log.Info("Config entry no longer exists in HA, will re-create", "entryID", integration.Status.EntryID)
-			integration.Status.EntryID = ""
-			integration.Status.EntryOrigin = ""
-		} else {
-			// Entry exists and config hasn't changed — idempotent, update status
-			return r.setReadyCondition(ctx, integration, reasonIntegrationConfigured,
-				"Integration is configured and active", configHash)
 		}
+		if entry == nil {
+			log.Info("Config entry no longer exists in HA, will re-create", "entryID", integration.Status.EntryID)
+		} else {
+			obstacle, result, updateErr := update.updateEntry(ctx, *entry)
+			if obstacle == "" {
+				return result, updateErr
+			}
+			// The change is not possible in place, so delete the entry and start fresh
+			log.Info("Configuration changed, removing old config entry",
+				"entryID", integration.Status.EntryID,
+				"oldHash", integration.Status.ConfigHash,
+				"newHash", configHash)
+			if delErr := haClient.RemoveConfigEntry(ctx, token, integration.Status.EntryID); delErr != nil {
+				log.Error(delErr, "Failed to remove old config entry")
+				r.emitEvent(integration, corev1.EventTypeWarning, eventIntegrationFailed,
+					fmt.Sprintf("Failed to remove old config entry: %v", delErr))
+				return r.setFailedCondition(ctx, integration, reasonConfigFlowFailed,
+					fmt.Sprintf("Failed to remove old config entry: %v", delErr), 30*time.Second)
+			}
+			r.emitEvent(integration, corev1.EventTypeNormal, eventIntegrationReconfigured, replacingMessage(obstacle))
+		}
+		integration.Status.EntryID = ""
+		integration.Status.EntryOrigin = ""
+		integration.Status.AppliedConfiguration = nil
 	}
+	integration.Status.FlowAttempt = nil
 
 	// --- ADOPT or CREATE ---
 	// Check if integration is already configured in HA (e.g. configured via UI)
@@ -253,7 +254,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 		integration.Status.EntryID = entryID
 		integration.Status.EntryOrigin = hav1.IntegrationEntryAdopted
 		return r.setReadyCondition(ctx, integration, reasonAlreadyConfigured,
-			fmt.Sprintf("Adopted existing %s integration", integration.Spec.Domain), configHash)
+			fmt.Sprintf("Adopted existing %s integration", integration.Spec.Domain), applied)
 	}
 
 	// --- START CONFIG FLOW ---
@@ -272,7 +273,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 			return r.setFailedCondition(ctx, integration, reasonFileFieldInvalid,
 				"Config flow completed before file fields could be verified", 30*time.Second)
 		}
-		return r.handleCreateEntry(ctx, integration, configHash, flowResp, log)
+		return r.handleCreateEntry(ctx, integration, applied, flowResp, log)
 	}
 
 	// If flow aborted — only adopt when reason is "already_configured"
@@ -298,7 +299,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 		integration.Status.EntryID = entryID
 		integration.Status.EntryOrigin = hav1.IntegrationEntryAdopted
 		return r.setReadyCondition(ctx, integration, reasonAlreadyConfigured,
-			fmt.Sprintf("Adopted existing %s integration", integration.Spec.Domain), configHash)
+			fmt.Sprintf("Adopted existing %s integration", integration.Spec.Domain), applied)
 	}
 
 	// --- SUBMIT CONFIG FLOW ---
@@ -323,7 +324,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 				fmt.Sprintf("Failed to submit config flow: %v", submitErr), 30*time.Second)
 		}
 		if submitResp.Type == "create_entry" {
-			return r.handleCreateEntry(ctx, integration, configHash, submitResp, log)
+			return r.handleCreateEntry(ctx, integration, applied, submitResp, log)
 		}
 
 		// Generic Camera validates the stream and then requires an explicit
@@ -339,7 +340,7 @@ func (r *HomeAssistantIntegrationReconciler) reconcile(ctx context.Context, req 
 					fmt.Sprintf("Failed to confirm Generic Camera config flow: %v", confirmErr), 30*time.Second)
 			}
 			if confirmResp.Type == "create_entry" {
-				return r.handleCreateEntry(ctx, integration, configHash, confirmResp, log)
+				return r.handleCreateEntry(ctx, integration, applied, confirmResp, log)
 			}
 			cleanupUploadedFiles(ctx, haClient, token, uploadedIDs)
 			r.emitEvent(integration, corev1.EventTypeWarning, eventIntegrationFailed,
@@ -426,7 +427,7 @@ func (r *HomeAssistantIntegrationReconciler) handleDeletion(
 func (r *HomeAssistantIntegrationReconciler) handleCreateEntry(
 	ctx context.Context,
 	integration *hav1.HomeAssistantIntegration,
-	configHash string,
+	applied *hav1.IntegrationAppliedConfiguration,
 	flowResp *haclient.FlowResponse,
 	log interface{ Info(string, ...interface{}) },
 ) (ctrl.Result, error) {
@@ -437,7 +438,7 @@ func (r *HomeAssistantIntegrationReconciler) handleCreateEntry(
 		r.emitEvent(integration, corev1.EventTypeNormal, eventIntegrationConfigured,
 			fmt.Sprintf("Integration %s configured (entry_id unknown)", integration.Spec.Domain))
 		return r.setReadyCondition(ctx, integration, reasonIntegrationConfigured,
-			fmt.Sprintf("Integration %s configured via config flow", integration.Spec.Domain), configHash)
+			fmt.Sprintf("Integration %s configured via config flow", integration.Spec.Domain), applied)
 	}
 
 	log.Info("Integration configured via config flow",
@@ -448,7 +449,7 @@ func (r *HomeAssistantIntegrationReconciler) handleCreateEntry(
 	integration.Status.EntryID = entryResult.EntryID
 	integration.Status.EntryOrigin = hav1.IntegrationEntryCreated
 	return r.setReadyCondition(ctx, integration, reasonIntegrationConfigured,
-		fmt.Sprintf("Integration %s configured via config flow", integration.Spec.Domain), configHash)
+		fmt.Sprintf("Integration %s configured via config flow", integration.Spec.Domain), applied)
 }
 
 // configFingerprint holds non-sensitive identifiers used to compute the config hash.
@@ -647,22 +648,22 @@ func sortStrings(s []string) {
 	}
 }
 
-// verifyEntryExists checks if the given entry ID still exists in HA
-func (r *HomeAssistantIntegrationReconciler) verifyEntryExists(
+// findEntry returns the config entry with the given ID, or nil if HA does not have it
+func (r *HomeAssistantIntegrationReconciler) findEntry(
 	ctx context.Context,
 	haClient *haclient.Client,
 	token, entryID string,
-) (bool, error) {
+) (*haclient.ConfigEntry, error) {
 	entries, err := haClient.ListConfigEntries(ctx, token)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	for _, e := range entries {
-		if e.EntryID == entryID {
-			return true, nil
+	for i := range entries {
+		if entries[i].EntryID == entryID {
+			return &entries[i], nil
 		}
 	}
-	return false, nil
+	return nil, nil
 }
 
 // findEntryID finds the first entry ID for the given domain
@@ -687,11 +688,13 @@ func (r *HomeAssistantIntegrationReconciler) findEntryID(
 func (r *HomeAssistantIntegrationReconciler) setReadyCondition(
 	ctx context.Context,
 	integration *hav1.HomeAssistantIntegration,
-	reason, message, configHash string,
+	reason, message string,
+	applied *hav1.IntegrationAppliedConfiguration,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 	evaluatedGeneration := integration.Generation
-	integration.Status.ConfigHash = configHash
+	integration.Status.ConfigHash = applied.ConfigHash
+	integration.Status.AppliedConfiguration = applied
 	integration.Status.ObservedGeneration = evaluatedGeneration
 	integration.Status.LastError = ""
 	setReadyTransition(&integration.Status.Conditions,

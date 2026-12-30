@@ -276,10 +276,11 @@ starts.
 |--------|---------|
 | `IntegrationConfigured` | The config flow completed and an entry was created |
 | `AlreadyConfigured` | The integration already existed; the operator adopted its entry without reconfiguring |
-| `ConfigFlowFailed` | Home Assistant's config flow returned an error, or asked for a step the spec does not answer; `message` names the step |
-| `ConfigFlowOutcomeUnknown` | Only with `spec.steps`: a step was submitted but the result was not received. The operator waits for a change to the spec or a referenced Secret |
+| `ConfigFlowFailed` | Home Assistant's config flow returned an error, or asked for a step the spec does not answer; `message` names the step. Also when an existing entry could not be opened for a change; the entry is kept |
+| `ReconfigureRejected` | Home Assistant received a change to an existing entry and did not apply it, for example because the values belong to a different device. The entry keeps its previous configuration |
+| `ConfigFlowOutcomeUnknown` | A step was submitted but the result was not received: with `spec.steps` when creating an entry, and for every resource when changing one. The operator waits for a change to the spec or a referenced Secret |
 | `AdoptionAmbiguous` | Only with `spec.steps`: several existing entries could be adopted, so none is |
-| `AdoptedEntryKept` | Only with `spec.steps`: the configuration changed, but the operator did not create the entry and leaves it in place |
+| `AdoptedEntryKept` | Only with `spec.steps`: the configuration changed in a way that needs a new entry, but the operator did not create the existing one and leaves it as it is |
 | `FileFieldInvalid` | A `fileSecretKeyRef` is set for a field that does not accept a file |
 | `FileUploadFailed` | Home Assistant did not accept an uploaded file |
 | `SecretResolutionFailed` | A Secret reference or `jsonValue` in `spec.configuration` or `spec.steps` could not be resolved |

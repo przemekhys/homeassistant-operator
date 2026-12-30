@@ -149,7 +149,9 @@ flowchart TD
     D -->|ready| F[Resolve config values]
     F --> G{entryID in status?}
     G -->|yes, hash unchanged| H[Verify entry exists → Done]
-    G -->|yes, hash changed| I[RemoveConfigEntry → clear entryID → restart flow]
+    G -->|yes, hash changed| M{reconfigure form has the changed fields?}
+    M -->|yes| N[Submit reconfigure flow → same entryID → Done]
+    M -->|no| I[RemoveConfigEntry → clear entryID → restart flow]
     G -->|no| J{integration exists in HA?}
     J -->|yes| K[Adopt: save entryID → Done]
     J -->|no| L[StartConfigFlow → SubmitConfigFlow → save entryID]
@@ -169,6 +171,23 @@ that answers every step of the flow and follows stricter rules:
   sets up the new entry before it answers the last step.
 - The entries that other resources hold are read from the API server, not the cache, so
   two resources created together do not adopt the same entry.
+
+Changing an entry in place (`homeassistantintegration_reconfigure.go`) works the same for
+every resource, with or without `spec.steps`:
+
+- `status.appliedConfiguration` records a fingerprint per field, so the operator knows which
+  fields a change affects. For a Secret that is its name, key and `resourceVersion`; for
+  another value an HMAC keyed with the Home Assistant API token, because someone may have
+  put a password in `value`. A resource from an older operator gets the record at its next
+  reconcile, without contact with the flow API.
+- An entry is only replaced on clear evidence: Home Assistant shows a form that does not fit,
+  or reports `supports_reconfigure: false` for an entry whose setup it has tried. In other states
+  the flag is also false when Home Assistant has not loaded the integration.
+- Before the submit, the fingerprints of the changed fields are cleared. They come back
+  with the result. If that never arrives, the operator does not assume that the entry is up
+  to date, even if the spec returns to the old `configHash`.
+- `status.flowAttempt.refused` remembers that Home Assistant received the values, so a
+  later retry cannot replace the entry for the same change.
 
 ### HomeAssistantFloor / Label / Area
 

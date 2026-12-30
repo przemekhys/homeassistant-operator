@@ -383,6 +383,7 @@ Job timeouts are failure budgets, not measured durations.
 | 6 | `HomeAssistantScript` | PUT to REST API, reload, DELETE via finalizer |
 | 7 | `HomeAssistantIntegration` | Config Flow started, `entryID` stored in status |
 | 7b | `HomeAssistantIntegration` (`steps`) | Menu and form answered by `spec.steps`; the config entry exists in HA, and is gone after deleting the resource |
+| 7c | `HomeAssistantIntegration` (in place) | A changed field keeps the entry ID, for a created and an adopted entry; a refused value keeps the entry; a field that is not in the reconfigure form replaces it |
 | 8 | `HomeAssistantFloor` | Created via WebSocket registry API, deleted |
 | 9 | `HomeAssistantLabel` | Created via WebSocket registry API, deleted |
 | 10 | `HomeAssistantArea` | Created via WebSocket registry API, deleted |
