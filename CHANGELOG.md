@@ -8,10 +8,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`HomeAssistantIntegration` changes config entries in place.** When the spec or a
+  referenced Secret changes, the operator uses the integration's reconfigure flow if its
+  form contains every changed field, so the entry keeps its ID, devices and entities. This
+  applies to all resources, with and without `spec.steps`, and to adopted entries. Otherwise
+  the entry is replaced as before. If Home Assistant refuses the new values, for example
+  because they belong to a different device, the entry keeps its previous configuration and the
+  resource reports `ReconfigureRejected`. The new `status.appliedConfiguration` records which
+  fields were applied, without their values. Upgrading changes no config entry.
+
 ### Fixed
 
 - **Home Assistant no longer restarts a second time when the configuration is reconciled while it is down.** On Home Assistant 2026.8+ the operator put `http:` back into `configuration.yaml` whenever it could not reach Home Assistant, which changed the config hash and rolled the pod again. It now keeps `http:` out of the file while `status.httpConfigSource` is `Api`.
 - **The operator no longer takes minutes to become ready on a first install.** With the self-managed webhook certificate, readiness waited until the kubelet had added the new certificate Secret to the running pod and the certificate library had found the file, which it looks for with a doubling delay. The webhook now serves the certificate directly from the Secret, and the pod is ready once the CA is in the webhook configuration.
+
+## [v1.9.1] - 2026-12-30
+
+### Security
+
+- Updated the indirect OpenTelemetry Go OTLP trace exporter dependencies from
+  v1.46.0 to v1.48.0. The update addresses upstream vulnerabilities involving
+  loss of trace batches with invalid UTF-8
+  ([CVE-2026-162188](https://github.com/advisories/GHSA-49pp-h3pg-v763)),
+  possible disclosure of malformed exporter header values in logs
+  ([CVE-2026-162195](https://github.com/advisories/GHSA-g3pw-h497-xqr9)),
+  and a retry timeout bypass that can block exports
+  ([CVE-2026-162186](https://github.com/advisories/GHSA-fjhj-hvgg-j937)).
+  Exploitability depends on the application's configuration and use of the
+  affected exporters.
 
 ## [v1.9.0] - 2026-12-29
 
@@ -26,14 +52,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   created are replaced or deleted, and a flow whose outcome is unknown is not
   repeated until the spec or a referenced Secret changes. Resources without
   `spec.steps` keep their behaviour and config hash.
-- **`HomeAssistantIntegration` changes config entries in place.** When the spec or a
-  referenced Secret changes, the operator uses the integration's reconfigure flow if its
-  form contains every changed field, so the entry keeps its ID, devices and entities. This
-  applies to all resources, with and without `spec.steps`, and to adopted entries. Otherwise
-  the entry is replaced as before. If Home Assistant refuses the new values, for example
-  because they belong to a different device, the entry keeps its previous configuration and the
-  resource reports `ReconfigureRejected`. The new `status.appliedConfiguration` records which
-  fields were applied, without their values. Upgrading changes no config entry.
 - **`status.entryOrigin` on `HomeAssistantIntegration`** records whether the operator
   created the config entry or adopted an existing one.
 
@@ -757,7 +775,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Primary: k3s on Raspberry Pi 4/5 (ARM64)
 - Also supported: Any Kubernetes cluster (AMD64/ARM64)
 
-[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.9.1...HEAD
+[v1.9.1]: https://github.com/przemekhys/homeassistant-operator/compare/v1.9.0...v1.9.1
 [v1.9.0]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.1...v1.9.0
 [v1.8.1]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.0...v1.8.1
 [v1.8.0]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.3...v1.8.0
