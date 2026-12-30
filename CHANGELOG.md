@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Home Assistant no longer restarts a second time when the configuration is reconciled while it is down.** On Home Assistant 2026.8+ the operator put `http:` back into `configuration.yaml` whenever it could not reach Home Assistant, which changed the config hash and rolled the pod again. It now keeps `http:` out of the file while `status.httpConfigSource` is `Api`.
+- **The operator no longer takes minutes to become ready on a first install.** With the self-managed webhook certificate, readiness waited until the kubelet had added the new certificate Secret to the running pod and the certificate library had found the file, which it looks for with a doubling delay. The webhook now serves the certificate directly from the Secret, and the pod is ready once the CA is in the webhook configuration.
 
 ## [v1.9.0] - 2026-12-29
 

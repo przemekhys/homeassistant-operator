@@ -188,6 +188,7 @@ spec:
         # file to appear via that sync, and on a pod restart where the Secret is
         # already valid ("no cert refresh needed"), nothing would ever populate an
         # emptyDir, causing the manager to fail to start on every restart.
+        # The self-managed webhook itself serves the certificate from the Secret.
         # `optional: true` (self-managed only) avoids a chicken-and-egg startup
         # failure: the operator itself creates this Secret on first boot (before
         # the rotator/manager start), so it does not exist yet on first install.
