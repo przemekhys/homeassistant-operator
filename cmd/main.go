@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"flag"
@@ -25,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/open-policy-agent/cert-controller/pkg/rotator"
 	"github.com/prometheus/client_golang/prometheus"
@@ -33,6 +35,7 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -40,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -176,16 +180,48 @@ func ensureWebhookSecretWithClient(ctx context.Context, c client.Client, namespa
 	return nil
 }
 
-// webhookCertificateLoader reads the projected Secret files on every handshake.
-// This handles delayed kubelet projection and certificate rotation without a restart.
-func webhookCertificateLoader(crtPath, keyPath string) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-	return func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-		crt, err := tls.LoadX509KeyPair(crtPath, keyPath)
-		if err != nil {
-			return nil, fmt.Errorf("load webhook serving certificate: %w", err)
-		}
-		return &crt, nil
+// webhookCertificateFromSecret loads the self-managed serving certificate for one
+// handshake. Reading the Secret instead of its projected files makes a new or
+// rotated certificate available without waiting for the kubelet to sync the volume.
+func webhookCertificateFromSecret(ctx context.Context, reader client.Reader, key types.NamespacedName) (*tls.Certificate, error) {
+	secret := &corev1.Secret{}
+	if err := reader.Get(ctx, key, secret); err != nil {
+		return nil, fmt.Errorf("get webhook serving certificate: %w", err)
 	}
+	crt, err := tls.X509KeyPair(secret.Data[corev1.TLSCertKey], secret.Data[corev1.TLSPrivateKeyKey])
+	if err != nil {
+		return nil, fmt.Errorf("load webhook serving certificate: %w", err)
+	}
+	return &crt, nil
+}
+
+// checkWebhookCAInjected returns an error until every webhook in the named
+// configurations trusts the CA in the certificate Secret. Like cert-controller,
+// it skips a configuration that is not installed.
+func checkWebhookCAInjected(ctx context.Context, reader client.Reader, key types.NamespacedName, configNames []string) error {
+	secret := &corev1.Secret{}
+	if err := reader.Get(ctx, key, secret); err != nil {
+		return err
+	}
+	ca := secret.Data["ca.crt"]
+	if len(ca) == 0 {
+		return fmt.Errorf("secret %s has no CA yet", key)
+	}
+	for _, name := range configNames {
+		config := &admissionregistrationv1.ValidatingWebhookConfiguration{}
+		if err := reader.Get(ctx, types.NamespacedName{Name: name}, config); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return err
+		}
+		for _, hook := range config.Webhooks {
+			if !bytes.Equal(hook.ClientConfig.CABundle, ca) {
+				return fmt.Errorf("webhook %s in %s does not have the current CA yet", hook.Name, name)
+			}
+		}
+	}
+	return nil
 }
 
 // nolint:gocyclo
@@ -332,10 +368,7 @@ func main() {
 	var metricsCertWatcher, webhookCertWatcher *certwatcher.CertWatcher
 	webhookTLSOpts := tlsOpts
 
-	// cert-manager mode: watch the mounted serving-cert files. Self-managed mode:
-	// cert-controller writes into webhookCertDir and the webhook server loads them
-	// from CertDir, so no external watcher is needed (and the files may not exist
-	// yet at startup).
+	// cert-manager mode: watch the mounted serving-cert files.
 	if enableWebhooks && !webhookSelfManageCert && len(webhookCertDir) > 0 {
 		setupLog.Info("Initializing webhook certificate watcher (cert-manager mode)",
 			"webhook-cert-path", webhookCertDir)
@@ -353,15 +386,20 @@ func main() {
 		})
 	}
 
-	// Self-managed mode: cert-controller writes the serving cert to webhookCertDir
-	// at runtime. Load it lazily per-connection (via GetCertificate) instead of a
-	// CertDir certwatcher, which would fail to start before the cert exists — the
-	// operator would crash-loop and its webhook Service would have no endpoints.
-	if enableWebhooks && webhookSelfManageCert && len(webhookCertDir) > 0 {
-		crtPath := filepath.Join(webhookCertDir, webhookCertName)
-		keyPath := filepath.Join(webhookCertDir, webhookCertKey)
+	// Self-managed mode: cert-controller writes the serving cert to a Secret at
+	// runtime. Load it per connection from the manager's cache, because the cert
+	// does not exist yet on a first install. The server only starts with the
+	// manager, so mgr is set before the first handshake.
+	var mgr ctrl.Manager
+	webhookSecretKey := types.NamespacedName{
+		Namespace: operatorNamespace,
+		Name:      getenvOr("WEBHOOK_SECRET_NAME", "homeassistant-operator-webhook-server-cert"),
+	}
+	if enableWebhooks && webhookSelfManageCert {
 		webhookTLSOpts = append(webhookTLSOpts, func(cfg *tls.Config) {
-			cfg.GetCertificate = webhookCertificateLoader(crtPath, keyPath)
+			cfg.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return webhookCertificateFromSecret(hello.Context(), mgr.GetClient(), webhookSecretKey)
+			}
 		})
 	}
 
@@ -412,7 +450,8 @@ func main() {
 		})
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	var err error
+	mgr, err = ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
@@ -559,16 +598,15 @@ func main() {
 		os.Exit(1)
 	}
 	// Webhook: self-provision the serving certificate (cert-controller writes a
-	// self-signed cert to a Secret + CertDir and injects the caBundle into the
+	// self-signed cert to a Secret and injects the caBundle into the
 	// ValidatingWebhookConfiguration) unless cert-manager provides it. The webhook
-	// is registered only once the certificate is ready.
+	// is registered only once the CA is injected.
 	webhookRegistered := make(chan struct{})
 	if enableWebhooks {
-		setupFinished := make(chan struct{})
+		waitForWebhookCA := func() {}
 		if webhookSelfManageCert {
 			ns := operatorNamespace
 			svc := getenvOr("WEBHOOK_SERVICE_NAME", "homeassistant-operator-webhook-service")
-			secretName := getenvOr("WEBHOOK_SECRET_NAME", "homeassistant-operator-webhook-server-cert")
 			vwcName := getenvOr("WEBHOOK_CONFIG_NAME", "homeassistant-operator-validating-webhook-configuration")
 			webhookConfigs := []rotator.WebhookInfo{{Name: vwcName, Type: rotator.Validating}}
 			if migrationVWC := strings.TrimSpace(os.Getenv("MIGRATION_WEBHOOK_CONFIG_NAME")); migrationVWC != "" && migrationVWC != vwcName {
@@ -576,33 +614,52 @@ func main() {
 			}
 			dnsName := fmt.Sprintf("%s.%s.svc", svc, ns)
 			setupLog.Info("Setting up self-managed webhook certificate rotator",
-				"secret", secretName, "dnsName", dnsName, "webhookConfig", vwcName)
+				"secret", webhookSecretKey.Name, "dnsName", dnsName, "webhookConfig", vwcName)
 			// cert-controller updates but never creates the Secret — bootstrap it.
-			if err := ensureWebhookSecret(mgr, ns, secretName); err != nil {
+			if err := ensureWebhookSecret(mgr, ns, webhookSecretKey.Name); err != nil {
 				setupLog.Error(err, "unable to ensure webhook serving-cert Secret")
 				os.Exit(1)
 			}
 			if err := rotator.AddRotator(rotatorManager{mgr}, &rotator.CertRotator{
-				SecretKey:             types.NamespacedName{Namespace: ns, Name: secretName},
+				SecretKey:             webhookSecretKey,
 				CertDir:               webhookCertDir,
 				CAName:                "homeassistant-operator-webhook-ca",
 				CAOrganization:        "homeassistant-operator",
 				DNSName:               dnsName,
 				ExtraDNSNames:         []string{dnsName + ".cluster.local"},
-				IsReady:               setupFinished,
+				IsReady:               make(chan struct{}), // required but unused, see waitForWebhookCA
 				Webhooks:              webhookConfigs,
 				RequireLeaderElection: false,
 			}); err != nil {
 				setupLog.Error(err, "unable to set up webhook certificate rotator")
 				os.Exit(1)
 			}
-		} else {
-			// cert-manager provides the serving cert and injects the CA — ready now.
-			close(setupFinished)
+			configNames := make([]string, 0, len(webhookConfigs))
+			for _, config := range webhookConfigs {
+				configNames = append(configNames, config.Name)
+			}
+			// The rotator's IsReady also waits for the kubelet to project the Secret
+			// and looks for the file with a doubling delay, which can take minutes on
+			// a first install. Only the CA injection matters here: the certificate is
+			// served from the Secret. The rotator still stops the manager when the
+			// files never appear or the CA cannot be injected.
+			waitForWebhookCA = func() {
+				var lastReason string
+				_ = wait.PollUntilContextCancel(context.Background(), time.Second, true, func(ctx context.Context) (bool, error) {
+					err := checkWebhookCAInjected(ctx, mgr.GetAPIReader(), webhookSecretKey, configNames)
+					if err != nil && err.Error() != lastReason {
+						lastReason = err.Error()
+						setupLog.Info("waiting for webhook CA injection", "reason", lastReason)
+					}
+					return err == nil, nil
+				})
+			}
 		}
 
 		go func() {
-			<-setupFinished
+			// cert-manager mode has nothing to wait for: it provides the serving
+			// cert and injects the CA.
+			waitForWebhookCA()
 			if err := webhookhav1.SetupHomeAssistantWebhookWithManager(mgr); err != nil {
 				setupLog.Error(err, "unable to create webhook", "webhook", "HomeAssistant")
 				os.Exit(1)

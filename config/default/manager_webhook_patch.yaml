@@ -38,6 +38,7 @@ spec:
         # on a pod restart where the Secret is already valid ("no cert refresh
         # needed"), nothing would ever (re)populate an emptyDir, causing the
         # manager to fail to start ("could not mount certs") on every restart.
+        # The webhook itself serves the certificate from the Secret.
         # `optional: true` avoids a chicken-and-egg startup failure: the operator
         # itself creates this Secret on first boot (before the rotator/manager
         # start), so it does not exist yet when the pod is first scheduled.

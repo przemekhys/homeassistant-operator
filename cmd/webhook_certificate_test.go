@@ -19,15 +19,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
-	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -157,47 +155,91 @@ func TestConflictObservingClientCountsConflicts(t *testing.T) {
 	}
 }
 
-func TestWebhookCertificateDelayedProjectionAndReload(t *testing.T) {
-	dir := t.TempDir()
-	crtPath := filepath.Join(dir, "tls.crt")
-	keyPath := filepath.Join(dir, "tls.key")
-	loader := webhookCertificateLoader(crtPath, keyPath)
-	if _, err := loader(nil); err == nil {
-		t.Fatal("missing projected certificate must fail the handshake")
+func TestWebhookCertificateServedFromSecret(t *testing.T) {
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: "ha-test", Name: "webhook-cert"}
+	kube := newWebhookTestClient(t)
+	if _, err := webhookCertificateFromSecret(ctx, kube, key); err == nil {
+		t.Fatal("missing certificate Secret must fail the handshake")
 	}
-	registered := make(chan struct{})
-	close(registered)
-	readyCheck := webhookReadyCheck(true, registered, func(*http.Request) error {
-		_, err := loader(nil)
-		return err
-	})
-	// A follower has handlers but no local certificate projection yet.
-	if err := readyCheck(nil); err == nil {
-		t.Fatal("follower must not be ready before its local certificate is projected")
-	}
-	cert1, key1 := testCertificatePEM(t, 11)
-	writeProjectedCertificate(t, crtPath, keyPath, cert1, key1)
-	certificate, err := loader(nil)
-	if err != nil {
+	if err := ensureWebhookSecretWithClient(ctx, kube, key.Namespace, key.Name); err != nil {
 		t.Fatal(err)
 	}
-	if certificate.Leaf == nil || certificate.Leaf.SerialNumber.Cmp(big.NewInt(11)) != 0 {
-		t.Fatal("expected first projected certificate")
+	if _, err := webhookCertificateFromSecret(ctx, kube, key); err == nil {
+		t.Fatal("empty bootstrap Secret must fail the handshake")
 	}
-	if err := readyCheck(nil); err != nil {
-		t.Fatalf("follower with projected certificate must become ready independently of leadership: %v", err)
+	for _, serial := range []int64{11, 22} {
+		certPEM, keyPEM := testCertificatePEM(t, serial)
+		storeWebhookCertificate(t, kube, key, certPEM, keyPEM)
+		certificate, err := webhookCertificateFromSecret(ctx, kube, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if certificate.Leaf == nil || certificate.Leaf.SerialNumber.Cmp(big.NewInt(serial)) != 0 {
+			t.Fatalf("expected the current Secret certificate with serial %d", serial)
+		}
 	}
-	cert2, key2 := testCertificatePEM(t, 22)
-	writeProjectedCertificate(t, crtPath, keyPath, cert2, key2)
-	certificate, err = loader(nil)
-	if err != nil {
+}
+
+func TestCheckWebhookCAInjected(t *testing.T) {
+	key := types.NamespacedName{Namespace: "ha-test", Name: "webhook-cert"}
+	config := func(name string, bundles ...string) *admissionregistrationv1.ValidatingWebhookConfiguration {
+		vwc := &admissionregistrationv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		for _, bundle := range bundles {
+			vwc.Webhooks = append(vwc.Webhooks, admissionregistrationv1.ValidatingWebhook{
+				ClientConfig: admissionregistrationv1.WebhookClientConfig{CABundle: []byte(bundle)},
+			})
+		}
+		return vwc
+	}
+	secret := func(ca string) *corev1.Secret {
+		return &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			Data:       map[string][]byte{"ca.crt": []byte(ca)},
+		}
+	}
+	for name, tc := range map[string]struct {
+		objects []client.Object
+		want    bool
+	}{
+		"every webhook of every configuration": {[]client.Object{secret("ca"), config("main", "ca", "ca"), config("migration", "ca")}, true},
+		"CA not generated yet":                 {[]client.Object{secret(""), config("main", ""), config("migration", "")}, false},
+		"one webhook without a bundle":         {[]client.Object{secret("ca"), config("main", "ca", ""), config("migration", "ca")}, false},
+		"second configuration not injected":    {[]client.Object{secret("ca"), config("main", "ca"), config("migration", "")}, false},
+		"bundle of a previous CA":              {[]client.Object{secret("ca"), config("main", "old"), config("migration", "ca")}, false},
+		// cert-controller skips a configuration that is not installed.
+		"configuration not installed": {[]client.Object{secret("ca"), config("main", "ca")}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := checkWebhookCAInjected(context.Background(), newWebhookTestClient(t, tc.objects...), key, []string{"main", "migration"})
+			if injected := err == nil; injected != tc.want {
+				t.Fatalf("injected = %t, want %t (reason: %v)", injected, tc.want, err)
+			}
+		})
+	}
+}
+
+func newWebhookTestClient(t *testing.T, objects ...client.Object) client.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if certificate.Leaf == nil || certificate.Leaf.SerialNumber.Cmp(big.NewInt(22)) != 0 {
-		t.Fatal("rotated projected certificate was not reloaded without restart")
+	if err := admissionregistrationv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
 	}
-	if err := readyCheck(nil); err != nil {
-		t.Fatalf("follower after certificate rotation must remain ready: %v", err)
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+}
+
+func storeWebhookCertificate(t *testing.T, kube client.Client, key types.NamespacedName, certPEM, keyPEM []byte) {
+	t.Helper()
+	secret := &corev1.Secret{}
+	if err := kube.Get(context.Background(), key, secret); err != nil {
+		t.Fatal(err)
+	}
+	secret.Data = map[string][]byte{"tls.crt": certPEM, "tls.key": keyPEM}
+	if err := kube.Update(context.Background(), secret); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -225,14 +267,4 @@ func testCertificatePEM(t *testing.T, serial int64) ([]byte, []byte) {
 		t.Fatal("invalid test key encoding")
 	}
 	return certPEM, keyPEM
-}
-
-func writeProjectedCertificate(t *testing.T, crtPath, keyPath string, certPEM, keyPEM []byte) {
-	t.Helper()
-	if err := os.WriteFile(crtPath, certPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
 }

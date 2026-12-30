@@ -341,8 +341,13 @@ func runHACertificateScenario(t *testing.T, target haTestTarget, release, provid
 	if _, err := waitReadyPods(); err != nil {
 		t.Fatalf("three ready replicas did not recover after rotation and leader loss: %v", err)
 	}
-	if _, err := holder(); err != nil {
-		t.Fatalf("leader not observed after rotation: %v", err)
+	// The certificate can be ready before the deleted leader's Lease expires.
+	var holderErr error
+	if err := wait.PollUntilContextTimeout(ctx, 2*time.Second, time.Minute, true, func(context.Context) (bool, error) {
+		_, holderErr = holder()
+		return holderErr == nil, nil
+	}); err != nil {
+		t.Fatalf("leader not observed after rotation: %v", holderErr)
 	}
 	verifyHAAdmission(t, target, release)
 	if leafAfter == leafBefore {
