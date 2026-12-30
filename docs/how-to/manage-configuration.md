@@ -113,6 +113,9 @@ On older Home Assistant the `http:` block still goes into `configuration.yaml`
 as it always has. Switching Home Assistant versions in either direction is
 picked up automatically, with no operator restart.
 
+While Home Assistant is unreachable the operator keeps using the last channel in
+`status.httpConfigSource`, and checks again once Home Assistant answers.
+
 !!! warning "The resource is the source of truth"
     The operator enforces the `http` configuration from the resource. A change
     made in the Home Assistant UI (Settings → System → Network) to a setting the

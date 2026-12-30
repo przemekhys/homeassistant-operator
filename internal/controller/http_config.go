@@ -92,6 +92,17 @@ func (r *HomeAssistantConfigurationReconciler) decideHTTPConfigPath(
 	}
 }
 
+// httpDeliveredThroughAPI reports whether http: must stay out of the generated
+// configuration.yaml. While the path is undetermined the last known channel
+// still applies: putting http: back because Home Assistant is down would change
+// the configuration hash and restart it again. A completed probe always wins.
+func httpDeliveredThroughAPI(decision httpConfigDecision, lastSource hav1.HTTPConfigSource) bool {
+	if decision.path == httpPathUndetermined {
+		return lastSource == hav1.HTTPConfigSourceAPI
+	}
+	return decision.path == httpPathAPI
+}
+
 // httpConfigClient builds a Home Assistant client for the given instance, using
 // the reconciler's NewHAClient override when set (tests) or a plain client.
 func (r *HomeAssistantConfigurationReconciler) httpConfigClient(ha *hav1.HomeAssistant) *haclient.Client {

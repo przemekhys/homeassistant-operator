@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Home Assistant no longer restarts a second time when the configuration is reconciled while it is down.** On Home Assistant 2026.8+ the operator put `http:` back into `configuration.yaml` whenever it could not reach Home Assistant, which changed the config hash and rolled the pod again. It now keeps `http:` out of the file while `status.httpConfigSource` is `Api`.
+
+## [v1.9.0] - 2026-12-29
+
 ### Added
 
 - **Multi-step Config Flows for `HomeAssistantIntegration` (`spec.steps`):** an
@@ -742,7 +748,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Primary: k3s on Raspberry Pi 4/5 (ARM64)
 - Also supported: Any Kubernetes cluster (AMD64/ARM64)
 
-[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.1...HEAD
+[Unreleased]: https://github.com/przemekhys/homeassistant-operator/compare/v1.9.0...HEAD
+[v1.9.0]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.1...v1.9.0
 [v1.8.1]: https://github.com/przemekhys/homeassistant-operator/compare/v1.8.0...v1.8.1
 [v1.8.0]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.3...v1.8.0
 [v1.7.3]: https://github.com/przemekhys/homeassistant-operator/compare/v1.7.2...v1.7.3
