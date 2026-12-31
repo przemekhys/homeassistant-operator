@@ -12,9 +12,9 @@ jinja2==3.1.6 \
     --hash=sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d \
     --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
     # via zensical
-markdown==3.11.4 \
-    --hash=sha256:2e30b19cead1968f391206e184ca67dfe6805c2eb8f383fb07b4dc90f8288075 \
-    --hash=sha256:c911a757f33d64a2578bed2d20c57e007b2aedd8a67bceabd593b31143d54ead
+markdown==3.11.5 \
+    --hash=sha256:4bf779938bcae68e41a4dafe94d1162e15ceb29ef2812d2507642c82bc608151 \
+    --hash=sha256:83f67474e06186dd2e60ff10c324dcdb90342479a83d9d16413b39ab3e4899d8
     # via
     #   pymdown-extensions
     #   zensical
@@ -175,13 +175,13 @@ pathspec==1.1.1 \
     --hash=sha256:17db5ecd524104a120e173814c90367a96a98d07c45b2e10c2f3919fff91bf5a \
     --hash=sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189
     # via zensical
-pygments==2.21.0 \
-    --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9 \
-    --hash=sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c
+pygments==2.21.1 \
+    --hash=sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6 \
+    --hash=sha256:53c6f74de0141a082ac434e208b3f467b4698804b75b40e5e1570f331b04243d
     # via zensical
-pymdown-extensions==14.0.1 \
-    --hash=sha256:1b55d280bae14180ff4f1322202419b21c9d3e3884a61685cbba3ccb16983c83 \
-    --hash=sha256:5fd246a805a10c0e79f3ef3b9348c06d6554800d02e782b3434c28b7df892331
+pymdown-extensions==14.1 \
+    --hash=sha256:631014f666999ef18724be596a808ed0e88a3b3d44c7fb160048ba031ce8dcbe \
+    --hash=sha256:b2807d66b11fe7d0f870c0e1a599146c7aeec48799506b871968fcba508ce665
     # via zensical
 pyyaml==6.0.5 \
     --hash=sha256:00c1e74dbc5ce2b78be70ec547d311b31b7598f8eb5b0375a5925431f7e6e71b \
