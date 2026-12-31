@@ -111,6 +111,26 @@ func TestDashboardOperations(t *testing.T) {
 			},
 		},
 		{
+			name:        "get config of the unlisted default dashboard",
+			commandType: "lovelace/config",
+			result:      map[string]interface{}{"views": []interface{}{}},
+			call: func(client *Client) error {
+				_, err := client.GetDashboardConfig(context.Background(), "test-token", "")
+				return err
+			},
+			assert: assertNullURLPath,
+		},
+		{
+			name:        "save config of the unlisted default dashboard",
+			commandType: "lovelace/config/save",
+			result:      map[string]interface{}{},
+			call: func(client *Client) error {
+				return client.SaveDashboardConfig(context.Background(), "test-token", "",
+					json.RawMessage(`{"views":[]}`))
+			},
+			assert: assertNullURLPath,
+		},
+		{
 			name:        "delete",
 			commandType: "lovelace/dashboards/delete",
 			result:      map[string]interface{}{},
@@ -228,5 +248,11 @@ func assertURLPath(urlPath string) func(*testing.T, map[string]interface{}) {
 		if command["url_path"] != urlPath {
 			t.Errorf("url_path = %q, want %q", command["url_path"], urlPath)
 		}
+	}
+}
+
+func assertNullURLPath(t *testing.T, command map[string]interface{}) {
+	if urlPath, ok := command["url_path"]; !ok || urlPath != nil {
+		t.Errorf("url_path = %#v (present: %t), want null", urlPath, ok)
 	}
 }

@@ -234,6 +234,8 @@ ha.homeassistant.io/config-hash:  sha256:def456...
 
 A `sync.Map`-based debounce guard in `HomeAssistantReconciler` prevents a burst of hash updates from triggering multiple consecutive rollouts.
 
+`HomeAssistantDashboard` also adds a pod template annotation, for the one restart that registers a never edited default dashboard. Its annotation, `ha.homeassistant.io/default-dashboard-<resource UID>`, is a marker instead of a hash: it is added once per resource and never changes, so it cannot cause a second rollout.
+
 ### Hot-reload with retry
 
 `reload_helpers.go` (`PerformReloadWithRetry`) provides shared logic for automation, scene, and script controllers:

@@ -340,6 +340,8 @@ by `status.dashboardID` / `status.urlPath`; `status.sourceHash` detects drift.
 | `HomeAssistantUnavailable` | Listing or reading dashboards failed. Retried. |
 | `DashboardPathConflict` | Another dashboard already uses the requested `urlPath` |
 | `DashboardNotFound` | A previously managed dashboard was deleted outside the operator |
+| `WaitingForHomeAssistant` | The default dashboard was saved for the first time; waiting for the one restart that registers it. Transient. |
+| `DashboardNotListed` | Home Assistant restarted but still does not list the default dashboard, for example because it is older than 2026.2. It is not restarted again. |
 | `DashboardNotStorageManaged` | The dashboard is not in storage mode, so the operator must not overwrite it |
 | `DashboardWriteFailed` | Creating/updating the dashboard or saving its config failed; see `message` |
 

@@ -18,18 +18,24 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/gorilla/websocket"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -94,6 +100,7 @@ var _ = Describe("HomeAssistantDashboard Controller", func() {
 		for _, name := range []string{
 			"inline-dashboard", "configmap-dashboard", "delete-dashboard", "unavailable-dashboard",
 			"rejected-save-dashboard", "missing-configmap-dashboard", "invalid-yaml-dashboard", "conflict-dashboard",
+			"default-dashboard", "second-default-dashboard",
 		} {
 			dashboard := &hav1alpha1.HomeAssistantDashboard{}
 			if err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, dashboard); err == nil {
@@ -236,27 +243,190 @@ var _ = Describe("HomeAssistantDashboard Controller", func() {
 		Expect(mockHA.lastSavedConfig()["title"]).To(Equal("Desired"))
 	})
 
-	It("creates the default dashboard only when explicitly selected", func() {
-		setupHA()
-		dashboard := &hav1alpha1.HomeAssistantDashboard{
-			ObjectMeta: metav1.ObjectMeta{Name: "inline-dashboard", Namespace: ns},
-			Spec: hav1alpha1.HomeAssistantDashboardSpec{
-				HomeAssistantRef: hav1alpha1.HomeAssistantReference{Name: haName},
-				Title:            "Home",
-				DefaultDashboard: true,
-				Inline:           "views: []\n",
-			},
-		}
-		Expect(k8sClient.Create(ctx, dashboard)).To(Succeed())
-		reconciler := newReconciler()
-		reconcileDashboard(reconciler, dashboard.Name)
-		reconcileDashboard(reconciler, dashboard.Name)
+	Context("when the default dashboard was never edited", func() {
+		const name = "default-dashboard"
+		var reconciler *HomeAssistantDashboardReconciler
 
-		Expect(mockHA.createCount()).To(Equal(1))
-		updated := &hav1alpha1.HomeAssistantDashboard{}
-		key := types.NamespacedName{Name: dashboard.Name, Namespace: ns}
-		Expect(k8sClient.Get(ctx, key, updated)).To(Succeed())
-		Expect(updated.Status.URLPath).To(Equal("lovelace"))
+		getDashboard := func() *hav1alpha1.HomeAssistantDashboard {
+			dashboard := &hav1alpha1.HomeAssistantDashboard{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, dashboard)).To(Succeed())
+			return dashboard
+		}
+		readyCondition := func() *metav1.Condition {
+			return meta.FindStatusCondition(getDashboard().Status.Conditions, conditionTypeReady)
+		}
+		// The API server only increases the generation when the StatefulSet spec
+		// changes, and here only the pod template does, so it counts rollouts.
+		rollouts := func() int64 {
+			sts := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: haName, Namespace: ns}, sts)).To(Succeed())
+			return sts.Generation - 1
+		}
+		// rollPod stands in for the StatefulSet controller, which envtest lacks.
+		rollPod := func() {
+			sts := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: haName, Namespace: ns}, sts)).To(Succeed())
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: haName + "-0", Namespace: ns,
+					Labels: sts.Spec.Template.Labels, Annotations: sts.Spec.Template.Annotations,
+				},
+				Spec: sts.Spec.Template.Spec,
+			}
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, pod.DeepCopy(), client.GracePeriodSeconds(0)))).To(Succeed())
+			Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+			pod.Status.Phase = corev1.PodRunning
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		}
+		updateInline := func(inline string) {
+			dashboard := getDashboard()
+			dashboard.Spec.Inline = inline
+			Expect(k8sClient.Update(ctx, dashboard)).To(Succeed())
+		}
+
+		BeforeEach(func() {
+			setupHA()
+			labels := map[string]string{"app": haName}
+			Expect(k8sClient.Create(ctx, &appsv1.StatefulSet{
+				ObjectMeta: metav1.ObjectMeta{Name: haName, Namespace: ns},
+				Spec: appsv1.StatefulSetSpec{
+					Selector: &metav1.LabelSelector{MatchLabels: labels},
+					Template: corev1.PodTemplateSpec{
+						ObjectMeta: metav1.ObjectMeta{Labels: labels},
+						Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "ha", Image: "ha"}}},
+					},
+				},
+			})).To(Succeed())
+			Expect(k8sClient.Create(ctx, &hav1alpha1.HomeAssistantDashboard{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Spec: hav1alpha1.HomeAssistantDashboardSpec{
+					HomeAssistantRef: hav1alpha1.HomeAssistantReference{Name: haName},
+					Title:            "Home",
+					Icon:             "mdi:home",
+					DefaultDashboard: true,
+					Inline:           "title: First\nviews: []\n",
+				},
+			})).To(Succeed())
+			reconciler = newReconciler()
+			reconcileDashboard(reconciler, name) // Adds the finalizer.
+		})
+
+		AfterEach(func() {
+			for _, obj := range []client.Object{
+				&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: haName, Namespace: ns}},
+				&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: haName + "-0", Namespace: ns}},
+			} {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj, client.GracePeriodSeconds(0)))).To(Succeed())
+			}
+		})
+
+		It("saves the dashboard, restarts Home Assistant once and then applies title and icon", func() {
+			result := reconcileDashboard(reconciler, name)
+
+			Expect(result.RequeueAfter).To(Equal(dashboardRetry))
+			Expect(mockHA.lastSavedConfig()).To(HaveKeyWithValue("title", "First"))
+			Expect(rollouts()).To(Equal(int64(1)))
+			Expect(readyCondition()).To(And(
+				HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "WaitingForHomeAssistant")))
+			reconciling := meta.FindStatusCondition(getDashboard().Status.Conditions, conditionTypeReconciling)
+			Expect(reconciling).To(HaveField("Status", metav1.ConditionTrue))
+
+			mockHA.restart()
+			rollPod()
+			reconcileDashboard(reconciler, name)
+
+			Expect(readyCondition()).To(HaveField("Status", metav1.ConditionTrue))
+			Expect(getDashboard().Status.URLPath).To(Equal("lovelace"))
+			Expect(mockHA.dashboard("lovelace")).To(And(
+				HaveKeyWithValue("title", "Home"), HaveKeyWithValue("icon", "mdi:home")))
+
+			updateInline("title: Second\nviews: []\n")
+			reconcileDashboard(reconciler, name)
+			Expect(mockHA.lastSavedConfig()).To(HaveKeyWithValue("title", "Second"))
+			Expect(rollouts()).To(Equal(int64(1)))
+		})
+
+		It("saves an edit made while waiting without a second restart", func() {
+			reconcileDashboard(reconciler, name)
+			updateInline("title: Second\nviews: []\n")
+			reconcileDashboard(reconciler, name)
+			reconcileDashboard(reconciler, name)
+
+			Expect(mockHA.lastSavedConfig()).To(HaveKeyWithValue("title", "Second"))
+			Expect(mockHA.saveCount()).To(Equal(2))
+			Expect(rollouts()).To(Equal(int64(1)))
+		})
+
+		It("does not restart again when the dashboard is still not listed after the restart", func() {
+			reconcileDashboard(reconciler, name)
+			rollPod()
+			for range 3 {
+				Expect(reconcileDashboard(reconciler, name).RequeueAfter).To(Equal(dashboardRetry))
+			}
+
+			Expect(rollouts()).To(Equal(int64(1)))
+			Expect(readyCondition()).To(HaveField("Reason", "DashboardNotListed"))
+			reconciling := meta.FindStatusCondition(getDashboard().Status.Conditions, conditionTypeReconciling)
+			Expect(reconciling).To(HaveField("Status", metav1.ConditionFalse))
+		})
+
+		It("does not restart when Home Assistant refuses to save the dashboard", func() {
+			mockHA.setRejectSave(true)
+			reconcileDashboard(reconciler, name)
+
+			Expect(rollouts()).To(Equal(int64(0)))
+			Expect(readyCondition()).To(HaveField("Reason", "DashboardWriteFailed"))
+		})
+
+		It("still restarts exactly once when the operator stops at any point in between", func() {
+			// Stopped after saving, before the restart request reached the API server.
+			watchClient, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			reconciler.Client = interceptor.NewClient(watchClient, interceptor.Funcs{
+				Update: func(
+					ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption,
+				) error {
+					if _, ok := obj.(*appsv1.StatefulSet); ok {
+						return errors.New("operator stopped")
+					}
+					return c.Update(ctx, obj, opts...)
+				},
+			})
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{
+				NamespacedName: types.NamespacedName{Name: name, Namespace: ns},
+			})
+			Expect(err).To(HaveOccurred())
+			Expect(mockHA.saveCount()).To(Equal(1))
+			Expect(rollouts()).To(Equal(int64(0)))
+
+			reconcileDashboard(newReconciler(), name)
+			Expect(rollouts()).To(Equal(int64(1)))
+
+			// Stopped after the request, before Home Assistant went down.
+			reconcileDashboard(newReconciler(), name)
+			Expect(rollouts()).To(Equal(int64(1)))
+
+			mockHA.restart()
+			rollPod()
+			reconcileDashboard(newReconciler(), name)
+			Expect(rollouts()).To(Equal(int64(1)))
+			Expect(readyCondition()).To(HaveField("Status", metav1.ConditionTrue))
+		})
+
+		It("restarts once when two resources select the default dashboard", func() {
+			second := getDashboard()
+			second.ObjectMeta = metav1.ObjectMeta{Name: "second-default-dashboard", Namespace: ns}
+			Expect(k8sClient.Create(ctx, second)).To(Succeed())
+			reconcileDashboard(reconciler, second.Name) // Adds the finalizer.
+			rollPod()                                   // Home Assistant runs before either resource is saved.
+			for range 3 {
+				reconcileDashboard(reconciler, name)
+				reconcileDashboard(reconciler, second.Name)
+			}
+
+			Expect(rollouts()).To(Equal(int64(1)))
+		})
 	})
 
 	It("rejects an implicit default dashboard and ambiguous sources", func() {
@@ -520,6 +690,14 @@ func newDashboardMockHA() *dashboardMockHA {
 	return mock
 }
 
+// knownPath reports whether Home Assistant accepts a config command for urlPath:
+// null is the default dashboard, any other path must be listed.
+func (m *dashboardMockHA) knownPath(urlPath interface{}) bool {
+	return urlPath == nil || slices.ContainsFunc(m.dashboards, func(dashboard map[string]interface{}) bool {
+		return dashboard["url_path"] == urlPath
+	})
+}
+
 func (m *dashboardMockHA) url() string { return "ws" + strings.TrimPrefix(m.server.URL, "http") }
 
 func (m *dashboardMockHA) handle(command map[string]interface{}) (interface{}, bool) {
@@ -533,6 +711,10 @@ func (m *dashboardMockHA) handle(command map[string]interface{}) (interface{}, b
 		return m.dashboards, true
 	case "lovelace/dashboards/create":
 		m.creates++
+		if command["url_path"] == "lovelace" {
+			// The built-in panel already uses this path.
+			return nil, false
+		}
 		dashboard := map[string]interface{}{
 			"id": "dashboard-1", "url_path": command["url_path"], "mode": "storage", "title": command["title"],
 		}
@@ -540,19 +722,24 @@ func (m *dashboardMockHA) handle(command map[string]interface{}) (interface{}, b
 		return dashboard, true
 	case "lovelace/dashboards/update":
 		m.updates++
+		if _, ok := command["allow_single_word"]; ok {
+			// Home Assistant only accepts this field on create.
+			return nil, false
+		}
 		for _, dashboard := range m.dashboards {
 			if dashboard["id"] == command["dashboard_id"] {
 				dashboard["title"] = command["title"]
+				dashboard["icon"] = command["icon"]
 			}
 		}
 		return map[string]interface{}{
 			"id": command["dashboard_id"], "url_path": "", "mode": "storage", "title": command["title"],
 		}, true
 	case "lovelace/config":
-		return m.config, true
+		return m.config, m.knownPath(command["url_path"])
 	case "lovelace/config/save":
 		m.saves++
-		if m.rejectSave {
+		if m.rejectSave || !m.knownPath(command["url_path"]) {
 			return nil, false
 		}
 		m.lastConfig, _ = command["config"].(map[string]interface{})
@@ -564,6 +751,23 @@ func (m *dashboardMockHA) handle(command map[string]interface{}) (interface{}, b
 	default:
 		return map[string]interface{}{}, true
 	}
+}
+
+// restart mimics Home Assistant's startup migration: a default dashboard saved
+// with a null url_path becomes a listed "lovelace" dashboard.
+func (m *dashboardMockHA) restart() {
+	m.addDashboard("lovelace", "lovelace", "Overview")
+}
+
+func (m *dashboardMockHA) dashboard(id string) map[string]interface{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, dashboard := range m.dashboards {
+		if dashboard["id"] == id {
+			return maps.Clone(dashboard)
+		}
+	}
+	return nil
 }
 
 func (m *dashboardMockHA) createCount() int { m.mu.Lock(); defer m.mu.Unlock(); return m.creates }

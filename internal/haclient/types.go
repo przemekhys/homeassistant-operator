@@ -250,14 +250,13 @@ const (
 
 // Dashboard represents Lovelace dashboard metadata returned by Home Assistant.
 type Dashboard struct {
-	ID              string        `json:"id,omitempty"`
-	URLPath         string        `json:"url_path"`
-	Mode            DashboardMode `json:"mode,omitempty"`
-	Title           string        `json:"title"`
-	Icon            string        `json:"icon,omitempty"`
-	ShowInSidebar   bool          `json:"show_in_sidebar"`
-	RequireAdmin    bool          `json:"require_admin"`
-	AllowSingleWord bool          `json:"-"`
+	ID            string        `json:"id,omitempty"`
+	URLPath       string        `json:"url_path"`
+	Mode          DashboardMode `json:"mode,omitempty"`
+	Title         string        `json:"title"`
+	Icon          string        `json:"icon,omitempty"`
+	ShowInSidebar bool          `json:"show_in_sidebar"`
+	RequireAdmin  bool          `json:"require_admin"`
 }
 
 // BackupSchedule represents the schedule section of HA backup config

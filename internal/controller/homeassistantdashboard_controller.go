@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
@@ -31,6 +35,12 @@ import (
 const (
 	dashboardFinalizer = "ha.homeassistant.io/dashboard-finalizer"
 	dashboardRetry     = 30 * time.Second
+
+	// defaultDashboardRestartAnnotationPrefix, followed by the UID of the
+	// HomeAssistantDashboard, is set on the pod template to restart Home Assistant
+	// after its default dashboard was saved for the first time. It stays there, so
+	// one resource never requests a second restart, also when the operator restarts.
+	defaultDashboardRestartAnnotationPrefix = "ha.homeassistant.io/default-dashboard-"
 )
 
 // HomeAssistantDashboardReconciler manages storage-mode Lovelace dashboards.
@@ -46,6 +56,8 @@ type HomeAssistantDashboardReconciler struct {
 // +kubebuilder:rbac:groups=ha.homeassistant.io,resources=homeassistants,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;update;patch
 
 func (r *HomeAssistantDashboardReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := time.Now()
@@ -99,9 +111,8 @@ func (r *HomeAssistantDashboardReconciler) reconcile(ctx context.Context, req ct
 	}
 	metadata := haclient.Dashboard{
 		URLPath: path, Title: dashboard.Spec.Title, Icon: dashboard.Spec.Icon,
-		ShowInSidebar:   dashboard.Spec.ShowInSidebar == nil || *dashboard.Spec.ShowInSidebar,
-		RequireAdmin:    dashboard.Spec.RequireAdmin != nil && *dashboard.Spec.RequireAdmin,
-		AllowSingleWord: dashboard.Spec.DefaultDashboard,
+		ShowInSidebar: dashboard.Spec.ShowInSidebar == nil || *dashboard.Spec.ShowInSidebar,
+		RequireAdmin:  dashboard.Spec.RequireAdmin != nil && *dashboard.Spec.RequireAdmin,
 	}
 	hash := dashboardHash(config, metadata)
 	haClient := r.haClientFor(ha)
@@ -115,6 +126,9 @@ func (r *HomeAssistantDashboardReconciler) reconcile(ctx context.Context, req ct
 	}
 	if dashboard.Status.DashboardID != "" && existing == nil {
 		return r.failed(ctx, dashboard, "DashboardNotFound", "managed dashboard no longer exists")
+	}
+	if existing == nil && dashboard.Spec.DefaultDashboard {
+		return r.initializeDefaultDashboard(ctx, dashboard, haClient, token, config)
 	}
 	created := false
 	if existing == nil {
@@ -137,19 +151,8 @@ func (r *HomeAssistantDashboardReconciler) reconcile(ctx context.Context, req ct
 			return r.failed(ctx, dashboard, "DashboardWriteFailed", fmt.Sprintf("failed to save dashboard: %v", err))
 		}
 	} else {
-		actualConfig, err := haClient.GetDashboardConfig(ctx, token, path)
-		if err != nil {
-			return r.failed(ctx, dashboard, "HomeAssistantUnavailable", fmt.Sprintf("failed to get dashboard config: %v", err))
-		}
-		configMatches, err := dashboardConfigsEqual(config, actualConfig)
-		if err != nil {
-			return r.failed(ctx, dashboard, "HomeAssistantUnavailable",
-				fmt.Sprintf("failed to compare dashboard config: %v", err))
-		}
-		if !configMatches {
-			if err := haClient.SaveDashboardConfig(ctx, token, path, config); err != nil {
-				return r.failed(ctx, dashboard, "DashboardWriteFailed", fmt.Sprintf("failed to save dashboard: %v", err))
-			}
+		if reason, err := syncDashboardConfig(ctx, haClient, token, path, config); err != nil {
+			return r.failed(ctx, dashboard, reason, err.Error())
 		}
 	}
 	evaluatedGeneration := dashboard.Generation
@@ -167,6 +170,95 @@ func (r *HomeAssistantDashboardReconciler) reconcile(ctx context.Context, req ct
 		dashboard.Status = *desired
 		return true
 	})
+}
+
+// initializeDefaultDashboard handles a default dashboard that Home Assistant does
+// not list because nobody ever saved it. Home Assistant refuses to create it; it
+// only lists the saved config after a restart, so save it and restart once.
+func (r *HomeAssistantDashboardReconciler) initializeDefaultDashboard(
+	ctx context.Context, dashboard *hav1alpha1.HomeAssistantDashboard,
+	haClient *haclient.Client, token string, config json.RawMessage,
+) (ctrl.Result, error) {
+	haName := dashboard.Spec.HomeAssistantRef.Name
+	sts := &appsv1.StatefulSet{}
+	if err := r.Get(ctx, types.NamespacedName{Name: haName, Namespace: dashboard.Namespace}, sts); err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to get StatefulSet: %w", err)
+	}
+	pod := &corev1.Pod{}
+	err := r.Get(ctx, types.NamespacedName{Name: haName + "-0", Namespace: dashboard.Namespace}, pod)
+	if client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to get Home Assistant pod: %w", err)
+	}
+
+	restartKey := defaultDashboardRestartAnnotationPrefix + string(dashboard.UID)
+	_, requested := sts.Spec.Template.Annotations[restartKey]
+	pending := defaultDashboardRestartPending(sts, pod)
+	if requested || pending {
+		if reason, err := syncDashboardConfig(ctx, haClient, token, "", config); err != nil {
+			return r.failed(ctx, dashboard, reason, err.Error())
+		}
+		if requested && !pending && podIsReady(pod) {
+			return r.failed(ctx, dashboard, "DashboardNotListed",
+				"Home Assistant was restarted but does not list the default dashboard; this needs Home Assistant 2026.2 or newer")
+		}
+	} else {
+		// Save first: the restart is only useful once Home Assistant has the config.
+		if err := haClient.SaveDashboardConfig(ctx, token, "", config); err != nil {
+			return r.failed(ctx, dashboard, "DashboardWriteFailed", fmt.Sprintf("failed to save dashboard: %v", err))
+		}
+		if sts.Spec.Template.Annotations == nil {
+			sts.Spec.Template.Annotations = make(map[string]string)
+		}
+		sts.Spec.Template.Annotations[restartKey] = time.Now().UTC().Format(time.RFC3339)
+		if err := r.Update(ctx, sts); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to update StatefulSet: %w", err)
+		}
+		logf.FromContext(ctx).Info("Default dashboard saved for the first time, restarting Home Assistant once",
+			"event", "default_dashboard_restart_requested")
+	}
+	return r.failed(ctx, dashboard, "WaitingForHomeAssistant",
+		"default dashboard is saved; waiting for Home Assistant to restart")
+}
+
+// defaultDashboardRestartPending reports whether the pod still has to be replaced
+// for a restart requested by any resource. That restart also covers a config that
+// is saved before it happens.
+func defaultDashboardRestartPending(sts *appsv1.StatefulSet, pod *corev1.Pod) bool {
+	for key := range sts.Spec.Template.Annotations {
+		if _, restarted := pod.Annotations[key]; !restarted &&
+			strings.HasPrefix(key, defaultDashboardRestartAnnotationPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func podIsReady(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Status.Conditions, func(condition corev1.PodCondition) bool {
+		return condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue
+	})
+}
+
+// syncDashboardConfig saves config when Home Assistant holds something else. On
+// error it also returns the Ready reason to report.
+func syncDashboardConfig(
+	ctx context.Context, haClient *haclient.Client, token, path string, config json.RawMessage,
+) (string, error) {
+	actualConfig, err := haClient.GetDashboardConfig(ctx, token, path)
+	if err != nil {
+		return "HomeAssistantUnavailable", fmt.Errorf("failed to get dashboard config: %w", err)
+	}
+	configMatches, err := dashboardConfigsEqual(config, actualConfig)
+	if err != nil {
+		return "HomeAssistantUnavailable", fmt.Errorf("failed to compare dashboard config: %w", err)
+	}
+	if configMatches {
+		return "", nil
+	}
+	if err := haClient.SaveDashboardConfig(ctx, token, path, config); err != nil {
+		return "DashboardWriteFailed", fmt.Errorf("failed to save dashboard: %w", err)
+	}
+	return "", nil
 }
 
 func (r *HomeAssistantDashboardReconciler) haClientFor(ha *hav1.HomeAssistant) *haclient.Client {
