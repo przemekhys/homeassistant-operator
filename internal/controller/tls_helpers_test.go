@@ -37,7 +37,7 @@ import (
 
 // restMapperWithCertManager returns a RESTMapper that either knows or does not
 // know the cert-manager Certificate kind, to simulate cert-manager presence.
-func restMapperWithCertManager(present bool) meta.RESTMapper {
+func restMapperWithCertManager(present bool) meta.RESTMapperWithContext {
 	m := meta.NewDefaultRESTMapper(nil)
 	if present {
 		m.Add(schema.GroupVersionKind{
