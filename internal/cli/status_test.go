@@ -171,7 +171,9 @@ func TestWriteStatusReportsBackupTimesAndReadinessSeparately(t *testing.T) {
 		},
 	}
 	var out bytes.Buffer
-	WriteStatus(&out, report)
+	if err := WriteStatus(&out, report); err != nil {
+		t.Fatal(err)
+	}
 	text := out.String()
 	for _, want := range []string{
 		"Observed at: 2027-01-02T03:04:05Z",

@@ -325,130 +325,130 @@ func buildBackupView(ha *hav1.HomeAssistant, observation Observation) BackupView
 
 func WriteStatus(writer io.Writer, report *StatusReport) error {
 	w := &outputWriter{writer: writer}
-	fmt.Fprintf(w, "HomeAssistant: %s/%s\n", report.Namespace, report.Home)
-	fmt.Fprintf(w, "Context: %s\n", report.Context)
-	fmt.Fprintf(w, "Collected: %s\n", report.CollectedAt.UTC().Format("2006-01-02T15:04:05Z"))
-	fmt.Fprintf(w, "Phase: %s | Ready: %t | Version: %s | Status generation: %s (generation %d, observed %d)\n",
+	w.printf("HomeAssistant: %s/%s\n", report.Namespace, report.Home)
+	w.printf("Context: %s\n", report.Context)
+	w.printf("Collected: %s\n", report.CollectedAt.UTC().Format("2006-01-02T15:04:05Z"))
+	w.printf("Phase: %s | Ready: %t | Version: %s | Status generation: %s (generation %d, observed %d)\n",
 		report.Phase, report.Ready, valueOrUnknown(report.Version), report.StatusFreshness, report.Generation, report.ObservedGeneration)
 
-	fmt.Fprintln(w, "\nConditions:")
+	w.println("\nConditions:")
 	if len(report.Conditions) == 0 {
-		fmt.Fprintln(w, "  (none observed)")
+		w.println("  (none observed)")
 	}
 	for _, condition := range report.Conditions {
-		fmt.Fprintf(w, "  %s=%s reason=%s message=%s", condition.Type, condition.Status, condition.Reason, condition.Message)
+		w.printf("  %s=%s reason=%s message=%s", condition.Type, condition.Status, condition.Reason, condition.Message)
 		if condition.ObservedGeneration > 0 {
-			fmt.Fprintf(w, " observedGeneration=%d", condition.ObservedGeneration)
+			w.printf(" observedGeneration=%d", condition.ObservedGeneration)
 		}
-		fmt.Fprintln(w)
+		w.println()
 	}
 
-	fmt.Fprintf(w, "\nPods (%s", report.PodsObservation.Availability)
+	w.printf("\nPods (%s", report.PodsObservation.Availability)
 	if report.PodsObservation.Reason != "" {
-		fmt.Fprintf(w, ": %s", report.PodsObservation.Reason)
+		w.printf(": %s", report.PodsObservation.Reason)
 	}
-	fmt.Fprintln(w, "):")
+	w.println("):")
 	if len(report.Pods) == 0 {
-		fmt.Fprintln(w, "  (none)")
+		w.println("  (none)")
 	}
 	for _, pod := range report.Pods {
-		fmt.Fprintf(w, "  %s phase=%s ready=%t restarts=%d\n", pod.Name, pod.Phase, pod.Ready, pod.Restarts)
+		w.printf("  %s phase=%s ready=%t restarts=%d\n", pod.Name, pod.Phase, pod.Ready, pod.Restarts)
 	}
 
-	fmt.Fprintf(w, "\nPVCs (%s", report.PVCsObservation.Availability)
+	w.printf("\nPVCs (%s", report.PVCsObservation.Availability)
 	if report.PVCsObservation.Reason != "" {
-		fmt.Fprintf(w, ": %s", report.PVCsObservation.Reason)
+		w.printf(": %s", report.PVCsObservation.Reason)
 	}
-	fmt.Fprintln(w, "):")
+	w.println("):")
 	if len(report.PVCs) == 0 {
-		fmt.Fprintln(w, "  (none)")
+		w.println("  (none)")
 	}
 	for _, pvc := range report.PVCs {
-		fmt.Fprintf(w, "  %s phase=%s capacity=%s storageClass=%s\n", pvc.Name, pvc.Phase, valueOrUnknown(pvc.Capacity), valueOrUnknown(pvc.StorageClass))
+		w.printf("  %s phase=%s capacity=%s storageClass=%s\n", pvc.Name, pvc.Phase, valueOrUnknown(pvc.Capacity), valueOrUnknown(pvc.StorageClass))
 	}
 
-	fmt.Fprintf(w, "\nHome Assistant API observation: value=%s availability=%s freshness=%s",
+	w.printf("\nHome Assistant API observation: value=%s availability=%s freshness=%s",
 		valueOrUnknown(report.HAAvailability.Value), report.HAAvailability.Availability, report.HAAvailability.Freshness)
 	if report.HAAvailability.Reason != "" {
-		fmt.Fprintf(w, " reason=%s", report.HAAvailability.Reason)
+		w.printf(" reason=%s", report.HAAvailability.Reason)
 	}
-	fmt.Fprintln(w)
+	w.println()
 
-	fmt.Fprintln(w, "\nSynchronization:")
+	w.println("\nSynchronization:")
 	if len(report.Sync) == 0 {
-		fmt.Fprintln(w, "  (no synchronization observations)")
+		w.println("  (no synchronization observations)")
 	}
 	for _, kind := range report.Sync {
-		fmt.Fprintf(w, "  %s (%s", kind.Kind, kind.Observation.Availability)
+		w.printf("  %s (%s", kind.Kind, kind.Observation.Availability)
 		if kind.Observation.Reason != "" {
-			fmt.Fprintf(w, ": %s", kind.Observation.Reason)
+			w.printf(": %s", kind.Observation.Reason)
 		}
-		fmt.Fprintln(w, "):")
+		w.println("):")
 		if len(kind.Resources) == 0 {
-			fmt.Fprintln(w, "    (none)")
+			w.println("    (none)")
 		}
 		for _, resource := range kind.Resources {
-			fmt.Fprintf(w, "    %s generation=%d observedGeneration=%d freshness=%s phase=%s", resource.Name, resource.Generation, resource.ObservedGeneration, resource.Freshness, valueOrUnknown(resource.Phase))
+			w.printf("    %s generation=%d observedGeneration=%d freshness=%s phase=%s", resource.Name, resource.Generation, resource.ObservedGeneration, resource.Freshness, valueOrUnknown(resource.Phase))
 			if resource.LastError != "" {
-				fmt.Fprintf(w, " lastError=%s", resource.LastError)
+				w.printf(" lastError=%s", resource.LastError)
 			}
-			fmt.Fprintln(w)
+			w.println()
 			for _, condition := range resource.Conditions {
-				fmt.Fprintf(w, "      %s=%s reason=%s message=%s\n", condition.Type, condition.Status, condition.Reason, condition.Message)
+				w.printf("      %s=%s reason=%s message=%s\n", condition.Type, condition.Status, condition.Reason, condition.Message)
 			}
 		}
 	}
 
-	fmt.Fprintln(w, "\nBackup observation:")
+	w.println("\nBackup observation:")
 	if report.Backup.Observation.ObservedAt != nil {
-		fmt.Fprintf(w, "  Observation read at: %s\n", report.Backup.Observation.ObservedAt.UTC().Format("2006-01-02T15:04:05Z"))
+		w.printf("  Observation read at: %s\n", report.Backup.Observation.ObservedAt.UTC().Format("2006-01-02T15:04:05Z"))
 	}
 	if report.Backup.ObservedAt == nil {
-		fmt.Fprintln(w, "  Observed at: unavailable")
+		w.println("  Observed at: unavailable")
 	} else {
-		fmt.Fprintf(w, "  Observed at: %s\n", report.Backup.ObservedAt.UTC().Format("2006-01-02T15:04:05Z"))
+		w.printf("  Observed at: %s\n", report.Backup.ObservedAt.UTC().Format("2006-01-02T15:04:05Z"))
 	}
 	if report.Backup.LastSuccessfulBackupAt == nil {
-		fmt.Fprintln(w, "  Last successful backup archive time: not observed")
+		w.println("  Last successful backup archive time: not observed")
 	} else {
-		fmt.Fprintf(w, "  Last successful backup archive time: %s\n", report.Backup.LastSuccessfulBackupAt.UTC().Format("2006-01-02T15:04:05Z"))
+		w.printf("  Last successful backup archive time: %s\n", report.Backup.LastSuccessfulBackupAt.UTC().Format("2006-01-02T15:04:05Z"))
 	}
 	if report.Backup.LastAttempt == nil {
-		fmt.Fprintln(w, "  Last attempt: not observed")
+		w.println("  Last attempt: not observed")
 	} else {
-		fmt.Fprintf(w, "  Last attempt: source=%s outcome=%s backupID=%s", valueOrUnknown(report.Backup.LastAttempt.Source), valueOrUnknown(report.Backup.LastAttempt.Outcome), valueOrUnknown(report.Backup.LastAttempt.BackupID))
+		w.printf("  Last attempt: source=%s outcome=%s backupID=%s", valueOrUnknown(report.Backup.LastAttempt.Source), valueOrUnknown(report.Backup.LastAttempt.Outcome), valueOrUnknown(report.Backup.LastAttempt.BackupID))
 		if report.Backup.LastAttempt.CompletedAt != nil {
-			fmt.Fprintf(w, " completedAt=%s", report.Backup.LastAttempt.CompletedAt.UTC().Format("2006-01-02T15:04:05Z"))
+			w.printf(" completedAt=%s", report.Backup.LastAttempt.CompletedAt.UTC().Format("2006-01-02T15:04:05Z"))
 		}
-		fmt.Fprintln(w)
+		w.println()
 		for _, location := range report.Backup.LastAttempt.Locations {
-			fmt.Fprintf(w, "    location %s: %s\n", location.ID, location.Outcome)
+			w.printf("    location %s: %s\n", location.ID, location.Outcome)
 		}
 	}
 	if report.Backup.Request == nil {
-		fmt.Fprintln(w, "  Request: none observed")
+		w.println("  Request: none observed")
 	} else {
-		fmt.Fprintf(w, "  Request: id=%s phase=%s backupID=%s\n", report.Backup.Request.ID, report.Backup.Request.Phase, valueOrUnknown(report.Backup.Request.BackupID))
+		w.printf("  Request: id=%s phase=%s backupID=%s\n", report.Backup.Request.ID, report.Backup.Request.Phase, valueOrUnknown(report.Backup.Request.BackupID))
 	}
 
-	fmt.Fprintln(w, "\nReadiness:")
+	w.println("\nReadiness:")
 	writeAssessment(w, "Infrastructure", report.Readiness.Infrastructure)
 	writeAssessment(w, "Application", report.Readiness.Application)
 	writeAssessment(w, "Backup", report.Readiness.Backup)
 
 	if len(report.PartialErrors) > 0 {
-		fmt.Fprintln(w, "\nUnavailable observations:")
+		w.println("\nUnavailable observations:")
 		for _, observation := range report.PartialErrors {
-			fmt.Fprintf(w, "  %s (%s): %s\n", observation.Source, observation.Availability, observation.Reason)
+			w.printf("  %s (%s): %s\n", observation.Source, observation.Availability, observation.Reason)
 		}
 	}
 	return w.err
 }
 
-func writeAssessment(w io.Writer, name string, assessment Assessment) {
-	fmt.Fprintf(w, "  %s: %s\n", name, assessment.State)
+func writeAssessment(w *outputWriter, name string, assessment Assessment) {
+	w.printf("  %s: %s\n", name, assessment.State)
 	for _, evidence := range assessment.Evidence {
-		fmt.Fprintf(w, "    - %s\n", evidence)
+		w.printf("    - %s\n", evidence)
 	}
 }
 

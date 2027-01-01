@@ -100,39 +100,8 @@ func collectSecretRequirements(home *hav1.HomeAssistant, configs []hav1.HomeAssi
 	if home.Spec.SecretsFrom != nil {
 		set.add(home.Spec.SecretsFrom.Name, []string{"secrets.yaml"}, "HomeAssistant spec.secretsFrom")
 	}
-	if home.Spec.Bootstrap != nil {
-		account := home.Spec.Bootstrap.OperatorAccount
-		dedicatedRecoveryPending := account != nil && account.Mode == "dedicated" && account.RecoveryRequestID != ""
-		if (home.Spec.Bootstrap.Enabled || dedicatedRecoveryPending) &&
-			home.Spec.Bootstrap.Credentials != nil && home.Spec.Bootstrap.Credentials.SecretRef != nil {
-			ref := home.Spec.Bootstrap.Credentials.SecretRef
-			set.add(ref.Name, []string{
-				defaultString(ref.UsernameKey, "username"),
-				defaultString(ref.PasswordKey, "password"),
-			}, "HomeAssistant spec.bootstrap.credentials.secretRef")
-		}
-		if account := home.Spec.Bootstrap.OperatorAccount; account != nil {
-			if account.Mode == "dedicated" && account.TokenSecretName != "" {
-				set.add(account.TokenSecretName, []string{"token"}, "HomeAssistant spec.bootstrap.operatorAccount.tokenSecretName")
-			} else if account.Mode == "dedicated" {
-				// A missing name is reported by the configuration check below;
-				// no secret can be verified until a name exists.
-			}
-		}
-	}
-	status := home.Status.Bootstrap
-	switch {
-	case status != nil && status.APITokenSecretName != "":
-		set.add(status.APITokenSecretName, []string{"token"}, "HomeAssistant status.bootstrap")
-	case (status != nil && status.APITokenReady) || activeLegacyTokenRequirement(home) ||
-		(home.Spec.Bootstrap != nil && home.Spec.Bootstrap.APITokenSecretName != ""):
-		tokenName := effectiveAPITokenSecretName(home)
-		source := "HomeAssistant status.bootstrap"
-		if home.Spec.Bootstrap != nil && home.Spec.Bootstrap.APITokenSecretName != "" {
-			source = "HomeAssistant spec.bootstrap.apiTokenSecretName"
-		}
-		set.add(tokenName, []string{"token"}, source)
-	}
+	collectBootstrapSecretRequirements(set, home)
+	collectBootstrapTokenRequirement(set, home)
 	if home.Status.Backup != nil && home.Status.Backup.KeySecretRef != nil {
 		ref := home.Status.Backup.KeySecretRef
 		keys := []string{}
@@ -157,6 +126,41 @@ func collectSecretRequirements(home *hav1.HomeAssistant, configs []hav1.HomeAssi
 		}
 	}
 	return set
+}
+
+func collectBootstrapSecretRequirements(set *secretRequirementSet, home *hav1.HomeAssistant) {
+	bootstrap := home.Spec.Bootstrap
+	if bootstrap == nil {
+		return
+	}
+	account := bootstrap.OperatorAccount
+	dedicatedRecoveryPending := account != nil && account.Mode == "dedicated" && account.RecoveryRequestID != ""
+	if (bootstrap.Enabled || dedicatedRecoveryPending) && bootstrap.Credentials != nil && bootstrap.Credentials.SecretRef != nil {
+		ref := bootstrap.Credentials.SecretRef
+		set.add(ref.Name, []string{
+			defaultString(ref.UsernameKey, "username"),
+			defaultString(ref.PasswordKey, "password"),
+		}, "HomeAssistant spec.bootstrap.credentials.secretRef")
+	}
+	if account != nil && account.Mode == "dedicated" && account.TokenSecretName != "" {
+		set.add(account.TokenSecretName, []string{"token"}, "HomeAssistant spec.bootstrap.operatorAccount.tokenSecretName")
+	}
+}
+
+func collectBootstrapTokenRequirement(set *secretRequirementSet, home *hav1.HomeAssistant) {
+	status := home.Status.Bootstrap
+	if status != nil && status.APITokenSecretName != "" {
+		set.add(status.APITokenSecretName, []string{"token"}, "HomeAssistant status.bootstrap")
+		return
+	}
+	explicitName := home.Spec.Bootstrap != nil && home.Spec.Bootstrap.APITokenSecretName != ""
+	if (status != nil && status.APITokenReady) || activeLegacyTokenRequirement(home) || explicitName {
+		source := "HomeAssistant status.bootstrap"
+		if explicitName {
+			source = "HomeAssistant spec.bootstrap.apiTokenSecretName"
+		}
+		set.add(effectiveAPITokenSecretName(home), []string{"token"}, source)
+	}
 }
 
 func activeLegacyTokenRequirement(home *hav1.HomeAssistant) bool {

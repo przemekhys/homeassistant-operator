@@ -34,7 +34,7 @@ func runCommand(ctx context.Context, args []string, out, errOut io.Writer, facto
 	err := root.ExecuteContext(ctx)
 	if err != nil {
 		if message := cli.ReportError(err); message != "" {
-			fmt.Fprintln(errOut, message)
+			_, _ = fmt.Fprintln(errOut, message)
 		}
 		return cli.ExitCode(err)
 	}

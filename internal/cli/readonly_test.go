@@ -133,7 +133,9 @@ func TestReadErrorsAndSecretValuesDoNotLeak(t *testing.T) {
 		t.Fatalf("partial infrastructure readiness = %+v", status.Readiness.Infrastructure)
 	}
 	var statusOut bytes.Buffer
-	WriteStatus(&statusOut, status)
+	if err := WriteStatus(&statusOut, status); err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(statusOut.String(), "supersecret-value") {
 		t.Fatal("status output leaked credential value")
 	}
@@ -147,7 +149,9 @@ func TestReadErrorsAndSecretValuesDoNotLeak(t *testing.T) {
 		t.Fatal(err)
 	}
 	var doctorOut bytes.Buffer
-	WriteDoctor(&doctorOut, doctor)
+	if err := WriteDoctor(&doctorOut, doctor); err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(doctorOut.String(), "supersecret-value") {
 		t.Fatal("doctor output leaked credential value")
 	}

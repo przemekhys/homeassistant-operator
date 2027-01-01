@@ -25,6 +25,14 @@ func (w *outputWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (w *outputWriter) printf(format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+func (w *outputWriter) println(args ...any) {
+	_, _ = fmt.Fprintln(w, args...)
+}
+
 // ExitError carries a command exit code. An empty message is a diagnostic
 // report code (1), not a usage or connection error.
 type ExitError struct {
@@ -58,12 +66,4 @@ func ReportError(err error) string {
 		return SanitizeMessage(exitErr.Message)
 	}
 	return SanitizeMessage(err.Error())
-}
-
-func usageError(format string, args ...any) error {
-	return &ExitError{Code: 2, Message: fmt.Sprintf(format, args...)}
-}
-
-func findingsExit() error {
-	return &ExitError{Code: 1}
 }

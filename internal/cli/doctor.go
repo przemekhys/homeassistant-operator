@@ -90,19 +90,19 @@ func (r *DoctorReport) ExitCode() int {
 
 func WriteDoctor(writer io.Writer, report *DoctorReport) error {
 	w := &outputWriter{writer: writer}
-	fmt.Fprintf(w, "HomeAssistant: %s/%s\n", report.Namespace, report.Home)
-	fmt.Fprintf(w, "Context: %s\n", report.Context)
-	fmt.Fprintf(w, "Collected: %s\n", report.CollectedAt.UTC().Format("2006-01-02T15:04:05Z"))
-	fmt.Fprintln(w, "Format: read-only checks; no automatic repair or state change")
+	w.printf("HomeAssistant: %s/%s\n", report.Namespace, report.Home)
+	w.printf("Context: %s\n", report.Context)
+	w.printf("Collected: %s\n", report.CollectedAt.UTC().Format("2006-01-02T15:04:05Z"))
+	w.println("Format: read-only checks; no automatic repair or state change")
 	for _, category := range report.Categories {
-		fmt.Fprintf(w, "\n[%s] %s\n", category.State, category.Category)
+		w.printf("\n[%s] %s\n", category.State, category.Category)
 		for _, check := range category.Checks {
-			fmt.Fprintf(w, "  %s: %s\n", check.State, check.Reason)
+			w.printf("  %s: %s\n", check.State, check.Reason)
 			for _, evidence := range check.Evidence {
-				fmt.Fprintf(w, "    evidence: %s\n", evidence)
+				w.printf("    evidence: %s\n", evidence)
 			}
 			if check.NextStep != "" {
-				fmt.Fprintf(w, "    next step: %s\n", check.NextStep)
+				w.printf("    next step: %s\n", check.NextStep)
 			}
 		}
 	}
@@ -111,7 +111,7 @@ func WriteDoctor(writer io.Writer, report *DoctorReport) error {
 
 func RunDoctor(ctx context.Context, api *APIClient, namespace, name, contextName string) (*DoctorReport, error) {
 	if api == nil || api.Reader == nil {
-		return nil, fmt.Errorf("Kubernetes read client is not configured")
+		return nil, fmt.Errorf("kubernetes read client is not configured")
 	}
 	home, err := readHome(ctx, api.Reader, namespace, name)
 	if err != nil {

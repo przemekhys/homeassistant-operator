@@ -152,7 +152,9 @@ func TestCheckSecrets(t *testing.T) {
 	var report DoctorReport
 	report.Categories = []CategoryResult{result}
 	var out bytes.Buffer
-	WriteDoctor(&out, &report)
+	if err := WriteDoctor(&out, &report); err != nil {
+		t.Fatal(err)
+	}
 	for _, result := range result.Checks {
 		if strings.Contains(result.Reason, "supersecret-value") || strings.Contains(strings.Join(result.Evidence, " "), "supersecret-value") {
 			t.Fatal("secret value leaked into check result")

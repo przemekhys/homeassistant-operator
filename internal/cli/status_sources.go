@@ -169,7 +169,7 @@ func collectPVCs(ctx context.Context, reader client.Reader, namespace, home stri
 
 func CollectStatus(ctx context.Context, api *APIClient, namespace, name, contextName string) (*StatusReport, error) {
 	if api == nil || api.Reader == nil {
-		return nil, fmt.Errorf("Kubernetes read client is not configured")
+		return nil, fmt.Errorf("kubernetes read client is not configured")
 	}
 	home, err := readHome(ctx, api.Reader, namespace, name)
 	if err != nil {
