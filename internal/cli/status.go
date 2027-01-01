@@ -284,8 +284,8 @@ func AssessBackup(ha *hav1.HomeAssistant, freshness Freshness, observation Obser
 		return Assessment{State: AssessmentUnknown, Evidence: evidence}
 	}
 	if backup.LastSuccessfulBackupTime != nil {
-		evidence = append(evidence, fmt.Sprintf("last successful backup archive time is %s", backup.LastSuccessfulBackupTime.UTC().Format("2006-01-02T15:04:05Z")))
-		return Assessment{State: AssessmentReady, Evidence: evidence}
+		evidence = append(evidence, fmt.Sprintf("last successful backup archive time is historical only (no current attempt): %s", backup.LastSuccessfulBackupTime.UTC().Format("2006-01-02T15:04:05Z")))
+		return Assessment{State: AssessmentUnknown, Evidence: evidence}
 	}
 	evidence = append(evidence, "no successful backup evidence in the current observation")
 	return Assessment{State: AssessmentUnknown, Evidence: evidence}
@@ -323,7 +323,8 @@ func buildBackupView(ha *hav1.HomeAssistant, observation Observation) BackupView
 	return view
 }
 
-func WriteStatus(w io.Writer, report *StatusReport) {
+func WriteStatus(writer io.Writer, report *StatusReport) error {
+	w := &outputWriter{writer: writer}
 	fmt.Fprintf(w, "HomeAssistant: %s/%s\n", report.Namespace, report.Home)
 	fmt.Fprintf(w, "Context: %s\n", report.Context)
 	fmt.Fprintf(w, "Collected: %s\n", report.CollectedAt.UTC().Format("2006-01-02T15:04:05Z"))
@@ -441,6 +442,7 @@ func WriteStatus(w io.Writer, report *StatusReport) {
 			fmt.Fprintf(w, "  %s (%s): %s\n", observation.Source, observation.Availability, observation.Reason)
 		}
 	}
+	return w.err
 }
 
 func writeAssessment(w io.Writer, name string, assessment Assessment) {

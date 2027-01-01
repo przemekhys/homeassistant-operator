@@ -7,8 +7,37 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	"github.com/przemekhys/homeassistant-operator/internal/cli"
 )
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("sink failed") }
+
+func TestWriteFailureProducesSetupExitCode(t *testing.T) {
+	tests := []struct {
+		command string
+		objects []client.Object
+	}{
+		{command: "status", objects: statusFixture()},
+		{command: "doctor", objects: doctorFixture()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			reader := fakeReader(t, tt.objects...)
+			var errOut bytes.Buffer
+			code := runCommand(context.Background(), []string{tt.command, "home", "--namespace", "test"}, failingWriter{}, &errOut, factoryFor(reader, allowAll))
+			if code != 2 {
+				t.Fatalf("code = %d, want 2; stderr = %q", code, errOut.String())
+			}
+			if !strings.Contains(errOut.String(), "write ") {
+				t.Fatalf("stderr = %q, want write error", errOut.String())
+			}
+		})
+	}
+}
 
 func hasTokenFlag(args []string, token string) bool {
 	for _, arg := range args {

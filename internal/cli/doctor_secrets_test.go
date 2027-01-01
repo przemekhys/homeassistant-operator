@@ -96,6 +96,57 @@ func TestCollectSecretRequirementsBootstrapTokenEvidence(t *testing.T) {
 	}
 }
 
+func TestCollectSecretRequirementsExplicitTokenSecretNameOnly(t *testing.T) {
+	defaultName := "home-homeassistant-api-token"
+	home := testHome()
+	home.Spec.Bootstrap = &hav1.BootstrapSpec{
+		Enabled:            true,
+		CreateAPIToken:     true,
+		APITokenSecretName: "explicit-token",
+	}
+	requirements := collectSecretRequirements(home, nil, nil).list()
+	if got := requirementByName(requirements, "explicit-token"); got == nil {
+		t.Fatal("explicit apiTokenSecretName requirement missing")
+	}
+	if got := requirementByName(requirements, defaultName); got != nil {
+		t.Fatalf("explicit apiTokenSecretName must suppress generated default: %+v", got)
+	}
+
+	home.Status.Bootstrap = &hav1.BootstrapStatus{APITokenSecretName: "recorded-token"}
+	requirements = collectSecretRequirements(home, nil, nil).list()
+	if got := requirementByName(requirements, "recorded-token"); got == nil {
+		t.Fatal("recorded token Secret requirement missing")
+	}
+	if got := requirementByName(requirements, "explicit-token"); got != nil {
+		t.Fatalf("doctor should check only the controller's recorded token Secret: %+v", got)
+	}
+	if got := requirementByName(requirements, defaultName); got != nil {
+		t.Fatalf("doctor should not add an unused generated token Secret: %+v", got)
+	}
+}
+
+func TestCollectSecretRequirementsDedicatedRecoveryCredentials(t *testing.T) {
+	home := testHome()
+	home.Spec.Bootstrap = &hav1.BootstrapSpec{
+		Enabled: false,
+		Credentials: &hav1.BootstrapCredentials{
+			SecretRef: &hav1.CredentialsSecretRef{Name: "owner-recovery"},
+		},
+		OperatorAccount: &hav1.OperatorAccountSpec{
+			Mode:              "dedicated",
+			TokenSecretName:   "operator-token",
+			RecoveryRequestID: "recovery-1",
+		},
+	}
+	requirements := collectSecretRequirements(home, nil, nil).list()
+	if got := requirementByName(requirements, "owner-recovery"); got == nil {
+		t.Fatal("pending dedicated recovery must require owner credentials even when bootstrap is disabled")
+	}
+	if got := requirementByName(requirements, "operator-token"); got == nil {
+		t.Fatal("dedicated operator token requirement missing")
+	}
+}
+
 func TestCollectSecretRequirementsRecorderDefaultsAndDisabled(t *testing.T) {
 	configHome := func(recorder *hav1.RecorderConfig) []hav1.HomeAssistantConfiguration {
 		return []hav1.HomeAssistantConfiguration{{

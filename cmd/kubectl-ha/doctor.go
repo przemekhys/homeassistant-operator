@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/spf13/cobra"
 
 	"github.com/przemekhys/homeassistant-operator/internal/cli"
@@ -25,7 +27,9 @@ func newDoctorCommand(factory cli.ClientFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cli.WriteDoctor(cmd.OutOrStdout(), report)
+			if err := cli.WriteDoctor(cmd.OutOrStdout(), report); err != nil {
+				return fmt.Errorf("write doctor report: %w", err)
+			}
 			if report.ExitCode() != 0 {
 				return &cli.ExitError{Code: 1}
 			}

@@ -125,6 +125,9 @@ func TestAssessBackup(t *testing.T) {
 		{"unknown last attempt with historical success", func(h *hav1.HomeAssistant) {
 			h.Status.Backup.LastAttempt.Outcome = "Unknown"
 		}, FreshnessCurrent, AssessmentUnknown},
+		{"no recorded attempt with historical success", func(h *hav1.HomeAssistant) {
+			h.Status.Backup.LastAttempt = nil
+		}, FreshnessCurrent, AssessmentUnknown},
 		{"succeeded without timestamp", func(h *hav1.HomeAssistant) {
 			h.Status.Backup.LastSuccessfulBackupTime = nil
 		}, FreshnessCurrent, AssessmentUnknown},

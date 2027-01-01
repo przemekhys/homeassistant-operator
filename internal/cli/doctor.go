@@ -88,7 +88,8 @@ func (r *DoctorReport) ExitCode() int {
 	return 0
 }
 
-func WriteDoctor(w io.Writer, report *DoctorReport) {
+func WriteDoctor(writer io.Writer, report *DoctorReport) error {
+	w := &outputWriter{writer: writer}
 	fmt.Fprintf(w, "HomeAssistant: %s/%s\n", report.Namespace, report.Home)
 	fmt.Fprintf(w, "Context: %s\n", report.Context)
 	fmt.Fprintf(w, "Collected: %s\n", report.CollectedAt.UTC().Format("2006-01-02T15:04:05Z"))
@@ -105,6 +106,7 @@ func WriteDoctor(w io.Writer, report *DoctorReport) {
 			}
 		}
 	}
+	return w.err
 }
 
 func RunDoctor(ctx context.Context, api *APIClient, namespace, name, contextName string) (*DoctorReport, error) {

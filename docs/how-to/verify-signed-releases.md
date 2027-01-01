@@ -55,13 +55,13 @@ This first step authenticates the list, **not the downloaded files or registry
 artefacts**. Complete the relevant sections below before using them. To verify
 the whole release, complete all sections through the migration CLI.
 
-The example uses the `v1.9.0` release tag; it is illustrative and does not
+The example uses the `v1.10.0` release tag; it is illustrative and does not
 assert that this release has been published. Replace it with the release you
 intend to use. Older releases may not contain the same migration assets and
 cannot be verified with the migration commands unchanged.
 
 ```bash
-VERSION=v1.9.0
+VERSION=v1.10.0
 IDENTITY="https://github.com/przemekhys/homeassistant-operator/.github/workflows/release.yml@refs/tags/$VERSION"
 ISSUER=https://token.actions.githubusercontent.com
 
@@ -91,13 +91,13 @@ cat checksums.txt
 sha256:2e0b7dd8...  container-image  ghcr.io/przemekhys/homeassistant-operator
 sha256:147bee7a...  helm-chart       oci://ghcr.io/przemekhys/charts/homeassistant-operator
 sha256:4e71a9c3...  kustomize-manifest  install.yaml
-sha256:...         migration-cli    ha-operator-migrate_1.9.0_linux_amd64
-sha256:...         migration-cli    ha-operator-migrate_1.9.0_linux_arm64
-sha256:...         migration-guide  ha-operator-migrate_1.9.0_guide.tar.gz
-sha256:...         kubectl-ha-cli   kubectl-ha_1.9.0_linux_amd64
-sha256:...         kubectl-ha-cli   kubectl-ha_1.9.0_linux_arm64
-sha256:...         kubectl-ha-archive  kubectl-ha_1.9.0_linux_amd64.tar.gz
-sha256:...         kubectl-ha-archive  kubectl-ha_1.9.0_linux_arm64.tar.gz
+sha256:...         migration-cli    ha-operator-migrate_1.10.0_linux_amd64
+sha256:...         migration-cli    ha-operator-migrate_1.10.0_linux_arm64
+sha256:...         migration-guide  ha-operator-migrate_1.10.0_guide.tar.gz
+sha256:...         kubectl-ha-cli   kubectl-ha_1.10.0_linux_amd64
+sha256:...         kubectl-ha-cli   kubectl-ha_1.10.0_linux_arm64
+sha256:...         kubectl-ha-archive  kubectl-ha_1.10.0_linux_amd64.tar.gz
+sha256:...         kubectl-ha-archive  kubectl-ha_1.10.0_linux_arm64.tar.gz
 ```
 
 ## Verify the container image
@@ -208,11 +208,17 @@ per-platform archives containing `kubectl-ha` and the installation guide.
 Earlier releases do not include these assets. Verify both artifact types
 against the signed `checksums.txt` before running or extracting them:
 
+Select the Linux architecture of the machine that will run the plugin (`amd64`
+or `arm64`); the selected binary must match that platform. This example reuses
+`ARCH` from the migration section above, defaulting to `amd64`.
+
 ```bash
 awk '$2=="kubectl-ha-cli" || $2=="kubectl-ha-archive" {print substr($1, 8) "  " $3}' checksums.txt \
   | sha256sum -c -
-chmod +x "./kubectl-ha_${VERSION#v}_linux_amd64"
-./kubectl-ha_${VERSION#v}_linux_amd64 --help >/dev/null
+ARCH=${ARCH:-amd64}
+KUBECTL_HA_CLI="kubectl-ha_${VERSION#v}_linux_${ARCH}"
+chmod +x "./$KUBECTL_HA_CLI"
+"./$KUBECTL_HA_CLI" --help >/dev/null
 ```
 
 Install the extracted/binary as `kubectl-ha` on your `PATH`; kubectl then also
@@ -226,7 +232,7 @@ release is incomplete and must not be used. See the
     in a trusted checkout verifies registry-tag image and chart signatures,
     the signed checksum bundle, the installation manifest, all migration
     files and `kubectl-ha` plugin assets:
-    `hack/verify-signatures.sh v1.9.0`. It needs `cosign`, `gh`, `crane`, `awk`
+    `hack/verify-signatures.sh v1.10.0`. It needs `cosign`, `gh`, `crane`, `awk`
     and `sha256sum` on your PATH. Unlike the digest comparisons above, it does
     not compare the resolved registry tag digests with those in `checksums.txt`.
     Its identity pattern accepts any release tag.

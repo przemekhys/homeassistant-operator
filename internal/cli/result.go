@@ -3,7 +3,27 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 )
+
+type outputWriter struct {
+	writer io.Writer
+	err    error
+}
+
+func (w *outputWriter) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.writer.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		w.err = err
+	}
+	return n, err
+}
 
 // ExitError carries a command exit code. An empty message is a diagnostic
 // report code (1), not a usage or connection error.
