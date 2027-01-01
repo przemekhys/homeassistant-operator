@@ -15,6 +15,12 @@ go build -o /usr/local/bin/kubectl-ha ./cmd/kubectl-ha
 # or: make build-kubectl-ha
 ```
 
+Release assets include raw Linux `amd64`/`arm64` binaries named
+`kubectl-ha_<version>_linux_<arch>` and archives
+`kubectl-ha_<version>_linux_<arch>.tar.gz` containing executable `kubectl-ha`
+and this guide. Verify them against the signed `checksums.txt` as described in
+[Verify signed releases](verify-signed-releases.md).
+
 kubectl discovers the plugin because the executable is named `kubectl-ha`. Use either form:
 
 ```sh

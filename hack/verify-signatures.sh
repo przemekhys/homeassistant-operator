@@ -5,7 +5,8 @@
 # Verifies, for one published version tag: the container image signature, the
 # Helm chart OCI artifact signature, and the signed checksums.txt.sigstore.json
 # attached to the GitHub Release. It also validates the release installation
-# manifest against the signed checksum, all pinned to the release workflow identity.
+# manifest and published CLI assets against the signed checksums, all pinned to
+# the release workflow identity.
 #
 # Requires: cosign, gh, crane (or skopeo) to resolve the image manifest digest.
 set -euo pipefail
@@ -52,7 +53,7 @@ cosign verify \
 echo "==> Verifying checksums.txt bundle and release assets from the ${VERSION} GitHub Release"
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
-gh release download "$VERSION" --repo "$REPO" -p 'install.yaml' -p 'checksums.txt*' -p 'ha-operator-migrate_*' --dir "$WORKDIR"
+gh release download "$VERSION" --repo "$REPO" -p 'install.yaml' -p 'checksums.txt*' -p 'ha-operator-migrate_*' -p 'kubectl-ha_*' --dir "$WORKDIR"
 cosign verify-blob \
   --bundle "$WORKDIR/checksums.txt.sigstore.json" \
   --certificate-identity-regexp "$IDENTITY_REGEXP" \
@@ -61,6 +62,7 @@ cosign verify-blob \
 awk '$2 == "kustomize-manifest" && $3 == "install.yaml" { print substr($1, 8) "  install.yaml"; found = 1 } END { exit !found }' \
   "$WORKDIR/checksums.txt" | (cd "$WORKDIR" && sha256sum -c -)
 "$root/hack/test-migration-release.sh" "$WORKDIR/checksums.txt" "$IMAGE_TAG" "$WORKDIR"
+"$root/hack/test-kubectl-ha-release.sh" "$WORKDIR/checksums.txt" "$IMAGE_TAG" "$WORKDIR"
 
 ARCH=""
 if [[ "$(uname -s)" == "Linux" ]]; then
@@ -75,8 +77,12 @@ if [[ -n "$ARCH" ]]; then
   echo "==> Smoke-testing the published ${ARCH} migration CLI"
   "$CLI" version --output json
   "$CLI" --help >/dev/null
+  KUBECTL_HA_CLI="$WORKDIR/kubectl-ha_${IMAGE_TAG}_linux_${ARCH}"
+  chmod +x "$KUBECTL_HA_CLI"
+  echo "==> Smoke-testing the published ${ARCH} kubectl-ha plugin"
+  "$KUBECTL_HA_CLI" --help >/dev/null
 else
-  echo "==> Skipping migration CLI execution on unsupported host platform"
+  echo "==> Skipping CLI execution on unsupported host platform"
 fi
 
-echo "✅ all signatures verified for ${VERSION} (image, chart, checksums bundle, installation manifest, migration CLI assets)."
+echo "✅ all signatures verified for ${VERSION} (image, chart, checksums bundle, installation manifest, migration CLI assets, kubectl-ha plugin assets)."

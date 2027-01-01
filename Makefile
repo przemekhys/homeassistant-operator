@@ -416,6 +416,7 @@ build-kubectl-ha-linux: ## Cross-build the kubectl-ha plugin CLI for Linux amd64
 .PHONY: package-kubectl-ha
 package-kubectl-ha: build-kubectl-ha-linux ## Package kubectl-ha for Linux amd64 and arm64.
 	VERSION=$(VERSION) DIST_DIR=dist ./hack/package-kubectl-ha.sh
+	./hack/test-kubectl-ha-package.sh "$(VERSION)" dist
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
