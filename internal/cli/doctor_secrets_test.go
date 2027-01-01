@@ -179,3 +179,54 @@ func TestCollectSecretRequirementsRecorderDefaultsAndDisabled(t *testing.T) {
 		t.Fatal("enabled recorder database Secret requirement missing")
 	}
 }
+
+func TestCollectSecretRequirementsLegacyTokenOverride(t *testing.T) {
+	home := testHome()
+	home.Spec.Bootstrap = &hav1.BootstrapSpec{
+		Enabled:            true,
+		APITokenSecretName: "legacy-override",
+		OperatorAccount:    &hav1.OperatorAccountSpec{Mode: "legacy"},
+	}
+	home.Status.Bootstrap = &hav1.BootstrapStatus{APITokenSecretName: "recorded-token"}
+	requirements := collectSecretRequirements(home, nil, nil).list()
+	if got := requirementByName(requirements, "legacy-override"); got == nil {
+		t.Fatal("legacy operator account with explicit apiTokenSecretName must use that override")
+	}
+	if got := requirementByName(requirements, "recorded-token"); got != nil {
+		t.Fatalf("legacy override must replace recorded status Secret requirement: %+v", got)
+	}
+}
+
+func TestCollectSecretRequirementsDedicatedRecoveryConsumed(t *testing.T) {
+	home := testHome()
+	home.Spec.Bootstrap = &hav1.BootstrapSpec{
+		Enabled: false,
+		Credentials: &hav1.BootstrapCredentials{
+			SecretRef: &hav1.CredentialsSecretRef{Name: "owner-recovery"},
+		},
+		OperatorAccount: &hav1.OperatorAccountSpec{
+			Mode:              "dedicated",
+			TokenSecretName:   "operator-token",
+			RecoveryRequestID: "recovery-1",
+		},
+	}
+	home.Status.Bootstrap = &hav1.BootstrapStatus{
+		OperatorAccount: &hav1.OperatorAccountStatus{
+			LastRecoveryRequestID: "recovery-1",
+			RecoveryResult:        "Succeeded",
+		},
+	}
+	requirements := collectSecretRequirements(home, nil, nil).list()
+	if got := requirementByName(requirements, "owner-recovery"); got != nil {
+		t.Fatalf("already consumed recovery ID must not require owner credentials: %+v", got)
+	}
+	if got := requirementByName(requirements, "operator-token"); got == nil {
+		t.Fatal("dedicated operator token requirement missing")
+	}
+
+	home.Spec.Bootstrap.OperatorAccount.RecoveryRequestID = "recovery-2"
+	requirements = collectSecretRequirements(home, nil, nil).list()
+	if got := requirementByName(requirements, "owner-recovery"); got == nil {
+		t.Fatal("new recovery ID must require owner credentials")
+	}
+}

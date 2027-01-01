@@ -209,17 +209,26 @@ Earlier releases do not include these assets. Verify both artifact types
 against the signed `checksums.txt` before running or extracting them:
 
 Select the Linux architecture of the machine that will run the plugin (`amd64`
-or `arm64`); the selected binary must match that platform. This example reuses
-`ARCH` from the migration section above, defaulting to `amd64`.
+or `arm64`); the selected binary must match that platform. This example
+determines the host architecture again, even if the migration section verified
+the alternate architecture:
 
 ```bash
-awk '$2=="kubectl-ha-cli" || $2=="kubectl-ha-archive" {print substr($1, 8) "  " $3}' checksums.txt \
-  | sha256sum -c -
-ARCH=${ARCH:-amd64}
+[ "$(uname -s)" = "Linux" ] || { echo "Linux host required" >&2; exit 1; }
+case "$(uname -m)" in
+  x86_64|amd64) ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *) echo "Unsupported host architecture: $(uname -m)" >&2; exit 1 ;;
+esac
 KUBECTL_HA_CLI="kubectl-ha_${VERSION#v}_linux_${ARCH}"
-chmod +x "./$KUBECTL_HA_CLI"
-"./$KUBECTL_HA_CLI" --help >/dev/null
+awk '$2=="kubectl-ha-cli" || $2=="kubectl-ha-archive" {print substr($1, 8) "  " $3}' checksums.txt \
+  | sha256sum -c - \
+  && chmod +x "./$KUBECTL_HA_CLI" \
+  && "./$KUBECTL_HA_CLI" --help >/dev/null
 ```
+
+If checksum verification fails, stop; do not extract or run any `kubectl-ha`
+binary or archive.
 
 Install the extracted/binary as `kubectl-ha` on your `PATH`; kubectl then also
 discovers it as `kubectl ha`. Both Linux `amd64` and `arm64` binaries and

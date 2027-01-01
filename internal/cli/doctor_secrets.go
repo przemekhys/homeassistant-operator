@@ -134,7 +134,9 @@ func collectBootstrapSecretRequirements(set *secretRequirementSet, home *hav1.Ho
 		return
 	}
 	account := bootstrap.OperatorAccount
-	dedicatedRecoveryPending := account != nil && account.Mode == "dedicated" && account.RecoveryRequestID != ""
+	dedicatedRecoveryPending := account != nil && account.Mode == "dedicated" &&
+		account.RecoveryRequestID != "" &&
+		account.RecoveryRequestID != observedRecoveryRequestID(home)
 	if (bootstrap.Enabled || dedicatedRecoveryPending) && bootstrap.Credentials != nil && bootstrap.Credentials.SecretRef != nil {
 		ref := bootstrap.Credentials.SecretRef
 		set.add(ref.Name, []string{
@@ -148,12 +150,18 @@ func collectBootstrapSecretRequirements(set *secretRequirementSet, home *hav1.Ho
 }
 
 func collectBootstrapTokenRequirement(set *secretRequirementSet, home *hav1.HomeAssistant) {
+	bootstrap := home.Spec.Bootstrap
+	if bootstrap != nil && bootstrap.APITokenSecretName != "" &&
+		bootstrap.OperatorAccount != nil && bootstrap.OperatorAccount.Mode == "legacy" {
+		set.add(bootstrap.APITokenSecretName, []string{"token"}, "HomeAssistant spec.bootstrap.apiTokenSecretName")
+		return
+	}
 	status := home.Status.Bootstrap
 	if status != nil && status.APITokenSecretName != "" {
 		set.add(status.APITokenSecretName, []string{"token"}, "HomeAssistant status.bootstrap")
 		return
 	}
-	explicitName := home.Spec.Bootstrap != nil && home.Spec.Bootstrap.APITokenSecretName != ""
+	explicitName := bootstrap != nil && bootstrap.APITokenSecretName != ""
 	if (status != nil && status.APITokenReady) || activeLegacyTokenRequirement(home) || explicitName {
 		source := "HomeAssistant status.bootstrap"
 		if explicitName {
@@ -161,6 +169,13 @@ func collectBootstrapTokenRequirement(set *secretRequirementSet, home *hav1.Home
 		}
 		set.add(effectiveAPITokenSecretName(home), []string{"token"}, source)
 	}
+}
+
+func observedRecoveryRequestID(home *hav1.HomeAssistant) string {
+	if home.Status.Bootstrap == nil || home.Status.Bootstrap.OperatorAccount == nil {
+		return ""
+	}
+	return home.Status.Bootstrap.OperatorAccount.LastRecoveryRequestID
 }
 
 func activeLegacyTokenRequirement(home *hav1.HomeAssistant) bool {
