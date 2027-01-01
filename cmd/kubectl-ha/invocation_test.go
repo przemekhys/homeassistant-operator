@@ -53,6 +53,26 @@ func TestInvocationValidationBeforeSessionCreation(t *testing.T) {
 	}
 }
 
+func TestHelpUsesNamePlaceholder(t *testing.T) {
+	factory := func(context.Context, cli.Options) (*cli.Session, error) {
+		t.Fatal("factory must not be called for --help")
+		return nil, nil
+	}
+	for _, command := range []string{"status", "doctor"} {
+		var out, errOut bytes.Buffer
+		code := runCommand(context.Background(), []string{command, "--help"}, &out, &errOut, factory)
+		if code != 0 {
+			t.Fatalf("%s --help code = %d, stderr = %q", command, code, errOut.String())
+		}
+		if !strings.Contains(out.String(), command+" NAME") {
+			t.Fatalf("%s help should use NAME placeholder:\n%s", command, out.String())
+		}
+		if strings.Contains(out.String(), "DOM") {
+			t.Fatalf("%s help still contains DOM:\n%s", command, out.String())
+		}
+	}
+}
+
 func TestExplicitBadContextIsErrorWithoutFallback(t *testing.T) {
 	factory := func(_ context.Context, opts cli.Options) (*cli.Session, error) {
 		if opts.Context == "missing" {

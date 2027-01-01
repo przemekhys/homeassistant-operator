@@ -11,7 +11,7 @@ import (
 func newStatusCommand(factory cli.ClientFactory) *cobra.Command {
 	opts := cli.NewOptions()
 	cmd := &cobra.Command{
-		Use:   "status DOM",
+		Use:   "status NAME",
 		Short: "Show conditions, workload, storage, API, synchronization and backup readiness",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name, err := opts.Validate(args)

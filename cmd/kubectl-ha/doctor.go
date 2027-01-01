@@ -11,7 +11,7 @@ import (
 func newDoctorCommand(factory cli.ClientFactory) *cobra.Command {
 	opts := cli.NewOptions()
 	cmd := &cobra.Command{
-		Use:   "doctor DOM",
+		Use:   "doctor NAME",
 		Short: "Run read-only checks for permissions, dependencies, secrets, HA, versions, mounts and restore blockers",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name, err := opts.Validate(args)

@@ -32,7 +32,7 @@ kubectl ha doctor home --namespace homes
 
 ## Selecting the home and cluster
 
-Provide exactly one `DOM` name of an existing `HomeAssistant` resource. Missing, extra or invalid names are usage errors; the command never silently picks another home.
+Provide exactly one `NAME`: the name of an existing `HomeAssistant` resource. Missing, extra or invalid names are usage errors; the command never silently picks another home.
 
 Common flags for both commands:
 
