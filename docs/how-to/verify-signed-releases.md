@@ -53,12 +53,13 @@ The release pipeline strips the `v` when it publishes to the registry, so
 
 This first step authenticates the list, **not the downloaded files or registry
 artefacts**. Complete the relevant sections below before using them. To verify
-the whole release, complete all sections through the migration CLI.
+the whole release, complete all sections through the migration CLI and, for
+releases from v1.10.0 onward, also the `kubectl-ha` plugin CLI section.
 
 The example uses the `v1.10.0` release tag; it is illustrative and does not
 assert that this release has been published. Replace it with the release you
-intend to use. Older releases may not contain the same migration assets and
-cannot be verified with the migration commands unchanged.
+intend to use. Older releases may not contain the same migration assets or
+`kubectl-ha` plugin assets and cannot be verified with these commands unchanged.
 
 ```bash
 VERSION=v1.10.0
@@ -221,10 +222,24 @@ case "$(uname -m)" in
   *) echo "Unsupported host architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 KUBECTL_HA_CLI="kubectl-ha_${VERSION#v}_linux_${ARCH}"
-awk '$2=="kubectl-ha-cli" || $2=="kubectl-ha-archive" {print substr($1, 8) "  " $3}' checksums.txt \
-  | sha256sum -c - \
-  && chmod +x "./$KUBECTL_HA_CLI" \
-  && "./$KUBECTL_HA_CLI" --help >/dev/null
+validate_kubectl_ha_checksums() {
+  local version="${VERSION#v}" arch file count
+  for arch in amd64 arm64; do
+    file="kubectl-ha_${version}_linux_${arch}"
+    count=$(awk -v type="kubectl-ha-cli" -v file="$file" '$2==type && $3==file {n++} END {print n+0}' checksums.txt)
+    [ "$count" -eq 1 ] || { echo "Expected exactly one kubectl-ha-cli entry for $file" >&2; return 1; }
+    file="${file}.tar.gz"
+    count=$(awk -v type="kubectl-ha-archive" -v file="$file" '$2==type && $3==file {n++} END {print n+0}' checksums.txt)
+    [ "$count" -eq 1 ] || { echo "Expected exactly one kubectl-ha-archive entry for $file" >&2; return 1; }
+  done
+  count=$(awk '$2=="kubectl-ha-cli" || $2=="kubectl-ha-archive" {n++} END {print n+0}' checksums.txt)
+  [ "$count" -eq 4 ] || { echo "Unexpected kubectl-ha checksum entries" >&2; return 1; }
+}
+validate_kubectl_ha_checksums &&
+  awk '$2=="kubectl-ha-cli" || $2=="kubectl-ha-archive" {print substr($1, 8) "  " $3}' checksums.txt \
+    | sha256sum -c - &&
+  chmod +x "./$KUBECTL_HA_CLI" &&
+  "./$KUBECTL_HA_CLI" --help >/dev/null
 ```
 
 If checksum verification fails, stop; do not extract or run any `kubectl-ha`
