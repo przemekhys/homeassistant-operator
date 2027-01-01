@@ -21,7 +21,7 @@ type Options struct {
 func AddFlags(cmd *cobra.Command, opts *Options) {
 	cmd.Flags().StringVar(&opts.Kubeconfig, "kubeconfig", opts.Kubeconfig, "Path to the kubeconfig file")
 	cmd.Flags().StringVar(&opts.Context, "context", opts.Context, "Kubeconfig context to use")
-	cmd.Flags().StringVar(&opts.Namespace, "namespace", opts.Namespace, "Namespace of the HomeAssistant resource")
+	cmd.Flags().StringVarP(&opts.Namespace, "namespace", "n", opts.Namespace, "Namespace of the HomeAssistant resource")
 	cmd.Flags().DurationVar(&opts.RequestTimeout, "request-timeout", opts.RequestTimeout, "Timeout for Kubernetes API requests")
 }
 

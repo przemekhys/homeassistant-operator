@@ -40,7 +40,7 @@ Common flags for both commands:
 
 | Flag | Meaning |
 |------|---------|
-| `--namespace` | Namespace of the `HomeAssistant`. Defaults to the kubeconfig namespace, then `default` only where no kubeconfig context is available. |
+| `-n`, `--namespace` | Namespace of the `HomeAssistant`. Defaults to the kubeconfig namespace, then `default` only where no kubeconfig context is available. |
 | `--context` | Kubeconfig context. An explicitly invalid context is an error and never falls back to another cluster. |
 | `--kubeconfig` | Explicit kubeconfig file. |
 | `--request-timeout` | Positive request timeout, default `10s`. |

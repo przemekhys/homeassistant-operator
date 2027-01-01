@@ -96,6 +96,9 @@ func TestHelpUsesNamePlaceholder(t *testing.T) {
 		if !strings.Contains(out.String(), command+" NAME") {
 			t.Fatalf("%s help should use NAME placeholder:\n%s", command, out.String())
 		}
+		if !strings.Contains(out.String(), "-n, --namespace") {
+			t.Fatalf("%s help should document -n namespace shorthand:\n%s", command, out.String())
+		}
 		if strings.Contains(out.String(), "DOM") {
 			t.Fatalf("%s help still contains DOM:\n%s", command, out.String())
 		}
@@ -136,7 +139,7 @@ func TestBothCommandsShareFlags(t *testing.T) {
 	// happened; the expected result is a not-found error, not a flag error.
 	for _, command := range []string{"status", "doctor"} {
 		var out, errOut bytes.Buffer
-		code := runCommand(context.Background(), []string{command, "home", "--kubeconfig", "/tmp/config", "--context", "ctx", "--namespace", "home-ns", "--request-timeout", "2s"}, &out, &errOut, factory)
+		code := runCommand(context.Background(), []string{command, "home", "--kubeconfig", "/tmp/config", "--context", "ctx", "-n", "home-ns", "--request-timeout", "2s"}, &out, &errOut, factory)
 		if code != 2 || !strings.Contains(errOut.String(), "was not found") {
 			t.Fatalf("%s code=%d stderr=%q", command, code, errOut.String())
 		}
