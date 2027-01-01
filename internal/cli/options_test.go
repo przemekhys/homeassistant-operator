@@ -17,6 +17,8 @@ func TestOptionsValidate(t *testing.T) {
 		wantErr string
 	}{
 		{name: "valid", opts: Options{RequestTimeout: 10 * time.Second, Namespace: "homes"}, args: []string{"home"}, want: "home"},
+		{name: "valid json output", opts: Options{RequestTimeout: 10 * time.Second, Output: OutputJSON}, args: []string{"home"}, want: "home"},
+		{name: "invalid output", opts: Options{RequestTimeout: 10 * time.Second, Output: "yaml"}, args: []string{"home"}, wantErr: "invalid output format"},
 		{name: "missing", opts: Options{RequestTimeout: time.Second}, args: nil, wantErr: "exactly one"},
 		{name: "too many", opts: Options{RequestTimeout: time.Second}, args: []string{"a", "b"}, wantErr: "exactly one"},
 		{name: "invalid name", opts: Options{RequestTimeout: time.Second}, args: []string{"INVALID_NAME"}, wantErr: "invalid HomeAssistant name"},
@@ -43,9 +45,13 @@ func TestOptionsValidate(t *testing.T) {
 	}
 }
 
-func TestNewOptionsDefaultTimeout(t *testing.T) {
-	if got := NewOptions().RequestTimeout; got != 10*time.Second {
-		t.Fatalf("default timeout = %s, want 10s", got)
+func TestNewOptionsDefaults(t *testing.T) {
+	opts := NewOptions()
+	if opts.RequestTimeout != 10*time.Second {
+		t.Fatalf("default timeout = %s, want 10s", opts.RequestTimeout)
+	}
+	if opts.Output != OutputText {
+		t.Fatalf("default output = %q, want %q", opts.Output, OutputText)
 	}
 }
 

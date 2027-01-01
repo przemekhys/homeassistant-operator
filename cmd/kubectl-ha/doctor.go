@@ -27,7 +27,11 @@ func newDoctorCommand(factory cli.ClientFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := cli.WriteDoctor(cmd.OutOrStdout(), report); err != nil {
+			if opts.Output == cli.OutputJSON {
+				if err := cli.WriteJSON(cmd.OutOrStdout(), report); err != nil {
+					return fmt.Errorf("write doctor report: %w", err)
+				}
+			} else if err := cli.WriteDoctor(cmd.OutOrStdout(), report); err != nil {
 				return fmt.Errorf("write doctor report: %w", err)
 			}
 			if report.ExitCode() != 0 {

@@ -18,17 +18,21 @@ func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("sink fai
 
 func TestWriteFailureProducesSetupExitCode(t *testing.T) {
 	tests := []struct {
+		name    string
 		command string
+		args    []string
 		objects []client.Object
 	}{
-		{command: "status", objects: statusFixture()},
-		{command: "doctor", objects: doctorFixture()},
+		{name: "status text", command: "status", args: []string{"status", "home", "-n", "test"}, objects: statusFixture()},
+		{name: "doctor text", command: "doctor", args: []string{"doctor", "home", "-n", "test"}, objects: doctorFixture()},
+		{name: "status json", command: "status", args: []string{"status", "home", "-n", "test", "-o", "json"}, objects: statusFixture()},
+		{name: "doctor json", command: "doctor", args: []string{"doctor", "home", "-n", "test", "-o", "json"}, objects: doctorFixture()},
 	}
 	for _, tt := range tests {
-		t.Run(tt.command, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			reader := fakeReader(t, tt.objects...)
 			var errOut bytes.Buffer
-			code := runCommand(context.Background(), []string{tt.command, "home", "--namespace", "test"}, failingWriter{}, &errOut, factoryFor(reader, allowAll))
+			code := runCommand(context.Background(), tt.args, failingWriter{}, &errOut, factoryFor(reader, allowAll))
 			if code != 2 {
 				t.Fatalf("code = %d, want 2; stderr = %q", code, errOut.String())
 			}
@@ -61,6 +65,7 @@ func TestInvocationValidationBeforeSessionCreation(t *testing.T) {
 		{"invalid namespace", []string{"status", "home", "--namespace", "bad/ns"}, "invalid namespace"},
 		{"zero timeout", []string{"status", "home", "--request-timeout", "0s"}, "request-timeout"},
 		{"negative timeout", []string{"doctor", "home", "--request-timeout", "-1s"}, "request-timeout"},
+		{"invalid output", []string{"status", "home", "-o", "yaml"}, "invalid output format"},
 		{"unknown flag", []string{"status", "home", "--unknown"}, "unknown flag"},
 		{"unknown command", []string{"nope"}, "unknown command"},
 	}
@@ -98,6 +103,9 @@ func TestHelpUsesNamePlaceholder(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), "-n, --namespace") {
 			t.Fatalf("%s help should document -n namespace shorthand:\n%s", command, out.String())
+		}
+		if !strings.Contains(out.String(), "-o, --output") {
+			t.Fatalf("%s help should document -o output format:\n%s", command, out.String())
 		}
 		if strings.Contains(out.String(), "DOM") {
 			t.Fatalf("%s help still contains DOM:\n%s", command, out.String())

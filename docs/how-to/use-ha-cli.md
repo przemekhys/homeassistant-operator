@@ -44,6 +44,18 @@ Common flags for both commands:
 | `--context` | Kubeconfig context. An explicitly invalid context is an error and never falls back to another cluster. |
 | `--kubeconfig` | Explicit kubeconfig file. |
 | `--request-timeout` | Positive request timeout, default `10s`. |
+| `-o`, `--output` | Output format: `text` (default, human-readable) or `json` for automation. |
+
+### JSON report for automation
+
+Both commands accept `-o json` / `--output json` and print the same observations and exit codes as the text report. The JSON document has a stable structure (`status` includes `conditions`, `pods`, `pvcs`, `sync`, `backup`, and `readiness`; `doctor` includes `categories` with `state` and `checks`). Use it when scripts need to inspect readiness or diagnostic results without parsing text:
+
+```sh
+kubectl ha status home -n homes -o json | jq '.readiness'
+kubectl ha doctor home -n homes --output json | jq '.categories[] | select(.state != "ok")'
+```
+
+Exit code `1` still means the report was produced with `not-ready`, `problem` or `unknown` findings; `2` means no report was produced because of usage, configuration or setup errors. Secret values and credential-like error details are not included in either format.
 
 ## Reading `status`
 

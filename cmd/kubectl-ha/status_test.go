@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -11,6 +12,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/przemekhys/homeassistant-operator/internal/cli"
 )
 
 func TestStatusCommandContract(t *testing.T) {
@@ -71,6 +74,28 @@ func TestStatusCommandPartialResultAndCode(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("partial output missing %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestStatusCommandJSON(t *testing.T) {
+	reader := fakeReader(t, statusFixture()...)
+	var out, errOut bytes.Buffer
+	code := runCommand(context.Background(), []string{"status", "home", "-n", "test", "-o", "json"}, &out, &errOut, factoryFor(reader, allowAll))
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s, stdout = %s", code, errOut.String(), out.String())
+	}
+	var report cli.StatusReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
+	}
+	if report.Namespace != "test" || report.Home != "home" {
+		t.Fatalf("report identity = %s/%s", report.Namespace, report.Home)
+	}
+	if report.Readiness.Infrastructure.State != "ready" || report.Readiness.Application.State != "ready" || report.Readiness.Backup.State != "ready" {
+		t.Fatalf("readiness = %+v", report.Readiness)
+	}
+	if len(report.Conditions) == 0 || len(report.Pods) != 1 || len(report.PVCs) != 1 {
+		t.Fatalf("unexpected JSON report contents: %+v", report)
 	}
 }
 

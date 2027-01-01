@@ -27,7 +27,11 @@ func newStatusCommand(factory cli.ClientFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := cli.WriteStatus(cmd.OutOrStdout(), report); err != nil {
+			if opts.Output == cli.OutputJSON {
+				if err := cli.WriteJSON(cmd.OutOrStdout(), report); err != nil {
+					return fmt.Errorf("write status report: %w", err)
+				}
+			} else if err := cli.WriteStatus(cmd.OutOrStdout(), report); err != nil {
 				return fmt.Errorf("write status report: %w", err)
 			}
 			if report.ExitCode() != 0 {

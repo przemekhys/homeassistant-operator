@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
+	"github.com/przemekhys/homeassistant-operator/internal/cli"
 )
 
 func TestDoctorCommandContractSevenCategories(t *testing.T) {
@@ -65,6 +67,30 @@ func TestDoctorCommandProblemAndPartialCategories(t *testing.T) {
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("doctor output missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestDoctorCommandJSON(t *testing.T) {
+	reader := fakeReader(t, doctorFixture()...)
+	var out, errOut bytes.Buffer
+	code := runCommand(context.Background(), []string{"doctor", "home", "-n", "test", "-o", "json"}, &out, &errOut, factoryFor(reader, allowAll))
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s, stdout = %s", code, errOut.String(), out.String())
+	}
+	var report cli.DoctorReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
+	}
+	if report.Namespace != "test" || report.Home != "home" {
+		t.Fatalf("report identity = %s/%s", report.Namespace, report.Home)
+	}
+	if len(report.Categories) != 7 {
+		t.Fatalf("categories = %d, want 7", len(report.Categories))
+	}
+	for _, category := range report.Categories {
+		if category.State != "ok" {
+			t.Fatalf("category %s state = %s: %+v", category.Category, category.State, category.Checks)
 		}
 	}
 }
