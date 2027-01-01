@@ -1,0 +1,130 @@
+package cli
+
+import (
+	"testing"
+
+	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
+)
+
+func boolPtr(value bool) *bool { return &value }
+
+func requirementByName(requirements []secretRequirement, name string) *secretRequirement {
+	for i := range requirements {
+		if requirements[i].Name == name {
+			return &requirements[i]
+		}
+	}
+	return nil
+}
+
+func containsKey(requirement *secretRequirement, key string) bool {
+	if requirement == nil {
+		return false
+	}
+	for _, existing := range requirement.Keys {
+		if existing == key {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCollectSecretRequirementsBootstrapActivation(t *testing.T) {
+	home := testHome()
+	home.Spec.Bootstrap = &hav1.BootstrapSpec{
+		Enabled: false,
+		Credentials: &hav1.BootstrapCredentials{
+			SecretRef: &hav1.CredentialsSecretRef{Name: "disabled-creds"},
+		},
+	}
+	if got := requirementByName(collectSecretRequirements(home, nil, nil).list(), "disabled-creds"); got != nil {
+		t.Fatalf("disabled bootstrap must not require credentials Secret: %+v", got)
+	}
+
+	home.Spec.Bootstrap.Enabled = true
+	got := requirementByName(collectSecretRequirements(home, nil, nil).list(), "disabled-creds")
+	if got == nil || !containsKey(got, "username") || !containsKey(got, "password") {
+		t.Fatalf("enabled bootstrap credentials requirement = %+v", got)
+	}
+
+	home = testHome()
+	home.Spec.Bootstrap = &hav1.BootstrapSpec{
+		Enabled: false,
+		OperatorAccount: &hav1.OperatorAccountSpec{
+			Mode:            "dedicated",
+			TokenSecretName: "operator-token",
+		},
+	}
+	got = requirementByName(collectSecretRequirements(home, nil, nil).list(), "operator-token")
+	if got == nil || !containsKey(got, "token") {
+		t.Fatalf("dedicated operator token requirement must remain: %+v", got)
+	}
+}
+
+func TestCollectSecretRequirementsBootstrapTokenEvidence(t *testing.T) {
+	defaultName := "home-homeassistant-api-token"
+
+	home := testHome()
+	home.Status.Bootstrap = &hav1.BootstrapStatus{Completed: true}
+	if got := requirementByName(collectSecretRequirements(home, nil, nil).list(), defaultName); got != nil {
+		t.Fatalf("completion alone must not add fallback token Secret requirement: %+v", got)
+	}
+
+	home.Status.Bootstrap = &hav1.BootstrapStatus{Completed: true, APITokenReady: true}
+	if got := requirementByName(collectSecretRequirements(home, nil, nil).list(), defaultName); got == nil {
+		t.Fatal("token readiness evidence must add the fallback token Secret requirement")
+	}
+
+	home.Status.Bootstrap = &hav1.BootstrapStatus{APITokenSecretName: "recorded-token"}
+	if got := requirementByName(collectSecretRequirements(home, nil, nil).list(), "recorded-token"); got == nil {
+		t.Fatal("recorded APITokenSecretName must be used when present")
+	}
+
+	home = testHome()
+	home.Spec.Bootstrap = &hav1.BootstrapSpec{Enabled: true, CreateAPIToken: true}
+	if got := requirementByName(collectSecretRequirements(home, nil, nil).list(), defaultName); got == nil {
+		t.Fatal("active legacy bootstrap token requirement must add the fallback token Secret requirement")
+	}
+
+	home.Spec.Bootstrap.OperatorAccount = &hav1.OperatorAccountSpec{Mode: "dedicated", TokenSecretName: "dedicated-token"}
+	requirements := collectSecretRequirements(home, nil, nil).list()
+	if got := requirementByName(requirements, defaultName); got != nil {
+		t.Fatalf("dedicated account must not add the legacy fallback token requirement: %+v", got)
+	}
+	if got := requirementByName(requirements, "dedicated-token"); got == nil {
+		t.Fatal("dedicated token requirement was lost")
+	}
+}
+
+func TestCollectSecretRequirementsRecorderDefaultsAndDisabled(t *testing.T) {
+	configHome := func(recorder *hav1.RecorderConfig) []hav1.HomeAssistantConfiguration {
+		return []hav1.HomeAssistantConfiguration{{
+			Spec: hav1.HomeAssistantConfigurationSpec{
+				HomeAssistantRef: hav1.HomeAssistantReference{Name: "home"},
+				Recorder:         recorder,
+			},
+		}}
+	}
+
+	omittedKey := &hav1.RecorderConfig{DatabaseSecretRef: &hav1.SecretKeySelector{Name: "db-secret"}}
+	got := requirementByName(collectSecretRequirements(testHome(), configHome(omittedKey), nil).list(), "db-secret")
+	if got == nil || !containsKey(got, "value") {
+		t.Fatalf("recorder default key must be value: %+v", got)
+	}
+
+	explicit := &hav1.RecorderConfig{DatabaseSecretRef: &hav1.SecretKeySelector{Name: "db-custom", Key: "custom"}}
+	got = requirementByName(collectSecretRequirements(testHome(), configHome(explicit), nil).list(), "db-custom")
+	if got == nil || !containsKey(got, "custom") || containsKey(got, "value") {
+		t.Fatalf("recorder explicit key = %+v", got)
+	}
+
+	disabled := &hav1.RecorderConfig{Enabled: boolPtr(false), DatabaseSecretRef: &hav1.SecretKeySelector{Name: "disabled-db"}}
+	if got := requirementByName(collectSecretRequirements(testHome(), configHome(disabled), nil).list(), "disabled-db"); got != nil {
+		t.Fatalf("disabled recorder must not require database Secret: %+v", got)
+	}
+
+	enabled := &hav1.RecorderConfig{Enabled: boolPtr(true), DatabaseSecretRef: &hav1.SecretKeySelector{Name: "enabled-db"}}
+	if got := requirementByName(collectSecretRequirements(testHome(), configHome(enabled), nil).list(), "enabled-db"); got == nil {
+		t.Fatal("enabled recorder database Secret requirement missing")
+	}
+}

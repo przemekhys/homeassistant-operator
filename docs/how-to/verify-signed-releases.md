@@ -203,8 +203,9 @@ full verification of all three migration files.
 
 ## Verify the kubectl-ha plugin CLI
 
-`kubectl-ha` is published as raw Linux binaries and per-platform archives
-containing `kubectl-ha` and the installation guide. Verify both artifact types
+Starting with v1.10.0, `kubectl-ha` is published as raw Linux binaries and
+per-platform archives containing `kubectl-ha` and the installation guide.
+Earlier releases do not include these assets. Verify both artifact types
 against the signed `checksums.txt` before running or extracting them:
 
 ```bash

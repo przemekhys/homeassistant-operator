@@ -12,7 +12,9 @@
 
 ```sh
 go build -o /usr/local/bin/kubectl-ha ./cmd/kubectl-ha
-# or: make build-kubectl-ha
+# or build locally and add the output directory to PATH:
+make build-kubectl-ha
+export PATH="$PWD/bin:$PATH"
 ```
 
 Release assets include raw Linux `amd64`/`arm64` binaries named

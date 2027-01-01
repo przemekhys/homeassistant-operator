@@ -277,6 +277,11 @@ func AssessBackup(ha *hav1.HomeAssistant, freshness Freshness, observation Obser
 			}
 			return Assessment{State: AssessmentReady, Evidence: evidence}
 		}
+		evidence = append(evidence, fmt.Sprintf("last attempt outcome %q is not proof of success", backup.LastAttempt.Outcome))
+		if backup.LastSuccessfulBackupTime != nil {
+			evidence = append(evidence, fmt.Sprintf("last successful backup archive time is historical only: %s", backup.LastSuccessfulBackupTime.UTC().Format("2006-01-02T15:04:05Z")))
+		}
+		return Assessment{State: AssessmentUnknown, Evidence: evidence}
 	}
 	if backup.LastSuccessfulBackupTime != nil {
 		evidence = append(evidence, fmt.Sprintf("last successful backup archive time is %s", backup.LastSuccessfulBackupTime.UTC().Format("2006-01-02T15:04:05Z")))

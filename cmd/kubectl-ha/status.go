@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-
 	"github.com/spf13/cobra"
 
 	"github.com/przemekhys/homeassistant-operator/internal/cli"
@@ -18,8 +16,7 @@ func newStatusCommand(factory cli.ClientFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), opts.RequestTimeout)
-			defer cancel()
+			ctx := cmd.Context()
 			session, err := factory(ctx, opts)
 			if err != nil {
 				return err

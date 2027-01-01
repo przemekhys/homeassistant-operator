@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"sort"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -10,14 +11,20 @@ import (
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 )
 
+const syncLastErrorSummary = "operation failed; raw error details are withheld (see resource conditions and events)"
+
 func newSyncResource(name string, generation, observedGeneration int64, conditions []metav1.Condition, lastError, phase string) SyncResourceView {
+	lastErrorSummary := ""
+	if strings.TrimSpace(lastError) != "" {
+		lastErrorSummary = syncLastErrorSummary
+	}
 	return SyncResourceView{
 		Name:               name,
 		Generation:         generation,
 		ObservedGeneration: observedGeneration,
 		Freshness:          FreshnessFor(generation, observedGeneration),
 		Conditions:         convertConditions(conditions),
-		LastError:          SanitizeMessage(lastError),
+		LastError:          lastErrorSummary,
 		Phase:              phase,
 	}
 }

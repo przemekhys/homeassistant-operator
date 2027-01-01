@@ -447,10 +447,10 @@ go test ./internal/cli ./cmd/kubectl-ha
 Fake clients cannot prove Kubernetes RBAC or server-side label selection. Against a disposable test cluster:
 
 1. Create a read-only identity with `get`/`list` on the resources listed in the CLI guide and a separate identity missing one permission, for example `list` on `pods`.
-2. Capture relevant resources before the command, for example `kubectl get homeassistant,pod,pvc,homeassistantconfiguration,homeassistantsecrets,homeassistantmigration -n "$NAMESPACE" -o json > /tmp/opencode/before.json`.
+2. Create a temporary state directory and capture relevant resources before the command, for example `STATE_DIR="$(mktemp -d)"` and `kubectl get homeassistant,pod,pvc,homeassistantconfiguration,homeassistantsecrets,homeassistantmigration -n "$NAMESPACE" -o json > "$STATE_DIR/before.json"`.
 3. Run both `kubectl ha status "$NAME" --namespace "$NAMESPACE"` and `kubectl ha doctor "$NAME" --namespace "$NAMESPACE"` with each identity. Confirm the restricted identity shows partial results with permission problems and no false `ok` for checks it could not run.
 4. Run the commands with a prepared missing required Secret, mount conflict and restore preflight result; confirm the expected cause and next step appear without Secret values in stdout/stderr.
-5. Capture resources after the commands and compare (`diff`/`jq`) with `before.json`; no resources or status fields should change. A `SelfSubjectAccessReview` is a non-mutating authorization query and is allowed.
+5. Capture resources after the commands into `"$STATE_DIR/after.json"` and compare (`diff`/`jq`) with `"$STATE_DIR/before.json"`; no resources or status fields should change. A `SelfSubjectAccessReview` is a non-mutating authorization query and is allowed.
 6. With an accessible kubeconfig, run the opt-in plugin comparison test:
 
 ```sh

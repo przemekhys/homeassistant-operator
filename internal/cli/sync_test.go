@@ -25,6 +25,7 @@ func TestCollectSyncFiltersByHomeAssistantRef(t *testing.T) {
 		Status: hav1.HomeAssistantConfigurationStatus{
 			ObservedGeneration: 1,
 			Conditions:         []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "ConfigurationGenerated"}},
+			LastError:          `upstream returned {"password":"supersecret value"}`,
 		},
 	}
 	configOther := &hav1.HomeAssistantConfiguration{
@@ -54,6 +55,12 @@ func TestCollectSyncFiltersByHomeAssistantRef(t *testing.T) {
 	}
 	if configKind.Resources[0].Freshness != FreshnessStale {
 		t.Fatalf("expected stale resource, got %s", configKind.Resources[0].Freshness)
+	}
+	if configKind.Resources[0].LastError != syncLastErrorSummary {
+		t.Fatalf("LastError = %q, want fixed safe summary", configKind.Resources[0].LastError)
+	}
+	if strings.Contains(configKind.Resources[0].LastError, "supersecret") {
+		t.Fatal("LastError leaked raw response body")
 	}
 	autoKind := byKind["HomeAssistantAutomation"]
 	if len(autoKind.Resources) != 1 || autoKind.Resources[0].Name != "auto-home" {

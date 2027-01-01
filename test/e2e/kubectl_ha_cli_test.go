@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,6 +95,15 @@ func TestKubectlHAPluginInvocation(t *testing.T) {
 			args := []string{subcommand, name, "--kubeconfig", kubeconfig, "--namespace", namespace}
 			direct := run(binary, args...)
 			plugin := run("kubectl", append([]string{"ha"}, args...)...)
+			expectedHeader := fmt.Sprintf("HomeAssistant: %s/%s\n", namespace, name)
+			for invocation, res := range map[string]result{"direct": direct, "plugin": plugin} {
+				if res.code != 0 && res.code != 1 {
+					t.Fatalf("%s invocation must exit 0 or 1, got %d\nstderr:\n%s", invocation, res.code, res.stderr)
+				}
+				if !strings.HasPrefix(string(res.stdout), expectedHeader) {
+					t.Fatalf("%s invocation report must start with %q\nstdout:\n%s\nstderr:\n%s", invocation, expectedHeader, res.stdout, res.stderr)
+				}
+			}
 			if direct.code != plugin.code {
 				t.Fatalf("exit codes differ: direct=%d plugin=%d\ndirect stderr=%s\nplugin stderr=%s",
 					direct.code, plugin.code, direct.stderr, plugin.stderr)

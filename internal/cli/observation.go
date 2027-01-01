@@ -42,7 +42,7 @@ type Observation struct {
 }
 
 var (
-	credentialAssignment = regexp.MustCompile(`(?i)\b(token|password|passwd|secret|api[_-]?key|key|authorization)\b(\s*[:=]\s*)([^\s,;]+)`)
+	credentialAssignment = regexp.MustCompile(`(?i)['"]?\b(token|password|passwd|secret|api[_-]?key|key|authorization)\b['"]?(\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)`)
 	bearerToken          = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
 	urlUserInfo          = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@`)
 )
@@ -52,7 +52,7 @@ var (
 func SanitizeMessage(message string) string {
 	message = bearerToken.ReplaceAllString(message, "Bearer [REDACTED]")
 	message = urlUserInfo.ReplaceAllString(message, "$1[REDACTED]@")
-	message = credentialAssignment.ReplaceAllString(message, "$1$2[REDACTED]")
+	message = credentialAssignment.ReplaceAllString(message, "${1}${2}[REDACTED]")
 	message = strings.Join(strings.Fields(message), " ")
 	if len(message) > 500 {
 		message = message[:500] + "..."

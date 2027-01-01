@@ -13,10 +13,13 @@ for arch in amd64 arm64; do
     exit 1
   fi
   stage="$(mktemp -d)"
-  trap 'rm -rf "$stage"' RETURN
+  trap 'rm -rf "$stage"' EXIT
   cp "$binary" "$stage/kubectl-ha"
-  cp "$root/docs/how-to/use-ha-cli.md" "$stage/README.md"
+  sed \
+    -e 's#](verify-signed-releases.md)#](https://przemekhys.github.io/homeassistant-operator/how-to/verify-signed-releases/)#g' \
+    -e 's#](troubleshoot.md)#](https://przemekhys.github.io/homeassistant-operator/how-to/troubleshoot/)#g' \
+    "$root/docs/how-to/use-ha-cli.md" > "$stage/README.md"
   tar -C "$stage" -czf "$dist/kubectl-ha_${version}_linux_${arch}.tar.gz" kubectl-ha README.md
   rm -rf "$stage"
-  trap - RETURN
+  trap - EXIT
 done

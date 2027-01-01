@@ -35,6 +35,11 @@ for arch in amd64 arm64; do
     echo "archive README lacks kubectl ha instructions: $archive" >&2
     exit 1
   }
+  if grep -Fq "](verify-signed-releases.md)" "$platform_dir/README.md" ||
+    grep -Fq "](troubleshoot.md)" "$platform_dir/README.md"; then
+    echo "archive README contains links that do not resolve after extraction: $archive" >&2
+    exit 1
+  fi
 done
 
 echo "✅ kubectl-ha package complete for ${version} (linux/amd64, linux/arm64, archives)"

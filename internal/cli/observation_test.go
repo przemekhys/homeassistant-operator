@@ -46,6 +46,19 @@ func TestSanitizeMessageRedactsCredentials(t *testing.T) {
 	}
 }
 
+func TestSanitizeMessageRedactsQuotedKeysAndValues(t *testing.T) {
+	raw := `upstream returned {"password": "hunter two", "api_key": "abc\"def ghi", "token": "single-token"} and password='spaced value' secret: "quoted value"`
+	got := SanitizeMessage(raw)
+	for _, leak := range []string{"hunter two", "abc", "def ghi", "single-token", "spaced value", "quoted value"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("sanitized output leaks %q: %s", leak, got)
+		}
+	}
+	if strings.Count(got, "[REDACTED]") < 5 {
+		t.Fatalf("expected every credential value to be redacted: %s", got)
+	}
+}
+
 func TestFreshnessFor(t *testing.T) {
 	tests := []struct {
 		name                 string

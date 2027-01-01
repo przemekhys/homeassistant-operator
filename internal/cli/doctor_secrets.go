@@ -101,7 +101,7 @@ func collectSecretRequirements(home *hav1.HomeAssistant, configs []hav1.HomeAssi
 		set.add(home.Spec.SecretsFrom.Name, []string{"secrets.yaml"}, "HomeAssistant spec.secretsFrom")
 	}
 	if home.Spec.Bootstrap != nil {
-		if home.Spec.Bootstrap.Credentials != nil && home.Spec.Bootstrap.Credentials.SecretRef != nil {
+		if home.Spec.Bootstrap.Enabled && home.Spec.Bootstrap.Credentials != nil && home.Spec.Bootstrap.Credentials.SecretRef != nil {
 			ref := home.Spec.Bootstrap.Credentials.SecretRef
 			set.add(ref.Name, []string{
 				defaultString(ref.UsernameKey, "username"),
@@ -120,12 +120,11 @@ func collectSecretRequirements(home *hav1.HomeAssistant, configs []hav1.HomeAssi
 			}
 		}
 	}
-	if home.Status.Bootstrap != nil && home.Status.Bootstrap.Completed {
-		tokenName := home.Status.Bootstrap.APITokenSecretName
-		if tokenName == "" {
-			tokenName = home.Name + "-homeassistant-api-token"
-		}
-		set.add(tokenName, []string{"token"}, "HomeAssistant status.bootstrap")
+	status := home.Status.Bootstrap
+	if status != nil && status.APITokenSecretName != "" {
+		set.add(status.APITokenSecretName, []string{"token"}, "HomeAssistant status.bootstrap")
+	} else if (status != nil && status.APITokenReady) || activeLegacyTokenRequirement(home) {
+		set.add(home.Name+"-homeassistant-api-token", []string{"token"}, "HomeAssistant status.bootstrap")
 	}
 	if home.Status.Backup != nil && home.Status.Backup.KeySecretRef != nil {
 		ref := home.Status.Backup.KeySecretRef
@@ -143,14 +142,22 @@ func collectSecretRequirements(home *hav1.HomeAssistant, configs []hav1.HomeAssi
 	}
 	for i := range configs {
 		config := &configs[i]
-		if config.Spec.Recorder != nil {
-			requirementFromSelector(set, config.Spec.Recorder.DatabaseSecretRef, fmt.Sprintf("HomeAssistantConfiguration/%s spec.recorder.databaseSecretRef", config.Name), "")
+		if config.Spec.Recorder != nil && (config.Spec.Recorder.Enabled == nil || *config.Spec.Recorder.Enabled) {
+			requirementFromSelector(set, config.Spec.Recorder.DatabaseSecretRef, fmt.Sprintf("HomeAssistantConfiguration/%s spec.recorder.databaseSecretRef", config.Name), "value")
 		}
 		if config.Spec.MQTT != nil {
 			requirementFromSelector(set, config.Spec.MQTT.PasswordRef, fmt.Sprintf("HomeAssistantConfiguration/%s spec.mqtt.passwordRef", config.Name), "password")
 		}
 	}
 	return set
+}
+
+func activeLegacyTokenRequirement(home *hav1.HomeAssistant) bool {
+	bootstrap := home.Spec.Bootstrap
+	if bootstrap == nil || !bootstrap.Enabled || !bootstrap.CreateAPIToken {
+		return false
+	}
+	return bootstrap.OperatorAccount == nil || bootstrap.OperatorAccount.Mode != "dedicated"
 }
 
 func verifySecret(ctx context.Context, reader client.Reader, namespace string, requirement secretRequirement) CheckResult {
