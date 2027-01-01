@@ -22,6 +22,13 @@
       "groupName": "all dependencies"
     },
     {
+      "description": "Keep the Kubernetes v0.38-compatible controller-runtime development version until an official v0.26.0 or newer release is available.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["sigs.k8s.io/controller-runtime"],
+      "matchBaseBranches": ["dev"],
+      "allowedVersions": ">=0.26.0"
+    },
+    {
       "description": "Indirect Go deps float with their parents. Renovate's default (indirect updates disabled) avoids standalone bumps across module renames / replace directives. Real CVEs in indirect deps are still raised via osvVulnerabilityAlerts.",
       "matchManagers": ["gomod"],
       "matchDepTypes": ["indirect"],
