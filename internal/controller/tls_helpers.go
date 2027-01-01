@@ -166,7 +166,7 @@ func (r *HomeAssistantReconciler) deleteCertificate(
 // Because the controller-runtime RESTMapper refreshes on a miss, a cert-manager
 // installed after the operator started is picked up once the TTL elapses — this
 // is what lets an enabled TLS mode become active without restarting the operator.
-func (r *HomeAssistantReconciler) certManagerAvailable(_ context.Context) (bool, error) {
+func (r *HomeAssistantReconciler) certManagerAvailable(ctx context.Context) (bool, error) {
 	r.certMgrMu.Lock()
 	defer r.certMgrMu.Unlock()
 
@@ -174,7 +174,8 @@ func (r *HomeAssistantReconciler) certManagerAvailable(_ context.Context) (bool,
 		return r.certMgrAvailable, nil
 	}
 
-	_, err := r.RESTMapper().RESTMapping(
+	_, err := r.RESTMapper().RESTMappingWithContext(
+		ctx,
 		schema.GroupKind{Group: certManagerGroup, Kind: certManagerKind},
 		certManagerVersion,
 	)
