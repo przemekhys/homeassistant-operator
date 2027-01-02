@@ -54,3 +54,6 @@ temp/
 site/
 .venv/
 __pycache__/
+
+# Spec Kit feature artifacts
+specs/

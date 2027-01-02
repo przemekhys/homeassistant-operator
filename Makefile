@@ -403,6 +403,21 @@ build-migrate-linux: ## Cross-build the migration CLI for Linux amd64 and arm64.
 package-migrate: build-migrate-linux ## Validate Linux migration CLI binaries for packaging.
 	VERSION=$(VERSION) DIST_DIR=dist ./hack/package-migrate.sh
 
+.PHONY: build-kubectl-ha
+build-kubectl-ha: ## Build the kubectl-ha plugin CLI for the current platform.
+	go build -ldflags "$(LDFLAGS)" -o bin/kubectl-ha ./cmd/kubectl-ha
+
+.PHONY: build-kubectl-ha-linux
+build-kubectl-ha-linux: ## Cross-build the kubectl-ha plugin CLI for Linux amd64 and arm64.
+	mkdir -p dist
+	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o dist/kubectl-ha_$(VERSION)_linux_amd64 ./cmd/kubectl-ha
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o dist/kubectl-ha_$(VERSION)_linux_arm64 ./cmd/kubectl-ha
+
+.PHONY: package-kubectl-ha
+package-kubectl-ha: build-kubectl-ha-linux ## Package kubectl-ha for Linux amd64 and arm64.
+	VERSION=$(VERSION) DIST_DIR=dist ./hack/package-kubectl-ha.sh
+	./hack/test-kubectl-ha-package.sh "$(VERSION)" dist
+
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
 	go run -ldflags "$(LDFLAGS)" ./cmd/main.go

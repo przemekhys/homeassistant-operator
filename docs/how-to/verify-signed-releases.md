@@ -26,7 +26,7 @@ run an artefact that has not passed verification.
 |---|---|
 | Container image | The multi-architecture (amd64/arm64) manifest list pushed to `ghcr.io/przemekhys/homeassistant-operator` |
 | Helm chart | The chart packaged and pushed as an OCI artifact to `oci://ghcr.io/przemekhys/charts/homeassistant-operator` |
-| `checksums.txt` | A signed text file listing the image and chart digests and checksums for release files, including the migration assets when published |
+| `checksums.txt` | A signed text file listing the image and chart digests and checksums for release files, including the migration assets and `kubectl-ha` plugin assets when published |
 
 All three are signed **keyless**, using [Sigstore](https://www.sigstore.dev/)/`cosign`,
 bound to this repository's own GitHub Actions release workflow identity. There is
@@ -53,21 +53,22 @@ The release pipeline strips the `v` when it publishes to the registry, so
 
 This first step authenticates the list, **not the downloaded files or registry
 artefacts**. Complete the relevant sections below before using them. To verify
-the whole release, complete all sections through the migration CLI.
+the whole release, complete all sections through the migration CLI and, for
+releases from v1.10.0 onward, also the `kubectl-ha` plugin CLI section.
 
-The example uses the `v1.9.0` release tag; it is illustrative and does not
+The example uses the `v1.10.0` release tag; it is illustrative and does not
 assert that this release has been published. Replace it with the release you
-intend to use. Older releases may not contain the same migration assets and
-cannot be verified with the migration commands unchanged.
+intend to use. Older releases may not contain the same migration assets or
+`kubectl-ha` plugin assets and cannot be verified with these commands unchanged.
 
 ```bash
-VERSION=v1.9.0
+VERSION=v1.10.0
 IDENTITY="https://github.com/przemekhys/homeassistant-operator/.github/workflows/release.yml@refs/tags/$VERSION"
 ISSUER=https://token.actions.githubusercontent.com
 
 gh release download "$VERSION" \
   --repo przemekhys/homeassistant-operator \
-  -p 'install.yaml' -p 'checksums.txt*' -p 'ha-operator-migrate_*'
+  -p 'install.yaml' -p 'checksums.txt*' -p 'ha-operator-migrate_*' -p 'kubectl-ha_*'
 
 cosign verify-blob \
   --bundle checksums.txt.sigstore.json \
@@ -91,9 +92,13 @@ cat checksums.txt
 sha256:2e0b7dd8...  container-image  ghcr.io/przemekhys/homeassistant-operator
 sha256:147bee7a...  helm-chart       oci://ghcr.io/przemekhys/charts/homeassistant-operator
 sha256:4e71a9c3...  kustomize-manifest  install.yaml
-sha256:...         migration-cli    ha-operator-migrate_1.9.0_linux_amd64
-sha256:...         migration-cli    ha-operator-migrate_1.9.0_linux_arm64
-sha256:...         migration-guide  ha-operator-migrate_1.9.0_guide.tar.gz
+sha256:...         migration-cli    ha-operator-migrate_1.10.0_linux_amd64
+sha256:...         migration-cli    ha-operator-migrate_1.10.0_linux_arm64
+sha256:...         migration-guide  ha-operator-migrate_1.10.0_guide.tar.gz
+sha256:...         kubectl-ha-cli   kubectl-ha_1.10.0_linux_amd64
+sha256:...         kubectl-ha-cli   kubectl-ha_1.10.0_linux_arm64
+sha256:...         kubectl-ha-archive  kubectl-ha_1.10.0_linux_amd64.tar.gz
+sha256:...         kubectl-ha-archive  kubectl-ha_1.10.0_linux_arm64.tar.gz
 ```
 
 ## Verify the container image
@@ -197,14 +202,64 @@ To verify the other architecture as well, repeat the checksum step with
 `ARCH=arm64` (or `amd64` if you first chose `arm64`). This is necessary for
 full verification of all three migration files.
 
+## Verify the kubectl-ha plugin CLI
+
+Starting with v1.10.0, `kubectl-ha` is published as raw Linux binaries and
+per-platform archives containing `kubectl-ha` and the installation guide.
+Earlier releases do not include these assets. Verify both artifact types
+against the signed `checksums.txt` before running or extracting them:
+
+Select the Linux architecture of the machine that will run the plugin (`amd64`
+or `arm64`); the selected binary must match that platform. This example
+determines the host architecture again, even if the migration section verified
+the alternate architecture:
+
+```bash
+[ "$(uname -s)" = "Linux" ] || { echo "Linux host required" >&2; exit 1; }
+case "$(uname -m)" in
+  x86_64|amd64) ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *) echo "Unsupported host architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+KUBECTL_HA_CLI="kubectl-ha_${VERSION#v}_linux_${ARCH}"
+validate_kubectl_ha_checksums() {
+  local version="${VERSION#v}" arch file count
+  for arch in amd64 arm64; do
+    file="kubectl-ha_${version}_linux_${arch}"
+    count=$(awk -v type="kubectl-ha-cli" -v file="$file" '$2==type && $3==file {n++} END {print n+0}' checksums.txt)
+    [ "$count" -eq 1 ] || { echo "Expected exactly one kubectl-ha-cli entry for $file" >&2; return 1; }
+    file="${file}.tar.gz"
+    count=$(awk -v type="kubectl-ha-archive" -v file="$file" '$2==type && $3==file {n++} END {print n+0}' checksums.txt)
+    [ "$count" -eq 1 ] || { echo "Expected exactly one kubectl-ha-archive entry for $file" >&2; return 1; }
+  done
+  count=$(awk '$2=="kubectl-ha-cli" || $2=="kubectl-ha-archive" {n++} END {print n+0}' checksums.txt)
+  [ "$count" -eq 4 ] || { echo "Unexpected kubectl-ha checksum entries" >&2; return 1; }
+}
+validate_kubectl_ha_checksums &&
+  awk '$2=="kubectl-ha-cli" || $2=="kubectl-ha-archive" {print substr($1, 8) "  " $3}' checksums.txt \
+    | sha256sum -c - &&
+  chmod +x "./$KUBECTL_HA_CLI" &&
+  "./$KUBECTL_HA_CLI" --help >/dev/null
+```
+
+If checksum verification fails, stop; do not extract or run any `kubectl-ha`
+binary or archive.
+
+Install the extracted/binary as `kubectl-ha` on your `PATH`; kubectl then also
+discovers it as `kubectl ha`. Both Linux `amd64` and `arm64` binaries and
+archives must appear in the manifest; a missing or duplicated entry means the
+release is incomplete and must not be used. See the
+[kubectl-ha guide](use-ha-cli.md) for usage and limitations.
+
 !!! tip "All of the above in one command"
     [`hack/verify-signatures.sh`](https://github.com/przemekhys/homeassistant-operator/blob/main/hack/verify-signatures.sh)
     in a trusted checkout verifies registry-tag image and chart signatures,
-    the signed checksum bundle, the installation manifest and all migration
-    files: `hack/verify-signatures.sh v1.9.0`. It needs `cosign`, `gh`,
-    `crane`, `awk` and `sha256sum` on your PATH. Unlike the digest comparisons
-    above, it does not compare the resolved registry tag digests with those in
-    `checksums.txt`. Its identity pattern accepts any release tag.
+    the signed checksum bundle, the installation manifest, all migration
+    files and `kubectl-ha` plugin assets:
+    `hack/verify-signatures.sh v1.10.0`. It needs `cosign`, `gh`, `crane`, `awk`
+    and `sha256sum` on your PATH. Unlike the digest comparisons above, it does
+    not compare the resolved registry tag digests with those in `checksums.txt`.
+    Its identity pattern accepts any release tag.
 
 ## Verify with Kyverno
 

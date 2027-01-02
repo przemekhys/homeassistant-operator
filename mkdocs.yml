@@ -125,6 +125,7 @@ nav:
     - Enforce Pod Security Standards: how-to/enforce-pod-security.md
     - Verify signed releases: how-to/verify-signed-releases.md
     - Monitor the operator: how-to/monitor-operator.md
+    - Inspect a home with kubectl ha: how-to/use-ha-cli.md
     - Troubleshoot a problem: how-to/troubleshoot.md
   - Reference:
     - Overview: reference/index.md

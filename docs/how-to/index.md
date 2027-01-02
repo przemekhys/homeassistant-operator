@@ -39,4 +39,5 @@ see the [explanations](../explanation/index.md).
 - [Expose an instance with TLS](expose-with-tls.md)
 - [Enforce Pod Security Standards](enforce-pod-security.md)
 - [Verify signed releases](verify-signed-releases.md)
+- [Inspect a home with kubectl ha](use-ha-cli.md)
 - [Troubleshoot a problem](troubleshoot.md)

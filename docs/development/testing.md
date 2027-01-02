@@ -431,3 +431,34 @@ Record scenarios deliberately not e2e-gated here, with the remaining evidence:
 | Operator's own `allow-webhook-traffic` NetworkPolicy actually unblocking admission-webhook traffic under live CNI enforcement | A live e2e assertion of the *allow* transition was attempted and abandoned: direct inspection of a dev k3d node's `iptables`/`ipset` state confirmed the CNI translates the policy into a textbook-correct rule (right ipset membership, right port, right chain wiring), but the live connection kept failing regardless of the correct rule, for reasons not conclusively identified (suspected same-node/bridge-netfilter interaction specific to that one machine's k3d networking setup, not this operator's own logic — the *block* side, i.e. traffic genuinely denied without the label, reproduced correctly and reliably on the same machine). The remaining uncertainty is about `NetworkPolicy`/CNI enforcement itself — a stable upstream contract this operator doesn't implement — not about whether the shipped rule is correctly shaped, which is what the static check below actually proves. | `hack/verify-network-policy.sh` (`make verify-network-policy`, no cluster) — asserts the rendered `NetworkPolicy` resources have the correct `podSelector`/port/namespace-label shape across every install path (kustomize and Helm); confirmed to fail when the rule is removed. |
 | `http:` YAML fallback path on a Home Assistant *older than 2026.8* (no http config API — the section keeps going into `configuration.yaml`, `status.httpConfigSource` = `Yaml`, no writes attempted) | The e2e job's shared Home Assistant image is pinned at 2026.8+, which has the API. Pinning a second, older image just for this one assertion would double the image-load time of `e2e-critical-a` for a branch that is pure "do nothing new". The path decision (`unknown_command` → YAML, no `configure`/`promote`, `ManagedInYaml` condition) and the API↔YAML switch across a version change — decided by each answered probe; the last known channel only applies while Home Assistant is unreachable — are covered against a stubbed Home Assistant. | `internal/controller/http_config_test.go` (`TestReconcileHTTPConfig_YAMLPath`, `TestReconcileHTTPConfig_PathSwitchIsStateless`, `TestReconcile_HTTPReturnsToFileAfterDowngrade`) and `internal/haclient/http_config_test.go` (`TestGetHTTPConfig_Unsupported`) |
 | `defaultDashboard: true` on a Home Assistant *older than 2026.2*, which never lists the default dashboard (one restart, then `DashboardNotListed`, no restart loop) | The e2e job's shared Home Assistant image is newer. A second, older image for this one assertion would double the image-load time of `e2e-critical-a`. | `internal/controller/homeassistantdashboard_controller_test.go` ("does not restart again when the dashboard is still not listed after the restart") |
+
+## kubectl-ha CLI checks
+
+`internal/cli` contains table-driven tests for observations, readiness assessments, synchronization filtering, all seven doctor categories and redaction of credential values. `cmd/kubectl-ha` tests the command contract, exit codes, stdout/stderr separation, partial results and argument validation using a fake read-only client.
+
+Run them without a cluster:
+
+```sh
+go test ./internal/cli ./cmd/kubectl-ha
+```
+
+### Real RBAC and before/after state
+
+Fake clients cannot prove Kubernetes RBAC or server-side label selection. Against a disposable test cluster:
+
+1. Create a read-only identity with `get`/`list` on the resources listed in the CLI guide and a separate identity missing one permission, for example `list` on `pods`.
+2. Create a temporary state directory and capture relevant resources before the command, for example `STATE_DIR="$(mktemp -d)"` and `kubectl get homeassistant,pod,pvc,homeassistantconfiguration,homeassistantsecrets,homeassistantmigration -n "$NAMESPACE" -o json > "$STATE_DIR/before.json"`.
+3. Run both `kubectl ha status "$NAME" --namespace "$NAMESPACE"` and `kubectl ha doctor "$NAME" --namespace "$NAMESPACE"` with each identity. Confirm the restricted identity shows partial results with permission problems and no false `ok` for checks it could not run.
+4. Run the commands with a prepared missing required Secret, mount conflict and restore preflight result; confirm the expected cause and next step appear without Secret values in stdout/stderr.
+5. Capture resources after the commands into `"$STATE_DIR/after.json"` and compare (`diff`/`jq`) with `"$STATE_DIR/before.json"`; no resources or status fields should change. A `SelfSubjectAccessReview` is a non-mutating authorization query and is allowed.
+6. With an accessible kubeconfig, run the opt-in plugin comparison test:
+
+```sh
+export HA_KUBECTL_HA_E2E=true
+export HA_KUBECTL_HA_BINARY=/absolute/path/to/kubectl-ha # in a PATH directory
+export HA_KUBECTL_HA_KUBECONFIG=/path/to/kubeconfig
+export HA_KUBECTL_HA_NAMESPACE=ha-test HA_KUBECTL_HA_NAME=home
+go test ./test/e2e -run TestKubectlHAPluginInvocation -v
+```
+
+When a real cluster is unavailable, record that limitation in the feature validation notes rather than claiming RBAC integration passed.
