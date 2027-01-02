@@ -1,6 +1,8 @@
 {{- include "homeassistant-operator.validatePorts" . }}
 {{- include "homeassistant-operator.validateHighAvailability" . }}
+{{- include "homeassistant-operator.validateTelemetry" . }}
 {{- $ha := .Values.highAvailability | default dict }}
+{{- $traces := (.Values.telemetry | default dict).traces | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -74,6 +76,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: OPERATOR_NAMESPACE
               valueFrom:
                 fieldRef:
@@ -92,6 +98,36 @@ spec:
               value: {{ .Values.imagePullSecrets | toJson | quote }}
             - name: MIGRATION_EXECUTION_ENABLED
               value: {{ .Values.migration.execution.enabled | quote }}
+            - name: TELEMETRY_TRACES_ENABLED
+              value: {{ $traces.enabled | default false | quote }}
+            {{- if $traces.enabled }}
+            - name: TELEMETRY_TRACES_PROTOCOL
+              value: {{ $traces.protocol | default "grpc" | quote }}
+            - name: TELEMETRY_TRACES_ENDPOINT
+              value: {{ $traces.endpoint | quote }}
+            - name: TELEMETRY_TRACES_INSECURE
+              value: {{ $traces.insecure | default false | quote }}
+            {{- if ($traces.tls | default dict).caSecretName }}
+            - name: TELEMETRY_TRACES_TLS_CA_FILE
+              value: {{ printf "/var/run/telemetry/traces-ca/%s" (($traces.tls | default dict).caSecretKey | default "ca.crt") | quote }}
+            {{- end }}
+            {{- if ($traces.auth | default dict).secretName }}
+            - name: TELEMETRY_TRACES_AUTH_HEADER_FILE
+              value: {{ printf "/var/run/telemetry/traces-auth/%s" (($traces.auth | default dict).secretKey | default "authorization") | quote }}
+            {{- end }}
+            - name: TELEMETRY_TRACES_SAMPLER_RATIO
+              value: {{ (($traces.sampler | default dict).ratio | default 0.1) | quote }}
+            - name: TELEMETRY_TRACES_MAX_QUEUE_SIZE
+              value: {{ (($traces.batch | default dict).maxQueueSize | default 2048) | quote }}
+            - name: TELEMETRY_TRACES_MAX_EXPORT_BATCH_SIZE
+              value: {{ (($traces.batch | default dict).maxExportBatchSize | default 512) | quote }}
+            - name: TELEMETRY_TRACES_BATCH_TIMEOUT
+              value: {{ (($traces.batch | default dict).scheduleDelay | default "5s") | quote }}
+            - name: TELEMETRY_TRACES_EXPORT_TIMEOUT
+              value: {{ $traces.exportTimeout | default "5s" | quote }}
+            - name: TELEMETRY_TRACES_SHUTDOWN_TIMEOUT
+              value: {{ $traces.shutdownTimeout | default "5s" | quote }}
+            {{- end }}
             {{- with .Values.migration.execution.cliUsers }}
             - name: MIGRATION_CLI_USERS
               value: {{ join "," . | quote }}
@@ -159,7 +195,7 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.webhook.enabled (and .Values.metrics.enabled .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled)) }}
+          {{- if or .Values.webhook.enabled (and .Values.metrics.enabled .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled)) (and $traces.enabled (or ($traces.tls | default dict).caSecretName ($traces.auth | default dict).secretName)) }}
           volumeMounts:
             {{- if and .Values.metrics.enabled .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled) }}
             - name: metrics-certs
@@ -171,13 +207,33 @@ spec:
               mountPath: /tmp/k8s-webhook-server/serving-certs
               readOnly: true
             {{- end }}
+            {{- if and $traces.enabled ($traces.tls | default dict).caSecretName }}
+            - name: telemetry-traces-ca
+              mountPath: /var/run/telemetry/traces-ca
+              readOnly: true
+            {{- end }}
+            {{- if and $traces.enabled ($traces.auth | default dict).secretName }}
+            - name: telemetry-traces-auth
+              mountPath: /var/run/telemetry/traces-auth
+              readOnly: true
+            {{- end }}
           {{- end }}
-      {{- if or .Values.webhook.enabled (and .Values.metrics.enabled .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled)) }}
+      {{- if or .Values.webhook.enabled (and .Values.metrics.enabled .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled)) (and $traces.enabled (or ($traces.tls | default dict).caSecretName ($traces.auth | default dict).secretName)) }}
       volumes:
         {{- if and .Values.metrics.enabled .Values.metrics.secure (or .Values.metrics.tls.secretName .Values.metrics.certManager.enabled) }}
         - name: metrics-certs
           secret:
             secretName: {{ include "homeassistant-operator.metricsCertSecretName" . }}
+        {{- end }}
+        {{- if and $traces.enabled ($traces.tls | default dict).caSecretName }}
+        - name: telemetry-traces-ca
+          secret:
+            secretName: {{ $traces.tls.caSecretName }}
+        {{- end }}
+        {{- if and $traces.enabled ($traces.auth | default dict).secretName }}
+        - name: telemetry-traces-auth
+          secret:
+            secretName: {{ $traces.auth.secretName }}
         {{- end }}
         {{- if .Values.webhook.enabled }}
         # cert-controller (self-managed) and cert-manager both write the serving

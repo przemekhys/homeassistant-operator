@@ -1,0 +1,292 @@
+# Complete example for three independent signals. The operator chart never
+# installs this Collector. Replace backend endpoints and the pinned image tag
+# with versions you have verified for your cluster.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability
+  labels:
+    # Existing operator NetworkPolicy admits scrapes from namespaces carrying
+    # this label. Do not weaken TLS/auth on the metrics endpoint for this.
+    metrics: enabled
+    kubernetes.io/metadata.name: observability
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-gateway
+  namespace: observability
+data:
+  config.yaml: |
+    extensions:
+      health_check: {}
+      file_storage:
+        directory: /var/lib/otelcol/file_storage
+        create_directory: true
+        timeout: 10s
+    receivers:
+      prometheus/operator:
+        report_extra_scrape_metrics: true
+        config:
+          scrape_configs:
+            - job_name: homeassistant-operator
+              scrape_interval: 30s
+              scrape_timeout: 10s
+              # Preserve resource labels such as the CR namespace emitted by
+              # the operator instead of replacing them with the Service namespace.
+              honor_labels: true
+              scheme: https
+              metrics_path: /metrics
+              bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+              tls_config:
+                ca_file: /etc/otel/operator-metrics-ca/ca.crt
+                server_name: homeassistant-operator-metrics-service.homeassistant-operator-system.svc
+              kubernetes_sd_configs:
+                - role: endpoints
+                  namespaces:
+                    names: [homeassistant-operator-system]
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_service_name]
+                  regex: homeassistant-operator-metrics-service
+                  action: keep
+                - source_labels: [__meta_kubernetes_endpoint_port_name]
+                  regex: https
+                  action: keep
+                - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_pod_name]
+                  separator: /
+                  target_label: instance
+      otlp/traces:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+            tls:
+              cert_file: /etc/otel/tls/tls.crt
+              key_file: /etc/otel/tls/tls.key
+          http:
+            endpoint: 0.0.0.0:4318
+            tls:
+              cert_file: /etc/otel/tls/tls.crt
+              key_file: /etc/otel/tls/tls.key
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 128
+        spike_limit_mib: 32
+      batch:
+        send_batch_size: 512
+        send_batch_max_size: 1024
+        timeout: 5s
+    exporters:
+      prometheusremotewrite:
+        endpoint: ${env:METRICS_REMOTE_WRITE_ENDPOINT}
+        tls:
+          insecure: false
+        remote_write_queue:
+          enabled: true
+          queue_size: 5000
+          num_consumers: 5
+      otlphttp/traces:
+        endpoint: ${env:TRACES_OTLP_ENDPOINT}
+        tls:
+          insecure: false
+        sending_queue:
+          enabled: true
+          queue_size: 5000
+          storage: file_storage
+    service:
+      extensions: [health_check, file_storage]
+      pipelines:
+        metrics/operator:
+          receivers: [prometheus/operator]
+          processors: [memory_limiter, batch]
+          exporters: [prometheusremotewrite]
+        traces/operator:
+          receivers: [otlp/traces]
+          processors: [memory_limiter, batch]
+          exporters: [otlphttp/traces]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-collector-gateway
+  namespace: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: otel-collector-gateway
+    spec:
+      serviceAccountName: otel-collector
+      containers:
+        - name: collector
+          image: otel/opentelemetry-collector-contrib:0.128.0
+          args: ["--config=/etc/otel/config.yaml"]
+          env:
+            - name: METRICS_REMOTE_WRITE_ENDPOINT
+              value: https://metrics-backend.example/api/v1/write
+            - name: TRACES_OTLP_ENDPOINT
+              value: https://traces-backend.example
+          ports:
+            - name: otlp-grpc
+              containerPort: 4317
+              protocol: TCP
+            - name: otlp-http
+              containerPort: 4318
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otel
+              readOnly: true
+            - name: operator-metrics-ca
+              mountPath: /etc/otel/operator-metrics-ca
+              readOnly: true
+            - name: collector-tls
+              mountPath: /etc/otel/tls
+              readOnly: true
+            - name: file-storage
+              mountPath: /var/lib/otelcol
+      volumes:
+        - name: config
+          configMap:
+            name: otel-collector-gateway
+        - name: operator-metrics-ca
+          secret:
+            secretName: operator-metrics-ca
+            # Put the CA that signed the operator metrics serving cert here.
+        - name: collector-tls
+          secret:
+            secretName: otel-collector-tls
+        - name: file-storage
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector-gateway
+  namespace: observability
+spec:
+  selector:
+    app.kubernetes.io/name: otel-collector-gateway
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+      protocol: TCP
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http
+      protocol: TCP
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-logs
+  namespace: observability
+data:
+  config.yaml: |
+    extensions:
+      health_check: {}
+      file_storage/agent:
+        directory: /var/lib/otelcol/file_storage
+        create_directory: true
+        timeout: 10s
+    receivers:
+      filelog/operator:
+        include:
+          - /var/log/pods/${env:OPERATOR_NAMESPACE}_*/manager/*.log
+        start_at: end
+        storage: file_storage/agent
+        # Do not add arbitrary labels parsed from home/CR content. The JSON/console
+        # log line already carries stable event, controller, trace_id and span_id.
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 128
+        spike_limit_mib: 32
+      batch:
+        send_batch_size: 512
+        send_batch_max_size: 1024
+        timeout: 5s
+    exporters:
+      otlphttp/logs:
+        endpoint: ${env:LOGS_OTLP_ENDPOINT}
+        tls:
+          insecure: false
+        sending_queue:
+          enabled: true
+          queue_size: 5000
+          storage: file_storage/agent
+    service:
+      extensions: [health_check, file_storage/agent]
+      pipelines:
+        logs/operator:
+          receivers: [filelog/operator]
+          processors: [memory_limiter, batch]
+          exporters: [otlphttp/logs]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: otel-collector-logs
+  namespace: observability
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector-logs
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: otel-collector-logs
+    spec:
+      serviceAccountName: otel-collector
+      containers:
+        - name: collector
+          image: otel/opentelemetry-collector-contrib:0.128.0
+          args: ["--config=/etc/otel/config.yaml"]
+          env:
+            - name: OPERATOR_NAMESPACE
+              value: homeassistant-operator-system
+            - name: LOGS_OTLP_ENDPOINT
+              value: https://logs-backend.example
+          # Dedicated namespace only. Reading node log files needs host access
+          # that is incompatible with the Restricted Pod Security Standard.
+          # Do not deploy this workload in the operator's namespace.
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otel
+              readOnly: true
+            - name: varlogpods
+              mountPath: /var/log/pods
+              readOnly: true
+            - name: file-storage
+              mountPath: /var/lib/otelcol
+      volumes:
+        - name: config
+          configMap:
+            name: otel-collector-logs
+        - name: varlogpods
+          hostPath:
+            path: /var/log/pods
+            type: Directory
+        - name: file-storage
+          hostPath:
+            path: /var/lib/otelcol-logs
+            type: DirectoryOrCreate

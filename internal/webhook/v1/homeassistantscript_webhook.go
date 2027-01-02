@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 // SetupHomeAssistantScriptWebhookWithManager registers the validating
@@ -34,7 +35,7 @@ import (
 // Home Assistant's scripts.yaml while both keep reporting Ready.
 func SetupHomeAssistantScriptWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &hav1.HomeAssistantScript{}).
-		WithValidator(&HomeAssistantScriptCustomValidator{Client: mgr.GetClient()}).
+		WithValidator(telemetry.NewTracedValidator("HomeAssistantScript", &HomeAssistantScriptCustomValidator{Client: mgr.GetClient()})).
 		Complete()
 }
 

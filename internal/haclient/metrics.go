@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 	crmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
@@ -71,9 +73,17 @@ type instrumentedTransport struct {
 func (t *instrumentedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	start := time.Now()
 	operation := operationForRequest(req)
-	resp, err := t.base.RoundTrip(req)
-	result, statusClass := classifyTransportResult(req.Context(), req, resp, err, operation)
-	observeHAAPI(ControllerFromContext(req.Context()), operation, result, statusClass, time.Since(start))
+	ctx, span := telemetry.StartOperation(req.Context(), "ha.rest", attribute.String("operation", operation))
+	// The extended context is local only: no traceparent or tracestate header
+	// is added to the outgoing Home Assistant request.
+	resp, err := t.base.RoundTrip(req.WithContext(ctx))
+	result, statusClass := classifyTransportResult(ctx, req, resp, err, operation)
+	spanErr := err
+	if spanErr == nil && result != resultSuccess {
+		spanErr = errors.New("remote request failed")
+	}
+	telemetry.EndOperation(span, false, spanErr)
+	observeHAAPI(ControllerFromContext(ctx), operation, result, statusClass, time.Since(start))
 	return resp, err
 }
 

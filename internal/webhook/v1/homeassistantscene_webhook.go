@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 // SetupHomeAssistantSceneWebhookWithManager registers the validating webhook
@@ -34,7 +35,7 @@ import (
 // Home Assistant's scenes.yaml while both keep reporting Ready.
 func SetupHomeAssistantSceneWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &hav1.HomeAssistantScene{}).
-		WithValidator(&HomeAssistantSceneCustomValidator{Client: mgr.GetClient()}).
+		WithValidator(telemetry.NewTracedValidator("HomeAssistantScene", &HomeAssistantSceneCustomValidator{Client: mgr.GetClient()})).
 		Complete()
 }
 

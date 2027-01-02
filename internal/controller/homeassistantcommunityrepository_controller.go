@@ -45,6 +45,7 @@ import (
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	"github.com/przemekhys/homeassistant-operator/internal/communityrepo"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 const (
@@ -129,7 +130,9 @@ func (r *HomeAssistantCommunityRepositoryReconciler) Reconcile(
 	ctx context.Context, req ctrl.Request,
 ) (ctrl.Result, error) {
 	start := time.Now()
+	ctx, span := telemetry.StartReconcile(ctx, "HomeAssistantCommunityRepository", "HomeAssistantCommunityRepository")
 	result, err := r.reconcile(ctx, req)
+	telemetry.EndReconcile(span, reconcileWaiting(result), err)
 	observeReconcile(controllerNameHomeAssistantCommunityRepository, start, result, err)
 	return result, err
 }
@@ -150,6 +153,9 @@ func (r *HomeAssistantCommunityRepositoryReconciler) reconcile(ctx context.Conte
 	}
 	if migrationWritesBlocked(repo) {
 		return ctrl.Result{}, nil
+	}
+	if id := repositoryOperationIdentifier(repo); id != "" {
+		ctx, _ = withOperationID(ctx, id)
 	}
 
 	// --- DELETION ---

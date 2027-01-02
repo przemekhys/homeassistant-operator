@@ -100,17 +100,28 @@
         }
       }
     },
-    "replicaCount": { "type": "integer", "minimum": 0 },
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 0
+    },
     "highAvailability": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled"],
+      "required": [
+        "enabled"
+      ],
       "properties": {
-        "enabled": { "type": "boolean" }
+        "enabled": {
+          "type": "boolean"
+        }
       }
     },
-    "nameOverride": { "type": "string" },
-    "fullnameOverride": { "type": "string" },
+    "nameOverride": {
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "type": "string"
+    },
     "serviceAccount": {
       "type": "object",
       "additionalProperties": false,
@@ -210,8 +221,18 @@
             }
           }
         },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "failurePolicy": { "type": "string", "enum": ["Fail", "Ignore"] }
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "failurePolicy": {
+          "type": "string",
+          "enum": [
+            "Fail",
+            "Ignore"
+          ]
+        }
       }
     },
     "metrics": {
@@ -316,6 +337,102 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "traces": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "protocol": {
+              "type": "string",
+              "enum": [
+                "grpc",
+                "http/protobuf"
+              ]
+            },
+            "endpoint": {
+              "type": "string"
+            },
+            "insecure": {
+              "type": "boolean"
+            },
+            "tls": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "caSecretName": {
+                  "type": "string"
+                },
+                "caSecretKey": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "auth": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretName": {
+                  "type": "string"
+                },
+                "secretKey": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "sampler": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "ratio": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              }
+            },
+            "batch": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "maxQueueSize": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100000
+                },
+                "maxExportBatchSize": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100000
+                },
+                "scheduleDelay": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "exportTimeout": {
+              "type": "string",
+              "minLength": 1
+            },
+            "shutdownTimeout": {
+              "type": "string",
+              "minLength": 1
             }
           }
         }

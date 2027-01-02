@@ -42,6 +42,7 @@ import (
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 const (
@@ -97,7 +98,9 @@ func (r *HomeAssistantIntegrationReconciler) haClientFor(ha *hav1.HomeAssistant)
 // Reconcile is part of the main kubernetes reconciliation loop.
 func (r *HomeAssistantIntegrationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := time.Now()
+	ctx, span := telemetry.StartReconcile(ctx, "HomeAssistantIntegration", "HomeAssistantIntegration")
 	result, err := r.reconcile(ctx, req)
+	telemetry.EndReconcile(span, reconcileWaiting(result), err)
 	observeReconcile(controllerNameHomeAssistantIntegration, start, result, err)
 	return result, err
 }

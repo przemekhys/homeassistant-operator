@@ -23,6 +23,7 @@ import (
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
 	migrationpkg "github.com/przemekhys/homeassistant-operator/internal/migration"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 const migrationOperationFinalizer = "ha.homeassistant.io/migration-operation-finalizer"
@@ -390,8 +391,11 @@ func (r *HomeAssistantMigrationReconciler) Reconcile(
 	req ctrl.Request,
 ) (ctrl.Result, error) {
 	start := time.Now()
+	ctx, span := telemetry.StartReconcile(ctx, "HomeAssistantMigration", "HomeAssistantMigration")
+	ctx, _ = reconcileLogger(ctx, "HomeAssistantMigration", "HomeAssistantMigration", req)
 	ctx = haclient.WithController(ctx, controllerNameHomeAssistantMigration)
 	result, err := r.reconcile(ctx, req)
+	telemetry.EndReconcile(span, reconcileWaiting(result), err)
 	observeReconcile(controllerNameHomeAssistantMigration, start, result, err)
 	return result, err
 }
@@ -404,6 +408,9 @@ func (r *HomeAssistantMigrationReconciler) reconcile(
 	migration := &hav1alpha1.HomeAssistantMigration{}
 	if err := r.Get(ctx, req.NamespacedName, migration); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if id := migrationOperationIdentifier(migration); id != "" {
+		ctx, _ = withOperationID(ctx, id)
 	}
 	if !migration.DeletionTimestamp.IsZero() {
 		return r.handleMigrationDeletion(ctx, migration)

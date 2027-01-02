@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 	admissionv1 "k8s.io/api/admission/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -25,7 +26,7 @@ func SetupMigrationIsolationWebhookWithManager(mgr ctrl.Manager, operatorUsernam
 	if strings.TrimSpace(operatorUsername) == "" {
 		return fmt.Errorf("migration isolation operator identity unavailable")
 	}
-	mgr.GetWebhookServer().Register("/validate-migration-isolation", &admission.Webhook{Handler: &MigrationIsolationValidator{OperatorUsername: operatorUsername}})
+	mgr.GetWebhookServer().Register("/validate-migration-isolation", &admission.Webhook{Handler: telemetry.NewTracedAdmissionHandler("migration-isolation", &MigrationIsolationValidator{OperatorUsername: operatorUsername})})
 	return nil
 }
 

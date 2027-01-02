@@ -176,28 +176,57 @@ Keep `metrics.serviceMonitor.insecureSkipVerify=false` in production.
 
 ## Use an OpenTelemetry Collector
 
-The Collector's `prometheus` receiver can scrape the same endpoint. The receiver
-supports bearer-token files and TLS:
+Metrics, traces and logs are independent delivery paths; the chart does not
+install a Collector. The complete three-signal example with pinned images,
+TLS/CA, Secret mounts, per-replica discovery, RBAC and NetworkPolicy lives in
+[docs/examples/otel-collector - three-signal example](../examples/otel-collector/README.md).
 
-```yaml
-receivers:
-  prometheus/operator:
-    config:
-      scrape_configs:
-        - job_name: homeassistant-operator
-          scheme: https
-          metrics_path: /metrics
-          bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
-          tls_config:
-            ca_file: /etc/otel/operator-metrics-ca/ca.crt
-            server_name: homeassistant-operator-metrics-service.homeassistant-operator-system.svc
-          static_configs:
-            - targets:
-                - homeassistant-operator-metrics-service.homeassistant-operator-system.svc:8443
+For metrics, the Collector's `prometheus` receiver scrapes every operator
+endpoint over HTTPS with the metrics reader ServiceAccount, CA verification and
+`honor_labels: true` so existing names, labels, histogram semantics, alerts and
+dashboard queries remain valid. The operator does **not** emit a second OTLP
+metrics stream, so do not send the same operator measurement to the same backend
+by both direct scrape and a new OTLP metrics path. The receiver must discover
+each replica (not a load-balanced static Service target), and multiple Collector
+replicas must not scrape the same targets simultaneously without sharding.
+
+The example also deploys a per-node log agent reading only the operator manager
+container's stdout files from `/var/log/pods` and forwarding to a logs backend.
+This log agent needs a dedicated monitoring namespace with node log-host access;
+do not install it into the operator's Restricted namespace.
+
+### Enable optional traces
+
+Traces are off by default. Enable them with an explicit endpoint, protocol and
+optional Secret references (values are never placed in manifest fields):
+
+```sh
+CHART=./charts/homeassistant-operator
+NAMESPACE=homeassistant-operator-system
+helm upgrade --install homeassistant-operator "$CHART" \
+  --namespace "$NAMESPACE" \
+  --set metrics.enabled=true \
+  --set telemetry.traces.enabled=true \
+  --set telemetry.traces.protocol=grpc \
+  --set telemetry.traces.endpoint="https://otel-collector-gateway.observability.svc:4317" \
+  --set telemetry.traces.tls.caSecretName=otel-collector-ca \
+  --set telemetry.traces.auth.secretName=otel-trace-auth \
+  --set telemetry.traces.sampler.ratio=0.1
 ```
 
-Run the Collector with a ServiceAccount bound to the metrics reader ClusterRole,
-and mount the CA Secret into the Collector pod.
+The endpoint must be HTTPS unless `telemetry.traces.insecure=true` is chosen as
+an explicit controlled-test opt-in. For `http/protobuf`, include the trace path
+such as `/v1/traces`. `telemetry.traces.auth.secretName` mounts an existing
+Secret read-only; its configured key contains the complete `Authorization`
+header value, never a chart value. Queue/batch limits, export timeout and
+shutdown timeout are configurable under `telemetry.traces` (defaults and exact
+supported settings are in the [telemetry reference](../reference/telemetry.md)).
+
+Kept logs contain `trace_id` and `span_id` when a log occurs in an active span;
+logs are collected from stdout rather than exported directly over OTLP. Never
+rely on a trace ID as the only correlation for work crossing multiple
+reconciles or restarts — use the durable `operation_id` described in the
+telemetry reference.
 
 ## Restrict ingress with a NetworkPolicy
 
@@ -229,10 +258,21 @@ enabled. Egress is not restricted.
    are withheld; it is not a sign that everything is healthy.
 4. Confirm the NetworkPolicy label on the scraper namespace and that the scraper
    can reach the Service port.
-5. Check `up` and the scrape error in Prometheus before assuming a metric is
-   missing from the operator.
+5. Check `up` and the scrape error in Prometheus or the Collector's per-target
+   status before assuming a metric is missing from the operator.
+6. If traces or logs are missing while metrics work, check the Collector
+   receiver/exporter queue metrics, Secret mounts and CA/TLS errors, and the
+   Collector's own health endpoint. The operator's export failure is rate-limited
+   in logs (`telemetry_export_failed`) and must not change readiness or block
+   reconcile/webhook traffic.
+7. Remember that missing data, a sampled-out trace, or a dropped scrape is never
+   evidence of a healthy instance. Use `status.conditions`, logs and the exact
+   [`telemetry reference`](../reference/telemetry.md) signal rules to decide what
+   is actually known.
 
 The full metric list and PromQL examples are in the
-[Metrics reference](../reference/metrics.md). The operational questions that
+[Metrics reference](../reference/metrics.md). What traces cover, what is out of
+scope, retention/privacy and telemetry-failure diagnosis are in the
+[telemetry reference](../reference/telemetry.md). The operational questions that
 each signal answers are in the
 [operational questions reference](../reference/operational-questions.md).

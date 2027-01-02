@@ -32,6 +32,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 // CodeloadBaseURL is the GitHub tarball endpoint used instead of a git client or the
@@ -195,7 +197,9 @@ var ErrContentNotRetained = errors.New("file content was not retained in memory"
 // FetchTarball downloads the tarball for repository ("owner/repo") at ref (tag,
 // branch, or commit) and extracts it entirely in memory, stripping the tarball's
 // single top-level wrapper directory (e.g. "owner-repo-<sha>/").
-func FetchTarball(ctx context.Context, repository, ref string) (*ExtractedRepo, error) {
+func FetchTarball(ctx context.Context, repository, ref string) (out *ExtractedRepo, err error) {
+	ctx, span := telemetry.StartOperation(ctx, "repository.fetch")
+	defer func() { telemetry.EndOperation(span, false, err) }()
 	url := fmt.Sprintf("%s/%s/tar.gz/%s", CodeloadBaseURL, repository, ref)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

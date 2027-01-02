@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 // GitHubAPIBaseURL can be overridden by tests serving release metadata locally.
@@ -178,7 +180,9 @@ func pluginReleaseFilenames(repositoryName string, manifest *hacsManifest) []str
 	}
 }
 
-func fetchRelease(ctx context.Context, repository []string, ref string) (*githubRelease, error) {
+func fetchRelease(ctx context.Context, repository []string, ref string) (out *githubRelease, err error) {
+	ctx, span := telemetry.StartOperation(ctx, "repository.release")
+	defer func() { telemetry.EndOperation(span, false, err) }()
 	endpoint := fmt.Sprintf("%s/repos/%s/%s/releases/tags/%s", GitHubAPIBaseURL,
 		url.PathEscape(repository[0]), url.PathEscape(repository[1]), url.PathEscape(ref))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

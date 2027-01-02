@@ -263,3 +263,61 @@ matchExpressions operators are left to the scheduler instead of guessing.
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/*
+Reject invalid trace opt-in rendering before a pod starts. Runtime validation
+still enforces the same bounds and reports errors without credential values.
+*/}}
+{{- define "homeassistant-operator.validateTelemetry" -}}
+{{- $t := (.Values.telemetry | default dict).traces | default dict -}}
+{{- if $t.enabled }}
+{{- $protocol := printf "%v" ($t.protocol | default "grpc") -}}
+{{- if not (or (eq $protocol "grpc") (eq $protocol "http/protobuf")) }}
+{{- fail (printf "telemetry.traces.protocol must be grpc or http/protobuf, got %q" $protocol) }}
+{{- end }}
+{{- $endpoint := printf "%v" ($t.endpoint | default "") -}}
+{{- if eq $endpoint "" }}
+{{- fail "telemetry.traces.endpoint is required when traces are enabled" }}
+{{- end }}
+{{- if regexMatch `(?i)://[^/@]*@|\?|#` $endpoint }}
+{{- fail "telemetry.traces.endpoint must not contain credentials, query or fragment" }}
+{{- end }}
+{{- $insecure := default false $t.insecure -}}
+{{- if $insecure }}
+{{- if hasPrefix "https://" $endpoint }}
+{{- fail "telemetry.traces.insecure conflicts with an https endpoint" }}
+{{- end }}
+{{- else }}
+{{- if not (hasPrefix "https://" $endpoint) }}
+{{- fail "telemetry.traces.endpoint must use https unless insecure test opt-in is enabled" }}
+{{- end }}
+{{- end }}
+{{- if eq $protocol "http/protobuf" }}
+{{- if not (regexMatch `^https?://[^/]+/.+` $endpoint) }}
+{{- fail "telemetry.traces.endpoint for http/protobuf must include a path such as /v1/traces" }}
+{{- end }}
+{{- end }}
+{{- $ratio := default 0.1 (($t.sampler | default dict).ratio) -}}
+{{- if or (lt (float64 $ratio) 0.0) (gt (float64 $ratio) 1.0) }}
+{{- fail "telemetry.traces.sampler.ratio must be between 0 and 1" }}
+{{- end }}
+{{- $queue := int (default 2048 (($t.batch | default dict).maxQueueSize)) -}}
+{{- $batch := int (default 512 (($t.batch | default dict).maxExportBatchSize)) -}}
+{{- if or (le $queue 0) (gt $queue 100000) }}
+{{- fail "telemetry.traces.batch.maxQueueSize must be between 1 and 100000" }}
+{{- end }}
+{{- if or (le $batch 0) (gt $batch $queue) }}
+{{- fail "telemetry.traces.batch.maxExportBatchSize must be positive and no greater than maxQueueSize" }}
+{{- end }}
+{{- range $key := list "exportTimeout" "shutdownTimeout" }}
+{{- $value := printf "%v" (index $t $key | default "5s") -}}
+{{- if not (regexMatch `^[0-9]+(\.[0-9]+)?(ms|s|m)$` $value) }}
+{{- fail (printf "telemetry.traces.%s must be a positive duration" $key) }}
+{{- end }}
+{{- end }}
+{{- $delay := printf "%v" ((($t.batch | default dict).scheduleDelay) | default "5s") -}}
+{{- if not (regexMatch `^[0-9]+(\.[0-9]+)?(ms|s|m)$` $delay) }}
+{{- fail "telemetry.traces.batch.scheduleDelay must be a positive duration" }}
+{{- end }}
+{{- end }}
+{{- end }}

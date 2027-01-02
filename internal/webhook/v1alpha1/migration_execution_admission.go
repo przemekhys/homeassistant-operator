@@ -12,6 +12,7 @@ import (
 
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 // MigrationExecutionAdmission restricts mutation of controller-owned execution
@@ -87,7 +88,7 @@ func SetupMigrationExecutionAdmission(mgr ctrl.Manager, identities MigrationAdmi
 		StageWorkers:     stages,
 		decoder:          admission.NewDecoder(mgr.GetScheme()),
 	}
-	mgr.GetWebhookServer().Register("/validate-migration-execution", &admission.Webhook{Handler: handler})
+	mgr.GetWebhookServer().Register("/validate-migration-execution", &admission.Webhook{Handler: telemetry.NewTracedAdmissionHandler("migration-execution", handler)})
 	return nil
 }
 

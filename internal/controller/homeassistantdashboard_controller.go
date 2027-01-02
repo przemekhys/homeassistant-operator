@@ -26,6 +26,7 @@ import (
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 const (
@@ -49,7 +50,9 @@ type HomeAssistantDashboardReconciler struct {
 
 func (r *HomeAssistantDashboardReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := time.Now()
+	ctx, span := telemetry.StartReconcile(ctx, "HomeAssistantDashboard", "HomeAssistantDashboard")
 	result, err := r.reconcile(ctx, req)
+	telemetry.EndReconcile(span, reconcileWaiting(result), err)
 	observeReconcile(controllerNameHomeAssistantDashboard, start, result, err)
 	return result, err
 }

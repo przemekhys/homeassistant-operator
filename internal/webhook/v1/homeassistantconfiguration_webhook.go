@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 // SetupHomeAssistantConfigurationWebhookWithManager registers the validating
@@ -33,7 +34,7 @@ import (
 // silently invoked.
 func SetupHomeAssistantConfigurationWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &hav1.HomeAssistantConfiguration{}).
-		WithValidator(&HomeAssistantConfigurationCustomValidator{}).
+		WithValidator(telemetry.NewTracedValidator("HomeAssistantConfiguration", &HomeAssistantConfigurationCustomValidator{})).
 		Complete()
 }
 

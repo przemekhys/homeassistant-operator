@@ -28,6 +28,8 @@ import (
 
 	"github.com/open-policy-agent/cert-controller/pkg/rotator"
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -56,6 +58,7 @@ import (
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/communityrepo"
 	"github.com/przemekhys/homeassistant-operator/internal/controller"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 	"github.com/przemekhys/homeassistant-operator/internal/version"
 	webhookhav1 "github.com/przemekhys/homeassistant-operator/internal/webhook/v1"
 	webhookhav1alpha1 "github.com/przemekhys/homeassistant-operator/internal/webhook/v1alpha1"
@@ -186,6 +189,34 @@ func webhookCertificateLoader(crtPath, keyPath string) func(*tls.ClientHelloInfo
 		}
 		return &crt, nil
 	}
+}
+
+// kubernetesOperation maps an API verb to a bounded trace attribute. Paths,
+// names, namespaces and UIDs are deliberately excluded.
+func kubernetesOperation(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead:
+		return "read"
+	case http.MethodPost:
+		return "create"
+	case http.MethodPut, http.MethodPatch:
+		return "update"
+	case http.MethodDelete:
+		return "delete"
+	default:
+		return "other"
+	}
+}
+
+// instanceID identifies a replica without exposing user resource identity.
+func instanceID() string {
+	if pod := strings.TrimSpace(os.Getenv("POD_NAME")); pod != "" {
+		return pod
+	}
+	if hostname, err := os.Hostname(); err == nil && strings.TrimSpace(hostname) != "" {
+		return hostname
+	}
+	return "unknown"
 }
 
 // nolint:gocyclo
@@ -412,7 +443,34 @@ func main() {
 		})
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	telemetryConfig, err := telemetry.ConfigFromEnv(os.Getenv)
+	if err != nil {
+		setupLog.Error(err, "invalid telemetry configuration")
+		os.Exit(1)
+	}
+	telemetryProvider, err := telemetry.NewProvider(context.Background(), telemetryConfig, telemetry.ResourceConfig{
+		ServiceName:    "homeassistant-operator",
+		ServiceVersion: version.Version,
+		InstanceID:     instanceID(),
+	}, setupLog.WithName("telemetry"))
+	if err != nil {
+		setupLog.Error(err, "invalid telemetry configuration")
+		os.Exit(1)
+	}
+	if telemetryProvider.Enabled() {
+		otel.SetTracerProvider(telemetryProvider.TracerProvider())
+	}
+
+	restConfig := ctrl.GetConfigOrDie()
+	if telemetryProvider.Enabled() {
+		restConfig.WrapTransport = func(base http.RoundTripper) http.RoundTripper {
+			return telemetry.NewTransport(base, "kubernetes.api", func(req *http.Request) []attribute.KeyValue {
+				return []attribute.KeyValue{attribute.String("operation", kubernetesOperation(req.Method))}
+			})
+		}
+	}
+
+	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
@@ -715,6 +773,12 @@ func main() {
 	setupLog.Info("starting manager")
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
+		if shutdownErr := telemetryProvider.Shutdown(); shutdownErr != nil {
+			setupLog.Info("telemetry shutdown incomplete", "event", "telemetry_shutdown_incomplete")
+		}
 		os.Exit(1)
+	}
+	if err := telemetryProvider.Shutdown(); err != nil {
+		setupLog.Info("telemetry shutdown incomplete", "event", "telemetry_shutdown_incomplete")
 	}
 }

@@ -1,0 +1,109 @@
+suite: optional telemetry values and resources
+templates:
+  - templates/deployment.yaml
+tests:
+  - it: keeps tracing disabled without requiring a collector
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_TRACES_ENABLED
+            value: "false"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_TRACES_ENDPOINT
+            value: ""
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POD_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 1
+
+  - it: configures bounded traces through secret references without rendering credentials
+    set:
+      telemetry.traces.enabled: true
+      telemetry.traces.protocol: http/protobuf
+      telemetry.traces.endpoint: https://collector.example:4318/v1/traces
+      telemetry.traces.tls.caSecretName: otel-ca
+      telemetry.traces.auth.secretName: otel-auth
+      telemetry.traces.sampler.ratio: 0.5
+      telemetry.traces.batch.maxQueueSize: 100
+      telemetry.traces.batch.maxExportBatchSize: 20
+      telemetry.traces.exportTimeout: 2s
+      telemetry.traces.shutdownTimeout: 3s
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_TRACES_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_TRACES_PROTOCOL
+            value: "http/protobuf"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_TRACES_ENDPOINT
+            value: "https://collector.example:4318/v1/traces"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_TRACES_TLS_CA_FILE
+            value: "/var/run/telemetry/traces-ca/ca.crt"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_TRACES_AUTH_HEADER_FILE
+            value: "/var/run/telemetry/traces-auth/authorization"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_TRACES_MAX_QUEUE_SIZE
+            value: "100"
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-traces-ca
+            secret:
+              secretName: otel-ca
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: telemetry-traces-auth
+            secret:
+              secretName: otel-auth
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_TRACES_AUTH_HEADER
+            value: anything
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: telemetry-traces-auth
+            mountPath: /var/run/telemetry/traces-auth
+            readOnly: false
+
+  - it: keeps existing metrics security defaults when traces are enabled
+    set:
+      metrics.enabled: true
+      telemetry.traces.enabled: true
+      telemetry.traces.endpoint: https://collector.example:4317
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-secure=true
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: metrics
+            containerPort: 8443
+            protocol: TCP

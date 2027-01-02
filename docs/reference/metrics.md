@@ -10,6 +10,16 @@ Service, HTTPS and authenticated by default. See
 Metric names and label values are a compatibility contract. New labels or values
 are additive; renaming or removing a family is a breaking change.
 
+The endpoint may be scraped directly by Prometheus or by an OpenTelemetry
+Collector `prometheus` receiver. The Collector path must preserve these same
+names, types, labels, histogram buckets and `namespace` resource labels (use
+`honor_labels: true`, per-replica discovery, verified TLS/CA and authenticated
+scrapes); see the [three-signal Collector example](../examples/otel-collector/README.md)
+and [telemetry reference](telemetry.md). No parallel OTLP metrics exporter or
+second reconcile/HA counter family is produced, so the same measurement is not
+exported twice. Alert and dashboard verification belongs to the end-to-end
+Collector validation, and missing samples remain "no data", not health.
+
 ## Standard controller-runtime metrics
 
 The operator keeps controller-runtime's own families unchanged. They are not

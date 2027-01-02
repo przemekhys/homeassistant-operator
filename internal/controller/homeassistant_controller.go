@@ -55,6 +55,7 @@ import (
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 const (
@@ -196,7 +197,9 @@ type HomeAssistantReconciler struct {
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := time.Now()
+	ctx, span := telemetry.StartReconcile(ctx, "HomeAssistant", "HomeAssistant")
 	result, err := r.reconcile(ctx, req)
+	telemetry.EndReconcile(span, reconcileWaiting(result), err)
 	observeReconcile(controllerNameHomeAssistant, start, result, err)
 	return result, err
 }
@@ -282,6 +285,7 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 	// The migration operation owns the fresh restore PVC. Keeping the normal HA
 	// controller out of this path prevents two controller owners and ensures GC
 	// removes migration-created storage with the operation.
+	telemetry.SetStage(ctx, "kubernetes")
 	if !migrationRestorePreparationEnabled(ha) {
 		if err := r.reconcilePVC(ctx, ha); err != nil {
 			log.Error(err, "Failed to reconcile PVC")
@@ -353,7 +357,9 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 
 	// Reconcile Bootstrap - let bootstrap controller decide when HA is ready
 	// Bootstrap has its own health check and will requeue if HA is not ready yet
-	result, err := r.reconcileBootstrap(ctx, ha)
+	result, err := traceResultStep(ctx, "bootstrap", "bootstrap", func(ctx context.Context) (ctrl.Result, error) {
+		return r.reconcileBootstrap(ctx, ha)
+	})
 	if err != nil {
 		log.Error(err, "Failed to reconcile Bootstrap")
 		// Return result - may include RequeueAfter
@@ -379,7 +385,9 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 			result = ctrl.Result{}
 		} else {
 			// Verification+resume passed, proceed with backup config
-			result, err = r.reconcileBackupConfig(ctx, ha)
+			result, err = traceResultStep(ctx, "backup", "backup", func(ctx context.Context) (ctrl.Result, error) {
+				return r.reconcileBackupConfig(ctx, ha)
+			})
 			if err != nil {
 				log.Error(err, "Failed to reconcile Backup config")
 				return result, err
@@ -387,7 +395,9 @@ func (r *HomeAssistantReconciler) reconcile(ctx context.Context, req ctrl.Reques
 		}
 	} else {
 		// Not in migration restore preparation, proceed normally
-		result, err = r.reconcileBackupConfig(ctx, ha)
+		result, err = traceResultStep(ctx, "backup", "backup", func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileBackupConfig(ctx, ha)
+		})
 		if err != nil {
 			log.Error(err, "Failed to reconcile Backup config")
 			return result, err

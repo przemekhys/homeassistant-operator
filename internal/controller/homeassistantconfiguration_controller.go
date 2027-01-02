@@ -39,6 +39,8 @@ import (
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const (
@@ -124,7 +126,9 @@ func (r *HomeAssistantConfigurationReconciler) haClientFor(ha *hav1.HomeAssistan
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantConfigurationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := time.Now()
+	ctx, span := telemetry.StartReconcile(ctx, "HomeAssistantConfiguration", "HomeAssistantConfiguration")
 	result, err := r.reconcile(ctx, req)
+	telemetry.EndReconcile(span, reconcileWaiting(result), err)
 	observeReconcile(controllerNameHomeAssistantConfiguration, start, result, err)
 	return result, err
 }
@@ -141,6 +145,9 @@ func (r *HomeAssistantConfigurationReconciler) reconcile(ctx context.Context, re
 		}
 		log.Error(err, "Failed to get HomeAssistantConfiguration")
 		return ctrl.Result{}, err
+	}
+	if id := configOperationIdentifier(config); id != "" {
+		ctx, log = withOperationID(ctx, id)
 	}
 
 	// Validate HomeAssistant reference exists
@@ -544,6 +551,9 @@ func (r *HomeAssistantConfigurationReconciler) performHotReload(
 	expectedChecksum string,
 	actions []configReloadAction,
 ) (err error) {
+	telemetry.SetStage(ctx, "configuration")
+	ctx, span := telemetry.StartOperation(ctx, "configuration.hot_reload", attribute.String("stage", "configuration"))
+	defer func() { telemetry.EndOperation(span, false, err) }()
 	log := logf.FromContext(ctx)
 
 	start := time.Now()
@@ -621,7 +631,10 @@ func (r *HomeAssistantConfigurationReconciler) waitForConfigChecksum(
 	expected string,
 	maxRetries int,
 	interval time.Duration,
-) (int, error) {
+) (attempts int, err error) {
+	telemetry.SetStage(ctx, "configuration_wait")
+	ctx, span := telemetry.StartOperation(ctx, "configuration.checksum", attribute.String("stage", "configuration_wait"))
+	defer func() { telemetry.EndOperation(span, false, err) }()
 	log := logf.FromContext(ctx)
 
 	if r.ChecksumReader == nil {
@@ -825,7 +838,10 @@ func (r *HomeAssistantConfigurationReconciler) performConfigReload(
 	oldConfig string,
 	canonicalContent string,
 	reloadPending bool,
-) (bool, error) {
+) (applied bool, err error) {
+	telemetry.SetStage(ctx, "configuration")
+	ctx, span := telemetry.StartOperation(ctx, "configuration.update", attribute.String("stage", "configuration"))
+	defer func() { telemetry.EndOperation(span, false, err) }()
 	log := logf.FromContext(ctx)
 
 	// Check if autoReload is enabled (default: true)

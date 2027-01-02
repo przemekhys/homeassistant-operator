@@ -39,6 +39,7 @@ import (
 
 	hav1 "github.com/przemekhys/homeassistant-operator/api/v1"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 const (
@@ -75,7 +76,9 @@ func (r *HomeAssistantSceneReconciler) haClientFor(ha *hav1.HomeAssistant) *hacl
 // move the current state of the cluster closer to the desired state.
 func (r *HomeAssistantSceneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := time.Now()
+	ctx, span := telemetry.StartReconcile(ctx, "HomeAssistantScene", "HomeAssistantScene")
 	result, err := r.reconcile(ctx, req)
+	telemetry.EndReconcile(span, reconcileWaiting(result), err)
 	observeReconcile(controllerNameHomeAssistantScene, start, result, err)
 	return result, err
 }

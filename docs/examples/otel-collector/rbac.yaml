@@ -1,0 +1,50 @@
+# Collector's ServiceAccount. The metrics reader role comes from the operator
+# chart (release name homeassistant-operator in this example); bind that exact
+# ClusterRole, do not invent a broader one.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: otel-collector
+  namespace: observability
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: otel-collector-read-operator-metrics
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: homeassistant-operator-metrics-reader
+subjects:
+  - kind: ServiceAccount
+    name: otel-collector
+    namespace: observability
+---
+# Discovery only for the operator endpoints in its own namespace. No Secret,
+# CRD, Patch, Create or Delete permissions are granted.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: otel-collector-operator-discovery
+  namespace: homeassistant-operator-system
+rules:
+  - apiGroups: [""]
+    resources: ["services", "endpoints", "pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: otel-collector-operator-discovery
+  namespace: homeassistant-operator-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: otel-collector-operator-discovery
+subjects:
+  - kind: ServiceAccount
+    name: otel-collector
+    namespace: observability

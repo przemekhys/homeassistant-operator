@@ -114,6 +114,20 @@ webhook-enabled release per cluster unless admission is explicitly scoped.
 | serviceAccount.annotations | object | `{}` | Extra annotations for the ServiceAccount, e.g. for cloud workload identity. |
 | serviceAccount.create | bool | `true` | Create the operator's ServiceAccount. Set to false to supply your own. |
 | serviceAccount.name | string | `""` | Name of the ServiceAccount. Defaults to the chart fullname when empty. |
+| telemetry.traces.auth.secretKey | string | `"authorization"` | Key in `auth.secretName` holding the Authorization header value. |
+| telemetry.traces.auth.secretName | string | `""` | Existing Secret containing the complete Authorization header value. Mounted read-only as a file; the value is never rendered in the chart. |
+| telemetry.traces.batch.maxExportBatchSize | int | `512` | Maximum spans exported in one batch; must not exceed maxQueueSize. |
+| telemetry.traces.batch.maxQueueSize | int | `2048` | Bounded span queue. Spans are dropped when the queue is full; work never waits for the collector. |
+| telemetry.traces.batch.scheduleDelay | string | `"5s"` | Maximum time a span waits in the queue before a batch is exported. |
+| telemetry.traces.enabled | bool | `false` | Export optional OpenTelemetry traces to an external OTLP collector. Disabled by default; the operator remains fully functional without a collector and readiness never depends on export availability. |
+| telemetry.traces.endpoint | string | `""` | OTLP collector endpoint. Never embed credentials in the URL. HTTPS is required unless `insecure` is explicitly enabled for a controlled test. |
+| telemetry.traces.exportTimeout | string | `"5s"` | Per-export attempt timeout; must not block reconcile or webhooks. |
+| telemetry.traces.insecure | bool | `false` | Explicit insecure plaintext opt-in for a controlled test only. |
+| telemetry.traces.protocol | string | `"grpc"` | OTLP transport: `grpc` or `http/protobuf`. For `http/protobuf` the endpoint must include the trace path, for example `/v1/traces`. |
+| telemetry.traces.sampler.ratio | float | `0.1` | Parent-based trace-id ratio sampler from 0 (none) to 1 (all). |
+| telemetry.traces.shutdownTimeout | string | `"5s"` | Fresh bounded context for flushing on graceful shutdown. |
+| telemetry.traces.tls.caSecretKey | string | `"ca.crt"` | Key in `tls.caSecretName` holding the CA certificate. |
+| telemetry.traces.tls.caSecretName | string | `""` | Existing Secret in the release namespace containing the CA bundle. |
 | tolerations | list | `[]` | Tolerations for the operator pod. |
 | topologySpreadConstraints | list | `[]` | Topology spread constraints for the operator pod, e.g. spreading across zones with `topologyKey: topology.kubernetes.io/zone`. |
 | watchNamespaces | list | `[]` | Namespaces the operator watches for Home Assistant resources. Empty means ALL namespaces, which requires a cluster-wide ClusterRoleBinding and is deprecated. Listing namespaces creates per-namespace RoleBindings instead — least privilege. The operator's own namespace is NOT included automatically; add it explicitly if you run Home Assistant resources alongside the operator. |

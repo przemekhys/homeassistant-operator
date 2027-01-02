@@ -10,6 +10,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/google/uuid"
 	"github.com/przemekhys/homeassistant-operator/internal/haclient"
+	"go.opentelemetry.io/otel/trace"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -31,20 +32,47 @@ func reconcileLogger(
 	if resourceKind == "HomeAssistant" {
 		homeAssistant = req.Name
 	}
+	fields := []any{
+		"controller", controller,
+		"resourceKind", resourceKind,
+		"namespace", req.Namespace,
+		"name", req.Name,
+		"homeAssistant", homeAssistant,
+		"operation", "reconcile",
+		"entryPoint", "Reconcile",
+		"correlationID", correlationID,
+	}
+	fields = append(fields, traceLogFields(ctx)...)
 	log := logr.New(&structuredSink{
 		delegate: base.GetSink(),
-		fields: []any{
-			"controller", controller,
-			"resourceKind", resourceKind,
-			"namespace", req.Namespace,
-			"name", req.Name,
-			"homeAssistant", homeAssistant,
-			"operation", "reconcile",
-			"entryPoint", "Reconcile",
-			"correlationID", correlationID,
-		},
+		fields:   fields,
 	})
 	return logf.IntoContext(haclient.WithController(ctx, controller), log), log
+}
+
+// traceLogFields adds correlation with a valid active span only. A no-op or
+// unrecorded context never gets fabricated identifiers.
+func traceLogFields(ctx context.Context) []any {
+	spanContext := trace.SpanContextFromContext(ctx)
+	if !spanContext.IsValid() {
+		return nil
+	}
+	return []any{
+		"trace_id", spanContext.TraceID().String(),
+		"span_id", spanContext.SpanID().String(),
+	}
+}
+
+// withOperationID attaches a durable operation identifier from domain status
+// or spec. The reconcile trace ID never substitutes for this identifier.
+func withOperationID(ctx context.Context, operationID string) (context.Context, logr.Logger) {
+	operationID = strings.TrimSpace(operationID)
+	base := logf.FromContext(ctx)
+	if operationID == "" || base.GetSink() == nil {
+		return ctx, base
+	}
+	log := base.WithValues("operation_id", operationID)
+	return logf.IntoContext(ctx, log), log
 }
 
 // withHomeAssistant enriches the reconcile context after a dependent resource

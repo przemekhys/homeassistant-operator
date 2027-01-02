@@ -241,3 +241,47 @@ metrics:
     # -- Restrict ingress to the metrics port to namespaces labeled
     # `metrics: enabled`. Egress is not restricted (see metricsNetworkPolicy).
     enabled: true
+
+# Optional OpenTelemetry tracing export. Metrics stay on the existing
+# Prometheus/OpenMetrics endpoint and logs are collected from stdout; no
+# Collector is installed or required by the chart.
+telemetry:
+  traces:
+    # -- Export optional OpenTelemetry traces to an external OTLP collector.
+    # Disabled by default; the operator remains fully functional without a
+    # collector and readiness never depends on export availability.
+    enabled: false
+    # -- OTLP transport: `grpc` or `http/protobuf`. For `http/protobuf` the
+    # endpoint must include the trace path, for example `/v1/traces`.
+    protocol: grpc
+    # -- OTLP collector endpoint. Never embed credentials in the URL. HTTPS is
+    # required unless `insecure` is explicitly enabled for a controlled test.
+    endpoint: ""
+    # -- Explicit insecure plaintext opt-in for a controlled test only.
+    insecure: false
+    tls:
+      # -- Existing Secret in the release namespace containing the CA bundle.
+      caSecretName: ""
+      # -- Key in `tls.caSecretName` holding the CA certificate.
+      caSecretKey: ca.crt
+    auth:
+      # -- Existing Secret containing the complete Authorization header value.
+      # Mounted read-only as a file; the value is never rendered in the chart.
+      secretName: ""
+      # -- Key in `auth.secretName` holding the Authorization header value.
+      secretKey: authorization
+    sampler:
+      # -- Parent-based trace-id ratio sampler from 0 (none) to 1 (all).
+      ratio: 0.1
+    batch:
+      # -- Bounded span queue. Spans are dropped when the queue is full; work
+      # never waits for the collector.
+      maxQueueSize: 2048
+      # -- Maximum spans exported in one batch; must not exceed maxQueueSize.
+      maxExportBatchSize: 512
+      # -- Maximum time a span waits in the queue before a batch is exported.
+      scheduleDelay: 5s
+    # -- Per-export attempt timeout; must not block reconcile or webhooks.
+    exportTimeout: 5s
+    # -- Fresh bounded context for flushing on graceful shutdown.
+    shutdownTimeout: 5s

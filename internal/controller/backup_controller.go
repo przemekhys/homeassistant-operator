@@ -60,6 +60,9 @@ func (r *HomeAssistantReconciler) reconcileBackupConfig(
 	ctx context.Context,
 	ha *hav1.HomeAssistant,
 ) (ctrl.Result, error) {
+	if id := backupOperationIdentifier(ha); id != "" {
+		ctx, _ = withOperationID(ctx, id)
+	}
 	log := logf.FromContext(ctx)
 
 	managed := ha.Spec.Backup != nil && ha.Spec.Backup.Enabled

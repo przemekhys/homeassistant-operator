@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const (
@@ -550,6 +552,8 @@ func (c *Client) LoginWithCredentials(
 // The caller is responsible for closing the returned connection.
 func (c *Client) wsAuthConnect(ctx context.Context, token string) (conn *websocket.Conn, err error) {
 	start := time.Now()
+	ctx, span := telemetry.StartOperation(ctx, "ha.websocket", attribute.String("operation", operationAuth))
+	defer func() { telemetry.EndOperation(span, false, err) }()
 	defer func() { observeWebSocketOperation(ctx, operationAuth, start, err) }()
 	if c.requireSecureSource {
 		u, parseErr := url.Parse(c.baseURL)

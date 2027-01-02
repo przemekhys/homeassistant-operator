@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // ErrLovelaceYAMLMode indicates the default Lovelace dashboard is managed via YAML
@@ -70,7 +73,10 @@ func (c *Client) sendWebSocketCommandWithCode(
 	data map[string]interface{},
 ) (result json.RawMessage, code string, err error) {
 	start := time.Now()
-	defer func() { observeWebSocketOperation(ctx, operationForWebSocketMessage(msgType), start, err) }()
+	operation := operationForWebSocketMessage(msgType)
+	ctx, span := telemetry.StartOperation(ctx, "ha.websocket", attribute.String("operation", operation))
+	defer func() { telemetry.EndOperation(span, false, err) }()
+	defer func() { observeWebSocketOperation(ctx, operation, start, err) }()
 
 	conn, err := c.wsAuthConnect(ctx, token)
 	if err != nil {

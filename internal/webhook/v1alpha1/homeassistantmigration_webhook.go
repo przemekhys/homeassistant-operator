@@ -12,13 +12,14 @@ import (
 
 	hav1alpha1 "github.com/przemekhys/homeassistant-operator/api/v1alpha1"
 	"github.com/przemekhys/homeassistant-operator/internal/migrationprotocol"
+	"github.com/przemekhys/homeassistant-operator/internal/telemetry"
 )
 
 // SetupHomeAssistantMigrationWebhookWithManager registers validation for the
 // destructive migration operation before a controller can observe it.
 func SetupHomeAssistantMigrationWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &hav1alpha1.HomeAssistantMigration{}).
-		WithValidator(&HomeAssistantMigrationCustomValidator{}).
+		WithValidator(telemetry.NewTracedValidator("HomeAssistantMigration", &HomeAssistantMigrationCustomValidator{})).
 		Complete()
 }
 

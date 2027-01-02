@@ -129,6 +129,7 @@ nav:
     - Status conditions: reference/conditions.md
     - Events: reference/events.md
     - Metrics: reference/metrics.md
+    - Telemetry: reference/telemetry.md
     - Operational questions: reference/operational-questions.md
     - Helm chart values: reference/helm-values.md
     - Compatibility: reference/compatibility.md
